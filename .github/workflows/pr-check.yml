@@ -1,0 +1,30 @@
+name: PR Acceptance Checks
+on:
+  pull_request:
+    branches: [ "main", "develop" ]
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v3
+    - name: Thiết lập Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.x'
+    - name: Cài đặt công cụ kiểm tra
+      run: |
+        python -m pip install --upgrade pip
+        pip install flake8 mypy pytest pytest-cov pylint
+        if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+        
+    - name: 1. Kiểm tra chuẩn PEP 8
+      run: flake8 . --count --show-source --statistics
+      
+    - name: 1. Kiểm tra Type Hints
+      run: mypy .
+      
+    - name: 2. Chạy Unit Test & Test Coverage (100% Pass)
+      run: pytest --cov=./ --cov-fail-under=100
+      
+    - name: 3. Quét tĩnh rò rỉ tài nguyên cơ bản
+      run: pylint --disable=all --enable=W0150,R1732 .
