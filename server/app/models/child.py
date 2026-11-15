@@ -1,0 +1,23 @@
+"""
+Child profile entity model.
+"""
+from datetime import datetime
+from sqlalchemy import Integer, String, DateTime, ForeignKey
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+from server.app.db.base import Base
+
+
+class Child(Base):
+    __tablename__ = "children"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
+    parent_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    age: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+    parent = relationship("User", back_populates="children")
+    devices = relationship("Device", back_populates="child", cascade="all, delete-orphan")
+    policies = relationship("Policy", back_populates="child", cascade="all, delete-orphan")
+    events = relationship("Event", back_populates="child", cascade="all, delete-orphan")
+    requests = relationship("ChildRequest", back_populates="child", cascade="all, delete-orphan")
