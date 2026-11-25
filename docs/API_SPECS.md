@@ -147,7 +147,7 @@ Giải quyết yêu cầu nghiệp vụ: **"Lệnh khẩn cấp (Khóa ngay, M�
 * **4 Hành động hỗ trợ (`action`):**
   1. `LOCK_NOW`: Khóa màn hình máy tính ngay lập tức.
   2. `UNLOCK`: Mở khóa máy tính.
-  3. `GRANT_TIME`: Thưởng thêm thời lượng sử dụng (ví dụ: `extra_minutes: 15`).
+  3. `GRANT_TIME` (hoặc `EXTEND_TIME`): Thưởng thêm thời lượng sử dụng (ví dụ: `extra_minutes: 15` / `minutes: 15`).
   4. `SYNC_POLICY`: Báo cho Agent biết phụ huynh vừa sửa luật trên Dashboard, yêu cầu Agent gọi API `GET /policy/current` để nạp luật mới ngay lập tức.
 * `reason`: **Tính minh bạch nhân văn** - Thông báo lý do rõ ràng trên màn hình trẻ.
 * `grace_period_sec: 30`: Thời gian ân hạn 30 giây để trẻ kịp lưu bài tập/tài liệu trước khi máy khóa.

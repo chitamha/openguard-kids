@@ -1,7 +1,5 @@
 /**
  * OpenGuard Kids (OGK) - Real-Time Emergency Command WebSocket Client
- * Responsible: TV3 - Tâm
- * 
  * Specification: RFC 6455 Persistent Full-Duplex WebSocket
  * Meets Requirement: Emergency commands (Lock Now, Unlock, Grant +15m) latency < 5s
  */
@@ -152,7 +150,7 @@ class OpenGuardWebSocketClient {
 
     /**
      * Send an emergency command to a target child device (< 5s requirement)
-     * @param {string} action - Action code: 'LOCK_NOW', 'UNLOCK', 'GRANT_TIME', 'SYNC_POLICY'
+     * @param {string} action - Action code: 'LOCK_NOW', 'UNLOCK', 'EXTEND_TIME', 'GRANT_TIME', 'SYNC_POLICY'
      * @param {Object} [params={}] - Parameters: reason, grace_period_sec, minutes, etc.
      * @param {string} [targetDeviceId] - Optional override device ID
      */
@@ -203,6 +201,21 @@ class OpenGuardWebSocketClient {
     }
 
     /**
+     * Emergency Action 3: Extend/Grant extra time (+15m default)
+     * @param {number} [minutes=15] - Extra minutes
+     * @param {string} [reason="Thưởng thêm giờ học tập"]
+     * @param {string} [deviceId]
+     */
+    extendTime(minutes = 15, reason = 'Thưởng thêm giờ học tập', deviceId = null) {
+        return this.sendEmergencyCommand('EXTEND_TIME', {
+            minutes: minutes,
+            extra_minutes: minutes,
+            reason: reason,
+            command_id: `cmd_extend_${Date.now()}`
+        }, deviceId);
+    }
+
+    /**
      * Emergency Action 3: Grant extra time (+15m default)
      * @param {number} [minutes=15] - Extra minutes
      * @param {string} [reason="Thưởng thêm giờ học tập"]
@@ -210,6 +223,7 @@ class OpenGuardWebSocketClient {
      */
     grantTime(minutes = 15, reason = 'Thưởng thêm giờ học tập', deviceId = null) {
         return this.sendEmergencyCommand('GRANT_TIME', {
+            minutes: minutes,
             extra_minutes: minutes,
             reason: reason,
             command_id: `cmd_grant_${Date.now()}`

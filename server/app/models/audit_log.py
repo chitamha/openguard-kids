@@ -6,7 +6,7 @@ Logs policy adjustments made by parents so both parent and child can inspect.
 from datetime import datetime
 from sqlalchemy import Integer, String, DateTime, Text
 from sqlalchemy.orm import Mapped, mapped_column
-from server.app.db.base import Base
+from server.app.db.base import Base, utc_now
 
 
 class AuditLog(Base):
@@ -20,4 +20,4 @@ class AuditLog(Base):
     old_value: Mapped[str] = mapped_column(Text, default="", nullable=False)
     new_value: Mapped[str] = mapped_column(Text, default="", nullable=False)
     ip_address: Mapped[str] = mapped_column(String(50), default="127.0.0.1", nullable=False)
-    timestamp: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True, nullable=False)
+    timestamp: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True, nullable=False)

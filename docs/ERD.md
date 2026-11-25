@@ -1,7 +1,5 @@
-# SƠ ĐỒ QUAN HỆ CƠ SỞ DỮ LIỆU (ERD - ENTITY RELATIONSHIP DIAGRAM)
-**Dự án:** OpenGuard Kids (OGK) — Hệ thống Quản lý và Bảo vệ Trẻ em Sử dụng Máy tính  
-**Phân hệ:** Máy chủ Điều phối Trung tâm (Central Server)  
-**Kỹ sư phụ trách:** TV3 - Tâm (Backend, Database & Security Specialist)  
+# SƠ ĐỒ QUAN HỆ CƠ SỞ DỮ LIỆU (ERD - ENTITY RELATIONSHIP DIAGRAM)  
+**Module:** Central Server\
 **Phiên bản ORM:** SQLAlchemy 2.0 (Chế độ SQLite Write-Ahead Logging - WAL)  
 
 ---
@@ -182,3 +180,104 @@ erDiagram
 
 ### 3.8. Bảng `audit_logs` (Nhật ký Kiểm toán Thay đổi)
 * **Mục đích:** Minh bạch hai chiều (NT5). Ghi lại vết toàn bộ thao tác cấu hình: ai thực hiện (`actor_email`), thao tác gì (`action`), trên đối tượng nào, giá trị cũ/mới, IP nguồn và thời gian chính xác. Cả phụ huynh và trẻ đều có thể xem nhật ký này để tạo sự tin tưởng trong gia đình.
+
+---
+
+## 4. ĐẶC TẢ CHI TIẾT CÁC TRƯỜNG, KIỂU DỮ LIỆU, KHÓA NGOẠI VÀ CHỈ MỤC (INDEXES)
+
+> **Ghi chú đồng bộ tên module/bảng:** 8 file model trong `server/app/models/` gồm `user.py`, `child.py`, `device.py`, `policy.py`, `domain_rule.py`, `event.py`, `request.py`, `audit_log.py`. Trong đó model `ChildRequest` (`request.py`) ánh xạ tới bảng `child_requests`.
+
+### 4.1. Bảng `users` (`server/app/models/user.py`)
+| Cột | Kiểu dữ liệu (SQLAlchemy / SQLite) | Ràng buộc & Mặc định | Khóa / Chỉ mục (Index) | Mô tả |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `Integer` | `NOT NULL`, `AUTOINCREMENT` | **PK**, `ix_users_id` | Khóa chính tự tăng |
+| `email` | `String(255)` | `NOT NULL`, `UNIQUE` | `UNIQUE`, `ix_users_email` | Email đăng nhập của phụ huynh |
+| `password_hash` | `String(255)` | `NOT NULL` | — | Mật khẩu băm Argon2id |
+| `full_name` | `String(100)` | `NOT NULL` | — | Họ và tên phụ huynh |
+| `role` | `String(20)` | `NOT NULL`, `DEFAULT 'parent'` | — | Vai trò (`parent`, `admin`, `child-view`) |
+| `created_at` | `DateTime` | `NOT NULL`, `DEFAULT utcnow` | — | Thời điểm tạo tài khoản |
+
+### 4.2. Bảng `children` (`server/app/models/child.py`)
+| Cột | Kiểu dữ liệu (SQLAlchemy / SQLite) | Ràng buộc & Mặc định | Khóa / Chỉ mục (Index) | Mô tả |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `Integer` | `NOT NULL`, `AUTOINCREMENT` | **PK**, `ix_children_id` | Khóa chính tự tăng |
+| `parent_id` | `Integer` | `NOT NULL` | **FK** → `users.id` (`ON DELETE CASCADE`), `ix_children_parent_id` | ID phụ huynh quản lý |
+| `name` | `String(100)` | `NOT NULL` | — | Tên hoặc biệt danh của trẻ |
+| `age` | `Integer` | `NOT NULL` | — | Độ tuổi của trẻ |
+| `created_at` | `DateTime` | `NOT NULL`, `DEFAULT utcnow` | — | Thời điểm tạo hồ sơ |
+
+### 4.3. Bảng `devices` (`server/app/models/device.py`)
+| Cột | Kiểu dữ liệu (SQLAlchemy / SQLite) | Ràng buộc & Mặc định | Khóa / Chỉ mục (Index) | Mô tả |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `Integer` | `NOT NULL`, `AUTOINCREMENT` | **PK**, `ix_devices_id` | Khóa chính tự tăng |
+| `device_id` | `String(64)` | `NOT NULL`, `UNIQUE` | `UNIQUE`, `ix_devices_device_id` | Mã định danh thiết bị (UUID) |
+| `child_id` | `Integer` | `NOT NULL` | **FK** → `children.id` (`ON DELETE CASCADE`), `ix_devices_child_id` | ID hồ sơ trẻ em sở hữu |
+| `hostname` | `String(100)` | `NOT NULL` | — | Tên máy tính (Computer Name) |
+| `fingerprint_hash` | `String(64)` | `NOT NULL` | — | Mã băm SHA-256 phần cứng |
+| `os_version` | `String(100)` | `NOT NULL`, `DEFAULT 'Windows 11 x64'` | — | Phiên bản hệ điều hành |
+| `is_active` | `Boolean` | `NOT NULL`, `DEFAULT True` | — | Trạng thái kích hoạt |
+| `last_heartbeat` | `DateTime` | `NOT NULL`, `DEFAULT utcnow` | — | Nhịp tim gần nhất từ Agent |
+| `created_at` | `DateTime` | `NOT NULL`, `DEFAULT utcnow` | — | Thời điểm ghép đôi thiết bị |
+
+### 4.4. Bảng `policies` (`server/app/models/policy.py`)
+| Cột | Kiểu dữ liệu (SQLAlchemy / SQLite) | Ràng buộc & Mặc định | Khóa / Chỉ mục (Index) | Mô tả |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `Integer` | `NOT NULL`, `AUTOINCREMENT` | **PK**, `ix_policies_id` | Khóa chính tự tăng |
+| `child_id` | `Integer` | `NOT NULL` | **FK** → `children.id` (`ON DELETE CASCADE`), `ix_policies_child_id` | ID hồ sơ trẻ áp dụng |
+| `version` | `Integer` | `NOT NULL`, `DEFAULT 1` | — | Số phiên bản chính sách |
+| `daily_limit_minutes` | `Integer` | `NOT NULL`, `DEFAULT 120` | — | Hạn mức ngày thường (phút) |
+| `weekend_limit_minutes` | `Integer` | `NOT NULL`, `DEFAULT 180` | — | Hạn mức cuối tuần (phút) |
+| `schedule_matrix` | `String(336)` | `NOT NULL`, `DEFAULT '1'*336` | — | Ma trận lịch biểu 336-bit |
+| `blocked_app_hashes` | `Text` | `NOT NULL`, `DEFAULT '[]'` | — | Danh sách JSON SHA-256 ứng dụng cấm |
+| `safesearch_enforced` | `Boolean` | `NOT NULL`, `DEFAULT True` | — | Cưỡng chế SafeSearch |
+| `hmac_signature` | `String(64)` | `NOT NULL`, `DEFAULT ''` | — | Chữ ký toàn vẹn HMAC-SHA256 |
+| `updated_at` | `DateTime` | `NOT NULL`, `DEFAULT utcnow` | — | Thời điểm cập nhật gần nhất |
+
+### 4.5. Bảng `domain_rules` (`server/app/models/domain_rule.py`)
+| Cột | Kiểu dữ liệu (SQLAlchemy / SQLite) | Ràng buộc & Mặc định | Khóa / Chỉ mục (Index) | Mô tả |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `Integer` | `NOT NULL`, `AUTOINCREMENT` | **PK**, `ix_domain_rules_id` | Khóa chính tự tăng |
+| `domain` | `String(255)` | `NOT NULL`, `UNIQUE` | `UNIQUE`, `ix_domain_rules_domain` | Tên miền FQDN |
+| `category` | `String(50)` | `NOT NULL` | — | Nhóm nội dung (`social`, `gaming`, `adult`, ...) |
+| `is_blocked` | `Boolean` | `NOT NULL`, `DEFAULT True` | — | Cờ chặn qua DNS |
+| `is_whitelist` | `Boolean` | `NOT NULL`, `DEFAULT False` | — | Cờ danh sách trắng ưu tiên |
+| `notes` | `String(255)` | `NOT NULL`, `DEFAULT ''` | — | Ghi chú phân loại |
+| `created_at` | `DateTime` | `NOT NULL`, `DEFAULT utcnow` | — | Thời điểm tạo luật |
+
+### 4.6. Bảng `events` (`server/app/models/event.py` — Tuân thủ NT2)
+| Cột | Kiểu dữ liệu (SQLAlchemy / SQLite) | Ràng buộc & Mặc định | Khóa / Chỉ mục (Index) | Mô tả |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `Integer` | `NOT NULL`, `AUTOINCREMENT` | **PK**, `ix_events_id` | Khóa chính tự tăng |
+| `device_id` | `String(64)` | `NOT NULL` | **FK** → `devices.device_id` (`ON DELETE CASCADE`), `ix_events_device_id` | Thiết bị phát sinh sự kiện |
+| `child_id` | `Integer` | `NOT NULL` | **FK** → `children.id` (`ON DELETE CASCADE`), `ix_events_child_id` | Trẻ em phát sinh sự kiện |
+| `event_type` | `String(50)` | `NOT NULL` | — | Loại sự kiện (`app_usage`, `web_blocked`, `app_blocked`) |
+| `subject` | `String(255)` | `NOT NULL` | — | Tên tiến trình hoặc FQDN (không lưu full URL/title/keystrokes) |
+| `duration_sec` | `Integer` | `NOT NULL`, `DEFAULT 0` | — | Thời lượng sử dụng (giây) |
+| `timestamp` | `DateTime` | `NOT NULL`, `DEFAULT utcnow` | `ix_events_timestamp` | Thời điểm phát sinh sự kiện |
+
+### 4.7. Bảng `child_requests` (`server/app/models/request.py`)
+| Cột | Kiểu dữ liệu (SQLAlchemy / SQLite) | Ràng buộc & Mặc định | Khóa / Chỉ mục (Index) | Mô tả |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `Integer` | `NOT NULL`, `AUTOINCREMENT` | **PK**, `ix_child_requests_id` | Khóa chính tự tăng |
+| `child_id` | `Integer` | `NOT NULL` | **FK** → `children.id` (`ON DELETE CASCADE`), `ix_child_requests_child_id` | Trẻ gửi yêu cầu |
+| `request_type` | `String(50)` | `NOT NULL` | — | Loại yêu cầu (`more_time`, `unblock`) |
+| `reason` | `Text` | `NOT NULL` | — | Lý do trẻ gửi lên phụ huynh |
+| `requested_minutes` | `Integer` | `NOT NULL`, `DEFAULT 15` | — | Số phút xin thêm |
+| `target_subject` | `String(255)` | `NOT NULL`, `DEFAULT ''` | — | Tên miền hoặc ứng dụng xin mở |
+| `status` | `String(20)` | `NOT NULL`, `DEFAULT 'pending'` | — | Trạng thái (`pending`, `approved`, `rejected`) |
+| `parent_response` | `Text` | `NOT NULL`, `DEFAULT ''` | — | Phản hồi từ phụ huynh |
+| `created_at` | `DateTime` | `NOT NULL`, `DEFAULT utcnow` | — | Thời điểm gửi |
+| `resolved_at` | `DateTime` | `NULL` | — | Thời điểm phụ huynh xử lý |
+
+### 4.8. Bảng `audit_logs` (`server/app/models/audit_log.py` — Tuân thủ NT5)
+| Cột | Kiểu dữ liệu (SQLAlchemy / SQLite) | Ràng buộc & Mặc định | Khóa / Chỉ mục (Index) | Mô tả |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `Integer` | `NOT NULL`, `AUTOINCREMENT` | **PK**, `ix_audit_logs_id` | Khóa chính tự tăng |
+| `actor_id` | `Integer` | `NOT NULL` | — | ID người thực hiện thao tác |
+| `actor_email` | `String(255)` | `NOT NULL` | — | Email người thực hiện |
+| `action` | `String(100)` | `NOT NULL` | — | Hành động (`UPDATE_POLICY`, `GRANT_TIME`, `BLOCK_DOMAIN`, ...) |
+| `target_child_id` | `Integer` | `NULL` | — | ID trẻ chịu tác động |
+| `old_value` | `Text` | `NOT NULL`, `DEFAULT ''` | — | Giá trị cũ |
+| `new_value` | `Text` | `NOT NULL`, `DEFAULT ''` | — | Giá trị mới |
+| `ip_address` | `String(50)` | `NOT NULL`, `DEFAULT '127.0.0.1'` | — | Địa chỉ IP nguồn |
+| `timestamp` | `DateTime` | `NOT NULL`, `DEFAULT utcnow` | `ix_audit_logs_timestamp` | Thời điểm thao tác |

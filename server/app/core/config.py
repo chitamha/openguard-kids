@@ -1,6 +1,5 @@
 """
 Core configuration settings for OpenGuard Kids (OGK) Central Server.
-Responsible: TV3 - Tâm (Backend & Security Engineer)
 """
 import os
 from pathlib import Path

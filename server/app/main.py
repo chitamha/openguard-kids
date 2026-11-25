@@ -1,18 +1,18 @@
 """
 Main FastAPI Application Entrypoint.
-Responsible: TV3 - Tâm
 """
-from datetime import datetime
-from fastapi import FastAPI, Depends
+from datetime import UTC, datetime
+
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from server.app.core.config import settings
-from server.app.db.session import engine, get_db
-from server.app.db.base import Base
 import server.app.models  # noqa: F401
 from server.app.api.v1.ws import router as ws_router
+from server.app.core.config import settings
+from server.app.db.base import Base
+from server.app.db.session import engine, get_db
 
 # Ensure all database tables exist
 Base.metadata.create_all(bind=engine)
@@ -44,6 +44,7 @@ def read_root():
 
 
 @app.get("/health")
+# Endpoint GET /health truy vấn PRAGMA journal_mode; để xác nhận DB đang ở trạng thái "wal" và trả về 200 OK.
 def health_check(db: Session = Depends(get_db)):
     try:
         result = db.execute(text("PRAGMA journal_mode;")).scalar()
@@ -58,11 +59,11 @@ def health_check(db: Session = Depends(get_db)):
                 "is_wal_active": wal_status == "wal",
                 "status": "connected"
             },
-            "timestamp": datetime.utcnow().isoformat()
+            "timestamp": datetime.now(UTC).isoformat()
         }
     except Exception as e:
         return {
             "status": "unhealthy",
             "error": str(e),
-            "timestamp": datetime.utcnow().isoformat()
+            "timestamp": datetime.now(UTC).isoformat()
         }
