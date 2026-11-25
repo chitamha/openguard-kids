@@ -1,4 +1,4 @@
-﻿# API SPECIFICATIONS (ĐẶC TẢ API)
+# API SPECIFICATIONS (ĐẶC TẢ API)
 
 ---
 
