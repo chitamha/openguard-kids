@@ -215,7 +215,7 @@ sequenceDiagram
     else schedule_matrix[index] == '1' (Được phép dùng)
         N->>N: Kiểm tra tên miền trẻ truy cập
         alt Nằm trong blocked_domains (vd: tiktok.com)
-            N-->>A: Trả về DNS 127.0.0.1 (Chặn truy cập)
+            N-->>A: Trả về DNS 0.0.0.0 (Chặn truy cập)
             A->>A: Gom sự kiện vào bộ nhớ tạm: {event_type: "web_blocked", subject: "tiktok.com"}
         end
     end
