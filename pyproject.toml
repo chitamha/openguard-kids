@@ -1,0 +1,28 @@
+[tool.ruff]
+line-length = 79
+target-version = "py311"
+exclude = [".venv"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.mypy]
+explicit_package_bases = true
+ignore_missing_imports = true
+exclude = ["^\\.venv/"]
+
+[tool.coverage.run]
+omit = [
+    ".venv/*",
+    "*/.venv/*",
+]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "if __name__ == .__main__.:",
+]
+
+[tool.pylint.main]
+ignore = [".venv"]
