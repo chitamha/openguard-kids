@@ -1,6 +1,7 @@
 """
 SQLAlchemy 2.0 Base Declarative Model.
 """
+
 from datetime import UTC, datetime
 
 from sqlalchemy.orm import DeclarativeBase

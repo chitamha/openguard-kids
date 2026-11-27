@@ -1,6 +1,7 @@
 """
 Main FastAPI Application Entrypoint.
 """
+
 from datetime import UTC, datetime
 
 from fastapi import Depends, FastAPI
@@ -20,7 +21,9 @@ Base.metadata.create_all(bind=engine)
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version=settings.VERSION,
-    description="Hệ thống máy chủ điều phối OpenGuard Kids (OGK) — Tuần 1 PoC Sprint"
+    description=(
+        "Hệ thống máy chủ điều phối OpenGuard Kids (OGK) — Tuần 1 PoC Sprint"
+    ),
 )
 
 app.add_middleware(
@@ -28,7 +31,7 @@ app.add_middleware(
     allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
-    allow_headers=["*"]
+    allow_headers=["*"],
 )
 
 app.include_router(ws_router)
@@ -39,12 +42,13 @@ def read_root():
     return {
         "message": "OpenGuard Kids Server is running.",
         "docs_url": "/docs",
-        "health_check": "/health"
+        "health_check": "/health",
     }
 
 
 @app.get("/health")
-# Endpoint GET /health truy vấn PRAGMA journal_mode; để xác nhận DB đang ở trạng thái "wal" và trả về 200 OK.
+# Endpoint GET /health truy vấn PRAGMA journal_mode;
+# để xác nhận DB đang ở trạng thái "wal" và trả về 200 OK.
 def health_check(db: Session = Depends(get_db)):
     try:
         result = db.execute(text("PRAGMA journal_mode;")).scalar()
@@ -57,13 +61,13 @@ def health_check(db: Session = Depends(get_db)):
                 "engine": "sqlite3",
                 "journal_mode": wal_status,
                 "is_wal_active": wal_status == "wal",
-                "status": "connected"
+                "status": "connected",
             },
-            "timestamp": datetime.now(UTC).isoformat()
+            "timestamp": datetime.now(UTC).isoformat(),
         }
     except Exception as e:
         return {
             "status": "unhealthy",
             "error": str(e),
-            "timestamp": datetime.now(UTC).isoformat()
+            "timestamp": datetime.now(UTC).isoformat(),
         }

@@ -1,4 +1,5 @@
 """Export all SQLAlchemy 2.0 ORM models."""
+
 from server.app.db.base import Base
 from server.app.models.user import User
 from server.app.models.child import Child
@@ -18,5 +19,5 @@ __all__ = [
     "DomainRule",
     "Event",
     "ChildRequest",
-    "AuditLog"
+    "AuditLog",
 ]

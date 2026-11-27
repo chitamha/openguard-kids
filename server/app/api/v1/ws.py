@@ -1,8 +1,10 @@
 """
 WebSocket Real-Time Emergency Command Hub (RFC 6455).
 Responsible: TV3 - Tâm
-Meets Requirement: Emergency commands (Lock screen, Unlock, Grant +15m) executed in < 5 seconds.
+Meets Requirement: Emergency commands (Lock screen, Unlock, Grant +15m)
+executed in < 5 seconds.
 """
+
 import json
 import time
 from datetime import UTC, datetime
@@ -27,7 +29,9 @@ class ConnectionManager:
         self.active_agents: dict[str, list[WebSocket]] = {}
         self.active_dashboards: list[WebSocket] = []
 
-    async def connect_agent(self, websocket: WebSocket, device_id: str) -> None:
+    async def connect_agent(
+        self, websocket: WebSocket, device_id: str
+    ) -> None:
         await websocket.accept()
         if device_id not in self.active_agents:
             self.active_agents[device_id] = []
@@ -52,7 +56,9 @@ class ConnectionManager:
     def _normalize_params(action: str, params: dict | None) -> dict:
         normalized = dict(params) if params else {}
         if action in {"EXTEND_TIME", "GRANT_TIME"}:
-            minutes = normalized.get("minutes", normalized.get("extra_minutes"))
+            minutes = normalized.get(
+                "minutes", normalized.get("extra_minutes")
+            )
             if minutes is not None:
                 normalized.setdefault("minutes", minutes)
                 normalized.setdefault("extra_minutes", minutes)
@@ -127,39 +133,57 @@ async def websocket_endpoint(
                 try:
                     msg = json.loads(data)
                 except json.JSONDecodeError:
-                    await websocket.send_text(json.dumps({
-                        "type": "ERROR",
-                        "error_code": "INVALID_JSON",
-                        "message": "Invalid JSON payload.",
-                    }))
+                    await websocket.send_text(
+                        json.dumps(
+                            {
+                                "type": "ERROR",
+                                "error_code": "INVALID_JSON",
+                                "message": "Invalid JSON payload.",
+                            }
+                        )
+                    )
                     continue
 
                 if msg.get("type") == "PING":
-                    await websocket.send_text(json.dumps({
-                        "type": "PONG",
-                        "server_time": datetime.now(UTC).isoformat(),
-                    }))
+                    await websocket.send_text(
+                        json.dumps(
+                            {
+                                "type": "PONG",
+                                "server_time": datetime.now(UTC).isoformat(),
+                            }
+                        )
+                    )
                     continue
 
                 target_device = msg.get("device_id", device_id)
                 action = msg.get("action", "LOCK_NOW")
                 if action not in SUPPORTED_ACTIONS:
-                    await websocket.send_text(json.dumps({
-                        "type": "ERROR",
-                        "error_code": "UNSUPPORTED_ACTION",
-                        "action": action,
-                    }))
+                    await websocket.send_text(
+                        json.dumps(
+                            {
+                                "type": "ERROR",
+                                "error_code": "UNSUPPORTED_ACTION",
+                                "action": action,
+                            }
+                        )
+                    )
                     continue
 
                 params = dict(msg.get("params") or {})
                 if "command_id" in msg and "command_id" not in params:
                     params["command_id"] = msg["command_id"]
 
-                res = await manager.send_emergency_command(target_device, action, params)
-                await websocket.send_text(json.dumps({
-                    "type": "DISPATCH_RESULT",
-                    "data": res,
-                }))
+                res = await manager.send_emergency_command(
+                    target_device, action, params
+                )
+                await websocket.send_text(
+                    json.dumps(
+                        {
+                            "type": "DISPATCH_RESULT",
+                            "data": res,
+                        }
+                    )
+                )
         except WebSocketDisconnect:
             manager.disconnect_dashboard(websocket)
     else:
@@ -170,26 +194,38 @@ async def websocket_endpoint(
                 try:
                     msg = json.loads(data)
                 except json.JSONDecodeError:
-                    await websocket.send_text(json.dumps({
-                        "type": "ERROR",
-                        "error_code": "INVALID_JSON",
-                        "message": "Invalid JSON payload.",
-                    }))
+                    await websocket.send_text(
+                        json.dumps(
+                            {
+                                "type": "ERROR",
+                                "error_code": "INVALID_JSON",
+                                "message": "Invalid JSON payload.",
+                            }
+                        )
+                    )
                     continue
 
                 msg_type = msg.get("type", "")
                 if msg_type == "PING":
-                    await websocket.send_text(json.dumps({
-                        "type": "PONG",
-                        "server_time": datetime.now(UTC).isoformat(),
-                    }))
+                    await websocket.send_text(
+                        json.dumps(
+                            {
+                                "type": "PONG",
+                                "server_time": datetime.now(UTC).isoformat(),
+                            }
+                        )
+                    )
                 elif msg_type == "ACK":
-                    await manager.broadcast_to_dashboards({
-                        "type": "AGENT_ACK",
-                        "device_id": device_id,
-                        "command_id": msg.get("command_id"),
-                        "execution_latency_ms": msg.get("execution_latency_ms", 0),
-                        "status": msg.get("status", "SUCCESS"),
-                    })
+                    await manager.broadcast_to_dashboards(
+                        {
+                            "type": "AGENT_ACK",
+                            "device_id": device_id,
+                            "command_id": msg.get("command_id"),
+                            "execution_latency_ms": msg.get(
+                                "execution_latency_ms", 0
+                            ),
+                            "status": msg.get("status", "SUCCESS"),
+                        }
+                    )
         except WebSocketDisconnect:
             manager.disconnect_agent(websocket, device_id)
