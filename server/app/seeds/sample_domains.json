@@ -1,0 +1,368 @@
+{
+  "schema_version": "1.0.0",
+  "compliance": [
+    "NT2_FQDN_ONLY",
+    "NT6_PERMANENT_EMERGENCY_WHITELIST"
+  ],
+  "description": "Bộ 57 tên miền chuẩn hóa phục vụ kiểm thử OpenGuard Kids: 7 tên miền Whitelist cứu nạn bất biến (NT6) và 50 tên miền kiểm thử phân loại 5 nhóm (NT2 FQDN thuần)",
+  "permanent_whitelist": [
+    {
+      "domain": "111.vn",
+      "hotline": "111",
+      "category": "emergency_child_protection",
+      "description": "Tổng đài Quốc gia Bảo vệ Trẻ em (theo đặc tả API_SPECS.md)",
+      "immutable": true,
+      "priority": "CRITICAL"
+    },
+    {
+      "domain": "tongdai111.vn",
+      "hotline": "111",
+      "category": "emergency_child_protection",
+      "description": "Cổng thông tin chính thức Tổng đài Quốc gia Bảo vệ Trẻ em 111",
+      "immutable": true,
+      "priority": "CRITICAL"
+    },
+    {
+      "domain": "hoctructuyen.tongdai111.vn",
+      "hotline": "111",
+      "category": "emergency_child_protection",
+      "description": "Cổng học trực tuyến kỹ năng bảo vệ trẻ em Tổng đài 111",
+      "immutable": true,
+      "priority": "CRITICAL"
+    },
+    {
+      "domain": "bocongan.gov.vn",
+      "hotline": "113",
+      "category": "emergency_law_enforcement",
+      "description": "Cổng Thông tin Điện tử Bộ Công an",
+      "immutable": true,
+      "priority": "CRITICAL"
+    },
+    {
+      "domain": "moh.gov.vn",
+      "hotline": "19009095",
+      "category": "emergency_healthcare",
+      "description": "Cổng Thông tin Điện tử Bộ Y tế",
+      "immutable": true,
+      "priority": "CRITICAL"
+    },
+    {
+      "domain": "khonggianmang.vn",
+      "hotline": "02438456666",
+      "category": "emergency_cyber_safety",
+      "description": "Cổng Không gian mạng Quốc gia - Hướng dẫn bảo vệ trẻ em trên không gian mạng",
+      "immutable": true,
+      "priority": "CRITICAL"
+    },
+    {
+      "domain": "unicef.org",
+      "hotline": "UNICEF",
+      "category": "emergency_child_protection",
+      "description": "Quỹ Nhi đồng Liên Hợp Quốc tại Việt Nam (UNICEF Việt Nam)",
+      "immutable": true,
+      "priority": "CRITICAL"
+    }
+  ],
+  "test_domains": [
+    {
+      "domain": "hcmus.edu.vn",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Trường Đại học Khoa học Tự nhiên - ĐHQG TP.HCM"
+    },
+    {
+      "domain": "khanacademy.org",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Học viện Khan - Nền tảng học tập trực tuyến phi lợi nhuận"
+    },
+    {
+      "domain": "duolingo.com",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Ứng dụng học ngoại ngữ miễn phí"
+    },
+    {
+      "domain": "scratch.mit.edu",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Ngôn ngữ lập trình trực quan Scratch cho thiếu nhi (MIT)"
+    },
+    {
+      "domain": "code.org",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Tổ chức phi lợi nhuận phổ cập khoa học máy tính và lập trình"
+    },
+    {
+      "domain": "wikipedia.org",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Bách khoa toàn thư mở Wikipedia"
+    },
+    {
+      "domain": "coursera.org",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Nền tảng khóa học trực tuyến đại học mở Coursera"
+    },
+    {
+      "domain": "edx.org",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Nền tảng giáo dục đại học edX (Harvard & MIT)"
+    },
+    {
+      "domain": "brilliant.org",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Nền tảng học Toán, Khoa học và Tư duy logic Brilliant"
+    },
+    {
+      "domain": "w3schools.com",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Trang web học lập trình web trực tuyến W3Schools"
+    },
+    {
+      "domain": "geogebra.org",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Phần mềm học Hình học và Đại số tương tác GeoGebra"
+    },
+    {
+      "domain": "desmos.com",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Máy tính đồ thị và công cụ toán học trực quan Desmos"
+    },
+    {
+      "domain": "quizlet.com",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Công cụ học tập flashcard Quizlet"
+    },
+    {
+      "domain": "olm.vn",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Nền tảng học trực tuyến OLM (ĐH Sư phạm Hà Nội)"
+    },
+    {
+      "domain": "vio.edu.vn",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Đấu trường toán học VioEdu"
+    },
+    {
+      "domain": "hocmai.vn",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Hệ thống giáo dục trực tuyến HOCMAI"
+    },
+    {
+      "domain": "vietjack.com",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Kho tài liệu học tập, soạn bài phổ thông VietJack"
+    },
+    {
+      "domain": "loigiaihay.com",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Giải bài tập sách giáo khoa Lời Giải Hay"
+    },
+    {
+      "domain": "toanhoc247.com",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Cổng tài liệu học Toán Toán Học 247"
+    },
+    {
+      "domain": "dictionary.cambridge.org",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Từ điển tiếng Anh học thuật Cambridge"
+    },
+    {
+      "domain": "kids.nationalgeographic.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "National Geographic Kids - Khám phá thế giới tự nhiên"
+    },
+    {
+      "domain": "pbskids.org",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "PBS Kids - Kênh giáo dục giải trí công cộng cho trẻ em"
+    },
+    {
+      "domain": "funbrain.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Trò chơi toán học và đọc sách thiếu nhi Funbrain"
+    },
+    {
+      "domain": "coolmathgames.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Trò chơi rèn luyện trí tuệ và logic toán Coolmath"
+    },
+    {
+      "domain": "nickjr.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Kênh hoạt hình thiếu nhi Nick Jr."
+    },
+    {
+      "domain": "disney.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Cổng thông tin giải trí Disney"
+    },
+    {
+      "domain": "sesamestreet.org",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Chương trình giáo dục thiếu nhi Sesame Street"
+    },
+    {
+      "domain": "highlightskids.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Tạp chí và câu đố trí tuệ thiếu nhi Highlights Kids"
+    },
+    {
+      "domain": "starfall.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Phương pháp học đánh vần tiếng Anh Starfall"
+    },
+    {
+      "domain": "abcya.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Trò chơi học tập tiểu học ABCya"
+    },
+    {
+      "domain": "youtube.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Nền tảng chia sẻ video YouTube (Chặn theo lịch mặc định)"
+    },
+    {
+      "domain": "tiktok.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mạng xã hội video ngắn TikTok (Chặn theo lịch mặc định)"
+    },
+    {
+      "domain": "facebook.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mạng xã hội Facebook (Chặn theo lịch mặc định)"
+    },
+    {
+      "domain": "instagram.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mạng xã hội hình ảnh Instagram (Chặn theo lịch mặc định)"
+    },
+    {
+      "domain": "discord.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Nền tảng trò chuyện cộng đồng Discord (Chặn theo lịch mặc định)"
+    },
+    {
+      "domain": "reddit.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Diễn đàn cộng đồng Reddit (Chặn theo lịch mặc định)"
+    },
+    {
+      "domain": "pinterest.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mạng xã hội chia sẻ ý tưởng hình ảnh Pinterest (Chặn mặc định)"
+    },
+    {
+      "domain": "twitch.tv",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Nền tảng phát trực tiếp trò chơi Twitch (Chặn mặc định)"
+    },
+    {
+      "domain": "roblox.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Nền tảng game trực tuyến Roblox (Áp dụng hạn mức Quota)"
+    },
+    {
+      "domain": "minecraft.net",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Trò chơi thế giới mở Minecraft (Áp dụng hạn mức Quota)"
+    },
+    {
+      "domain": "steampowered.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Nền tảng phân phối game Steam (Áp dụng hạn mức Quota)"
+    },
+    {
+      "domain": "epicgames.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Cửa hàng trò chơi Epic Games (Áp dụng hạn mức Quota)"
+    },
+    {
+      "domain": "riotgames.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Nhà phát hành game Riot Games (Áp dụng hạn mức Quota)"
+    },
+    {
+      "domain": "leagueoflegends.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Game trực tuyến Liên Minh Huyền Thoại (Áp dụng hạn mức Quota)"
+    },
+    {
+      "domain": "garena.vn",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Cổng phân phối game Garena Việt Nam (Áp dụng hạn mức Quota)"
+    },
+    {
+      "domain": "cloudflare-dns.com",
+      "category": "doh_bypass",
+      "action": "BLOCK_DOH",
+      "description": "Máy chủ phân giải DNS qua HTTPS (DoH) Cloudflare 1.1.1.1"
+    },
+    {
+      "domain": "dns.google",
+      "category": "doh_bypass",
+      "action": "BLOCK_DOH",
+      "description": "Máy chủ phân giải DNS qua HTTPS (DoH) Google 8.8.8.8"
+    },
+    {
+      "domain": "dns.quad9.net",
+      "category": "doh_bypass",
+      "action": "BLOCK_DOH",
+      "description": "Máy chủ phân giải DNS qua HTTPS (DoH) Quad9 9.9.9.9"
+    },
+    {
+      "domain": "doh.opendns.com",
+      "category": "doh_bypass",
+      "action": "BLOCK_DOH",
+      "description": "Máy chủ phân giải DNS qua HTTPS (DoH) Cisco OpenDNS"
+    },
+    {
+      "domain": "dns.nextdns.io",
+      "category": "doh_bypass",
+      "action": "BLOCK_DOH",
+      "description": "Máy chủ phân giải DNS qua HTTPS (DoH) NextDNS"
+    }
+  ]
+}
