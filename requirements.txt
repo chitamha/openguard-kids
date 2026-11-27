@@ -1,2 +1,3 @@
 -r agent/requirements.txt
+-r server/requirements.txt
 reportlab>=4.0.0

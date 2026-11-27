@@ -1,6 +1,4 @@
-"""
-Xem các thư viện chính (fastapi, uvicorn[standard], sqlalchemy, websockets, pytest, pytest-cov).
-"""
+# Xem các thư viện chính (fastapi, uvicorn[standard], sqlalchemy, websockets, pytest, pytest-cov).
 
 fastapi>=0.110.0
 uvicorn[standard]>=0.28.0
