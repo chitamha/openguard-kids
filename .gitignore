@@ -47,10 +47,8 @@ htmlcov/
 # IDE & Editor files
 .vscode/
 .idea/
-*.swp
-*.swo
-*~
-.DS_Store
+*.iml
 
-# Logs
-*.log
+# Test coverage & local runtime data
+.coverage
+server/data/
