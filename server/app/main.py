@@ -10,6 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 import server.app.models  # noqa: F401
+from server.app.api.v1.auth import router as auth_router
 from server.app.api.v1.ws import router as ws_router
 from server.app.core.config import settings
 from server.app.db.base import Base
@@ -34,6 +35,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(auth_router, prefix=settings.API_V1_STR)
 app.include_router(ws_router)
 
 
