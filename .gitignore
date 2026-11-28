@@ -10,3 +10,7 @@ __pycache__/
 .vscode/
 .idea/
 *.iml
+
+# Test coverage & local runtime data
+.coverage
+server/data/
