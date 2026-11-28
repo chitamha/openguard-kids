@@ -4,23 +4,25 @@ Tuân thủ:
 - NT2: Data Minimization (chỉ lưu FQDN thuần, không URL/Path).
 - NT6: Quyền miễn trừ tối thượng cho Cứu nạn khẩn cấp & Bảo vệ trẻ em
   (Whitelist 111).
-- RFC 1035: Kiểm thử phân giải DNS, Sinkhole 0.0.0.0, SafeSearch và Wildcard.
+- RFC 1035: Kiểm thử phân giải DNS, Sinkhole 0.0.0.0, Canary NXDOMAIN,
+  SafeSearch CNAME Rewrite và Wildcard.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 import json
 import os
 import re
-from collections import Counter
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+from dnslib import QTYPE, RCODE, DNSRecord
 import pytest
-from dnslib import RCODE, DNSRecord
 
 from agent.network import dns_proxy
 from agent.network.dns_proxy import LocalDNSProxy
+from agent.network.safesearch import GOOGLE_SAFESEARCH_TARGET
 
 # Đường dẫn tới tệp sample_domains.json
 SEEDS_PATH = os.path.join(
@@ -32,6 +34,13 @@ SEEDS_PATH = os.path.join(
     "seeds",
     "sample_domains.json",
 )
+
+
+def _make_mock_socket() -> MagicMock:
+    """Tạo socket giả lập hỗ trợ context manager ('with socket(...)')."""
+    mock_sock = MagicMock()
+    mock_sock.__enter__.return_value = mock_sock
+    return mock_sock
 
 
 @pytest.fixture
@@ -47,8 +56,8 @@ def seed_data() -> dict[str, Any]:
 
 @pytest.fixture
 def proxy() -> LocalDNSProxy:
-    """Fixture khởi tạo đối tượng LocalDNSProxy."""
-    return LocalDNSProxy(port=5353)
+    """Fixture khởi tạo đối tượng LocalDNSProxy (không gọi mạng thật)."""
+    return LocalDNSProxy(port=5353, resolve_safesearch_target=False)
 
 
 class TestSeedsComplianceNT2NT6:
@@ -140,14 +149,14 @@ class TestSeedsComplianceNT2NT6:
 
 
 class TestDNSProxyEngine:
-    """Kiểm thử hoạt động của LocalDNSProxy (F2, NT6, SafeSearch)."""
+    """Kiểm thử hoạt động của LocalDNSProxy (F2, NT6, DoH, SafeSearch)."""
 
     def test_emergency_whitelist_immunity(self, proxy: LocalDNSProxy) -> None:
         """
         Kiểm tra tính miễn nhiễm tuyệt đối của Whitelist NT6 trước blacklist.
         """
-        proxy.blacklist.add("tongdai111.vn")
-        proxy.blacklist.add("111.vn")
+        proxy.add_blocked_domain("tongdai111.vn")
+        proxy.add_blocked_domain("111.vn")
 
         # Dù nằm trong blacklist, is_blocked() vẫn trả về False do NT6 ưu tiên
         assert proxy.is_whitelisted("tongdai111.vn")
@@ -173,8 +182,8 @@ class TestDNSProxyEngine:
         raw_resp = proxy.build_sinkhole(req)
         resp = DNSRecord.parse(raw_resp)
 
-        assert resp.header.qr == 1  # 1 = Response
-        assert resp.header.aa == 1  # 1 = Authoritative Answer
+        assert resp.header.qr == 1
+        assert resp.header.aa == 1
         assert resp.header.rcode == RCODE.NOERROR
         assert len(resp.rr) == 1
         assert str(resp.rr[0].rdata) == "0.0.0.0"
@@ -191,7 +200,7 @@ class TestDNSProxyEngine:
         assert len(resp.rr) == 0
 
     def test_safesearch_rewrite(self, proxy: LocalDNSProxy) -> None:
-        """Kiểm tra Cưỡng chế SafeSearch cho Google: trả về 216.239.38.120."""
+        """Kiểm tra Cưỡng chế SafeSearch CNAME Rewrite cho Google."""
         assert proxy.is_safesearch("www.google.com") is True
         assert proxy.is_safesearch("google.com") is True
 
@@ -201,22 +210,26 @@ class TestDNSProxyEngine:
 
         assert resp.header.qr == 1
         assert resp.header.aa == 1
+        assert resp.header.rcode == RCODE.NOERROR
         assert len(resp.rr) == 1
-        assert str(resp.rr[0].rdata) == "216.239.38.120"
+        assert resp.rr[0].rtype == QTYPE.CNAME
+        assert str(resp.rr[0].rdata) == GOOGLE_SAFESEARCH_TARGET + "."
 
     def test_normalize_domain(self) -> None:
         """Kiểm tra chuẩn hóa tên miền chữ hoa và dấu chấm cuối."""
         assert LocalDNSProxy.normalize("WWW.Google.COM.") == "www.google.com"
 
-    def test_safesearch_aaaa_nxdomain(self, proxy: LocalDNSProxy) -> None:
-        """Kiểm tra SafeSearch cho bản ghi IPv6 (AAAA): trả về NXDOMAIN."""
+    def test_safesearch_aaaa_cname(self, proxy: LocalDNSProxy) -> None:
+        """Kiểm tra SafeSearch AAAA trả NOERROR + CNAME (không NXDOMAIN)."""
         req = DNSRecord.question("www.google.com", "AAAA")
         resp = DNSRecord.parse(proxy.build_safesearch(req))
 
         assert resp.header.qr == 1
         assert resp.header.aa == 1
-        assert resp.header.rcode == RCODE.NXDOMAIN
-        assert len(resp.rr) == 0
+        assert resp.header.rcode == RCODE.NOERROR
+        assert len(resp.rr) == 1
+        assert resp.rr[0].rtype == QTYPE.CNAME
+        assert str(resp.rr[0].rdata) == GOOGLE_SAFESEARCH_TARGET + "."
 
     def test_forward_upstream_success(self) -> None:
         """Kiểm tra chuyển tiếp gói tin DNS lên upstream thành công."""
@@ -225,7 +238,7 @@ class TestDNSProxyEngine:
         raw_query = req.pack()
         expected_resp = req.reply().pack()
 
-        mock_sock = MagicMock()
+        mock_sock = _make_mock_socket()
         mock_sock.recvfrom.return_value = (expected_resp, ("1.1.1.1", 53))
 
         with patch(
@@ -236,14 +249,14 @@ class TestDNSProxyEngine:
         assert result == expected_resp
         mock_sock.settimeout.assert_called_once_with(2.5)
         mock_sock.sendto.assert_called_once_with(raw_query, ("1.1.1.1", 53))
-        mock_sock.close.assert_called_once()
+        mock_sock.__exit__.assert_called_once()
 
     def test_forward_upstream_timeout(self) -> None:
         """Kiểm tra upstream timeout trả về SERVFAIL và đóng socket."""
         proxy = LocalDNSProxy(upstream="8.8.8.8")
         req = DNSRecord.question("example.com", "A")
 
-        mock_sock = MagicMock()
+        mock_sock = _make_mock_socket()
         mock_sock.recvfrom.side_effect = TimeoutError("timed out")
 
         with patch(
@@ -253,15 +266,20 @@ class TestDNSProxyEngine:
 
         resp = DNSRecord.parse(raw_resp)
         assert resp.header.rcode == RCODE.SERVFAIL
-        mock_sock.close.assert_called_once()
+        mock_sock.__exit__.assert_called_once()
 
     def test_handle_packet_all_branches(self, proxy: LocalDNSProxy) -> None:
         """Kiểm tra tất cả các nhánh điều phối trong handle_packet."""
         assert proxy.handle_packet(b"\x00\x01") == b""
 
+        canary_raw = DNSRecord.question("use-application-dns.net", "A").pack()
+        canary_resp = DNSRecord.parse(proxy.handle_packet(canary_raw))
+        assert canary_resp.header.rcode == RCODE.NXDOMAIN
+
         google_raw = DNSRecord.question("www.google.com", "A").pack()
         google_resp = DNSRecord.parse(proxy.handle_packet(google_raw))
-        assert str(google_resp.rr[0].rdata) == "216.239.38.120"
+        assert google_resp.rr[0].rtype == QTYPE.CNAME
+        assert str(google_resp.rr[0].rdata) == GOOGLE_SAFESEARCH_TARGET + "."
 
         tiktok_raw = DNSRecord.question("tiktok.com", "A").pack()
         tiktok_resp = DNSRecord.parse(proxy.handle_packet(tiktok_raw))
@@ -286,7 +304,7 @@ class TestDNSProxyEngine:
         valid_query = DNSRecord.question("tiktok.com", "A").pack()
         client_addr = ("127.0.0.1", 54321)
 
-        mock_sock = MagicMock()
+        mock_sock = _make_mock_socket()
         mock_sock.recvfrom.side_effect = [
             (valid_query, client_addr),
             (b"\x00\x01", client_addr),
@@ -300,12 +318,12 @@ class TestDNSProxyEngine:
 
         mock_sock.bind.assert_called_once_with(("127.0.0.1", 5353))
         assert mock_sock.sendto.call_count == 1
-        mock_sock.close.assert_called_once()
+        mock_sock.__exit__.assert_called_once()
 
     def test_start_permission_error(self) -> None:
         """Kiểm tra bind bị PermissionError đóng socket và ném ngoại lệ."""
         proxy = LocalDNSProxy(host="127.0.0.1", port=53)
-        mock_sock = MagicMock()
+        mock_sock = _make_mock_socket()
         mock_sock.bind.side_effect = PermissionError("access denied")
 
         with (
@@ -317,7 +335,7 @@ class TestDNSProxyEngine:
         ):
             proxy.start()
 
-        mock_sock.close.assert_called_once()
+        mock_sock.__exit__.assert_called_once()
 
     def test_main_cli_flows(self) -> None:
         """Kiểm tra hàm main: chạy bình thường, fallback 53->5353 và exit."""
