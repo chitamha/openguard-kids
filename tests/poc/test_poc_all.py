@@ -10,15 +10,15 @@ Tuân thủ:
 
 from __future__ import annotations
 
-from collections import Counter
 import json
 import os
 import re
+from collections import Counter
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-from dnslib import QTYPE, RCODE, DNSRecord
 import pytest
+from dnslib import QTYPE, RCODE, DNSRecord
 
 from agent.network import dns_proxy
 from agent.network.dns_proxy import LocalDNSProxy

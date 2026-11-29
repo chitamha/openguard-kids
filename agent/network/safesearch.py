@@ -4,20 +4,21 @@ Phân hệ: agent/network/safesearch.py (TV2 - Phú).
 
 Tuân thủ:
 - F2: Đánh chặn truy vấn DNS tìm kiếm tới Google, Bing, YouTube, DuckDuckGo
-  và thực hiện CNAME Rewrite về cổng an toàn:
+  và thực hiện CNAME Rewrite về cổng an toàn theo khuyến nghị chính thức:
     * Google     -> forcesafesearch.google.com
     * Bing       -> strict.bing.com
     * YouTube    -> restrict.youtube.com (hoặc restrictmoderate.youtube.com)
     * DuckDuckGo -> safe.duckduckgo.com
-- Tích hợp DomainMatcher (Set + Reversed-Label Trie) lọc Wildcard subdomain
-  (*.google.com) kèm danh sách ngoại trừ dịch vụ học tập và chống vòng lặp.
+- Chỉ áp dụng đúng các hostname tìm kiếm (không dùng wildcard *.google.com
+  quá rộng gây lỗi Maps/Forms/Gemini/Photos), đồng thời giữ danh sách ngoại
+  trừ phủ cả subdomain cho trường hợp cấu hình luật wildcard tùy chỉnh.
 - NT2: Chỉ ghi log tên miền thuần (FQDN), không thu thập từ khóa tìm kiếm.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
 import logging
+from collections.abc import Callable, Iterable
 
 from dnslib import CNAME, QTYPE, RR, DNSRecord
 
@@ -31,7 +32,8 @@ YOUTUBE_STRICT_TARGET: str = "restrict.youtube.com"
 YOUTUBE_MODERATE_TARGET: str = "restrictmoderate.youtube.com"
 DUCKDUCKGO_SAFESEARCH_TARGET: str = "safe.duckduckgo.com"
 
-# Ngoại trừ các cổng đích (chống lặp vô hạn) và dịch vụ học tập Google
+# Ngoại trừ các cổng đích (chống lặp vô hạn) và dịch vụ học tập/tiện ích Google
+# (miễn trừ luôn cả subdomain nhờ DomainMatcher.add_exclusion)
 DEFAULT_SAFESEARCH_EXCLUSIONS: frozenset[str] = frozenset(
     {
         GOOGLE_SAFESEARCH_TARGET,
@@ -46,9 +48,15 @@ DEFAULT_SAFESEARCH_EXCLUSIONS: frozenset[str] = frozenset(
         "docs.google.com",
         "drive.google.com",
         "fonts.google.com",
+        "forms.google.com",
+        "gemini.google.com",
         "mail.google.com",
+        "maps.google.com",
         "meet.google.com",
+        "photos.google.com",
+        "play.google.com",
         "scholar.google.com",
+        "sites.google.com",
         "translate.google.com",
     }
 )
@@ -69,20 +77,32 @@ def build_default_rules(youtube_mode: str = "strict") -> dict[str, str]:
         )
 
     return {
+        # Google Search (theo tài liệu chính thức của Google SafeSearch VIP)
         "google.com": GOOGLE_SAFESEARCH_TARGET,
-        "*.google.com": GOOGLE_SAFESEARCH_TARGET,
+        "www.google.com": GOOGLE_SAFESEARCH_TARGET,
+        "images.google.com": GOOGLE_SAFESEARCH_TARGET,
+        "video.google.com": GOOGLE_SAFESEARCH_TARGET,
+        "encrypted.google.com": GOOGLE_SAFESEARCH_TARGET,
         "google.com.vn": GOOGLE_SAFESEARCH_TARGET,
-        "*.google.com.vn": GOOGLE_SAFESEARCH_TARGET,
+        "www.google.com.vn": GOOGLE_SAFESEARCH_TARGET,
+        "images.google.com.vn": GOOGLE_SAFESEARCH_TARGET,
+        # Bing Search
         "bing.com": BING_SAFESEARCH_TARGET,
-        "*.bing.com": BING_SAFESEARCH_TARGET,
+        "www.bing.com": BING_SAFESEARCH_TARGET,
+        "cn.bing.com": BING_SAFESEARCH_TARGET,
+        # YouTube Restricted Mode
         "youtube.com": yt_target,
         "www.youtube.com": yt_target,
         "m.youtube.com": yt_target,
         "youtubei.googleapis.com": yt_target,
         "youtube.googleapis.com": yt_target,
         "www.youtube-nocookie.com": yt_target,
+        # DuckDuckGo SafeSearch
         "duckduckgo.com": DUCKDUCKGO_SAFESEARCH_TARGET,
-        "*.duckduckgo.com": DUCKDUCKGO_SAFESEARCH_TARGET,
+        "www.duckduckgo.com": DUCKDUCKGO_SAFESEARCH_TARGET,
+        "start.duckduckgo.com": DUCKDUCKGO_SAFESEARCH_TARGET,
+        "html.duckduckgo.com": DUCKDUCKGO_SAFESEARCH_TARGET,
+        "lite.duckduckgo.com": DUCKDUCKGO_SAFESEARCH_TARGET,
     }
 
 
@@ -119,14 +139,16 @@ class SafeSearchEnforcer:
                 raise ValueError(f"Invalid SafeSearch target: {target!r}")
             self._matcher.add(pattern, clean_target)
             # Tự động miễn trừ chính tên miền đích để chống vòng lặp DNS
-            self._matcher.add_exclusion(clean_target)
+            self._matcher.add_exclusion(clean_target, include_subdomains=True)
 
         active_exclusions = (
             DEFAULT_SAFESEARCH_EXCLUSIONS
             if exclusions is None
             else exclusions
         )
-        self._matcher.add_exclusions(active_exclusions)
+        self._matcher.add_exclusions(
+            active_exclusions, include_subdomains=True
+        )
 
     @property
     def matcher(self) -> DomainMatcher[str]:

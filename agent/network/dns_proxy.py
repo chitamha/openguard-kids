@@ -3,31 +3,38 @@ OpenGuard Kids - Local DNS Proxy Engine (UDP 53) (PoC 2 & SafeSearch).
 Phân hệ: agent/network/dns_proxy.py (TV2 - Phú).
 
 Tuân thủ:
-- RFC 1035: Cấu trúc gói tin DNS chuẩn (Header 12 bytes, Question, Answer).
-- NT2: Data Minimization (chỉ phân giải FQDN thuần, không lưu vết URL).
+- RFC 1035: Cấu trúc gói tin DNS chuẩn (Header 12 bytes, Question, Answer),
+  từ chối gói rỗng Question (QDCOUNT=0) bằng RCODE.FORMERR, đối chiếu
+  Transaction ID & địa chỉ upstream.
+- NT2: Data Minimization (chỉ phân giải FQDN thuần, sự kiện web_blocked không
+  chứa URL/Path/Query).
 - NT6: Quyền miễn trừ tối thượng cho Cứu nạn khẩn cấp & Bảo vệ trẻ em
   (Whitelist 111).
 - F2 / M1:
-  * Chặn Canary Domain DoH (use-application-dns.net -> NXDOMAIN) và DoH
-    resolvers qua agent/enforcers/doh_blocker.py.
+  * Chặn Canary Domain DoH (use-application-dns.net, _dns.resolver.arpa) và
+    DoH resolvers qua agent/enforcers/doh_blocker.py.
   * DNS Sinkhole (0.0.0.0 cho A record, NXDOMAIN cho AAAA/khác).
   * Cưỡng chế SafeSearch CNAME Rewrite qua agent/network/safesearch.py.
-  * So khớp tên miền tối ưu O(1)/O(L) qua agent/network/domain_matcher.py.
+  * Xử lý đa luồng bằng ThreadPoolExecutor & chống crash WinError 10054.
 """
 
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterable
 import json
 import logging
-from pathlib import Path
 import socket
 import sys
+import threading
 import time
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
-from dnslib import QTYPE, RCODE, RR, A, DNSRecord
+from dnslib import QTYPE, RCODE, RR, A, DNSHeader, DNSRecord
 
 from agent.enforcers.doh_blocker import DoHBlocker
 from agent.network.domain_matcher import DomainMatcher, normalize_domain
@@ -39,6 +46,10 @@ logging.basicConfig(
     datefmt="%H:%M:%S",
 )
 logger = logging.getLogger("OGK-DNSProxy")
+
+# Số lần tối đa đọc bỏ qua gói phản hồi lệch nguồn/TxID từ upstream
+MAX_UPSTREAM_ATTEMPTS: int = 3
+DEFAULT_MAX_WORKERS: int = 16
 
 # 1. Danh sách Miễn chặn Vĩnh viễn (Nguyên tắc NT6 - Ưu tiên số 1)
 EMERGENCY_WHITELIST: frozenset[str] = frozenset(
@@ -73,10 +84,40 @@ DEFAULT_BLACKLIST: frozenset[str] = frozenset(
 )
 
 
+def _utc_now_iso() -> str:
+    """Trả về mốc thời gian UTC ISO 8601 đuôi 'Z' theo docs/API_SPECS.md."""
+    return (
+        datetime.now(UTC)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+
+@dataclass(frozen=True)
+class BlockedDomainEvent:
+    """Bản ghi sự kiện web_blocked chuẩn NT2 (chỉ lưu FQDN thuần)."""
+
+    subject: str
+    qtype: str
+    reason: str
+    timestamp: str
+    event_type: str = "web_blocked"
+
+    def to_event_payload(self) -> dict[str, object]:
+        """Xuất dict sự kiện chuẩn NT2 khớp API /api/v1/events/batch."""
+        return {
+            "event_type": self.event_type,
+            "subject": self.subject,
+            "duration_sec": 0,
+            "timestamp": self.timestamp,
+        }
+
+
 class LocalDNSProxy:
     """
     Máy chủ DNS Proxy cục bộ hỗ trợ NT6 Whitelist, DoH Blocker, DNS Sinkhole,
-    SafeSearch CNAME Rewrite và Forwarding sang Upstream DNS.
+    SafeSearch CNAME Rewrite, Forwarding kiểm chứng TxID và xử lý đa luồng.
     """
 
     def __init__(
@@ -91,11 +132,19 @@ class LocalDNSProxy:
         safesearch: SafeSearchEnforcer | None = None,
         safesearch_enabled: bool = True,
         resolve_safesearch_target: bool = True,
+        max_workers: int = DEFAULT_MAX_WORKERS,
+        on_blocked: Callable[[BlockedDomainEvent], None] | None = None,
     ) -> None:
         """Khởi tạo DNS Proxy với các bộ lọc và cấu hình lắng nghe UDP."""
+        if max_workers <= 0:
+            raise ValueError("max_workers must be a positive integer.")
+
         self.host: str = host
         self.port: int = port
         self.upstream: str = upstream
+        self.max_workers: int = max_workers
+        self._on_blocked = on_blocked
+        self._lock = threading.RLock()
 
         self._whitelist_matcher: DomainMatcher[bool] = DomainMatcher()
         self._blacklist_matcher: DomainMatcher[bool] = DomainMatcher()
@@ -117,6 +166,7 @@ class LocalDNSProxy:
             DoHBlocker() if doh_blocker is None else doh_blocker
         )
         self._target_cache: dict[tuple[str, int], tuple[float, list[RR]]] = {}
+        self._blocked_events: list[BlockedDomainEvent] = []
 
         resolver = (
             self.resolve_target_records if resolve_safesearch_target else None
@@ -133,12 +183,20 @@ class LocalDNSProxy:
     @property
     def whitelist(self) -> frozenset[str]:
         """Trả về tập bất biến các tên miền nằm trong Whitelist NT6."""
-        return self._whitelist_matcher.patterns
+        with self._lock:
+            return self._whitelist_matcher.patterns
 
     @property
     def blacklist(self) -> frozenset[str]:
         """Trả về tập bất biến các tên miền đang bị chặn."""
-        return self._blacklist_matcher.patterns
+        with self._lock:
+            return self._blacklist_matcher.patterns
+
+    @property
+    def blocked_events(self) -> tuple[BlockedDomainEvent, ...]:
+        """Trả về lịch sử bất biến các sự kiện web_blocked trong bộ nhớ."""
+        with self._lock:
+            return tuple(self._blocked_events)
 
     @staticmethod
     def normalize(qname: str) -> str:
@@ -147,15 +205,54 @@ class LocalDNSProxy:
 
     def add_whitelisted_domain(self, domain: str) -> None:
         """Bổ sung tên miền (và subdomain) vào danh sách miễn trừ."""
-        self._whitelist_matcher.add(domain, True, include_subdomains=True)
+        with self._lock:
+            self._whitelist_matcher.add(domain, True, include_subdomains=True)
 
     def add_blocked_domain(self, domain: str) -> None:
         """Bổ sung tên miền (và subdomain) vào danh sách chặn."""
-        self._blacklist_matcher.add(domain, True, include_subdomains=True)
+        with self._lock:
+            self._blacklist_matcher.add(domain, True, include_subdomains=True)
+
+    def remove_blocked_domain(self, domain: str) -> bool:
+        """Gỡ một tên miền khỏi danh sách chặn (phục vụ mở khóa/SYNC)."""
+        with self._lock:
+            return self._blacklist_matcher.remove(domain)
+
+    def replace_blocked_domains(self, domains: Iterable[str]) -> None:
+        """Thay thế toàn bộ danh sách chặn khi đồng bộ SYNC_POLICY mới."""
+        with self._lock:
+            self._blacklist_matcher.clear()
+            self._blacklist_matcher.add_many(
+                domains, True, include_subdomains=True
+            )
+
+    def drain_blocked_events(self) -> list[BlockedDomainEvent]:
+        """Lấy và làm sạch hàng đợi sự kiện web_blocked để gửi theo lô."""
+        with self._lock:
+            pending = list(self._blocked_events)
+            self._blocked_events.clear()
+            return pending
+
+    def _record_blocked(
+        self, domain: str, qtype_name: str, reason: str
+    ) -> BlockedDomainEvent:
+        """Ghi nhận sự kiện web_blocked chuẩn NT2 và gọi callback nếu có."""
+        event = BlockedDomainEvent(
+            subject=domain,
+            qtype=qtype_name,
+            reason=reason,
+            timestamp=_utc_now_iso(),
+        )
+        with self._lock:
+            self._blocked_events.append(event)
+        if self._on_blocked is not None:
+            self._on_blocked(event)
+        return event
 
     def is_whitelisted(self, domain: str) -> bool:
         """Kiểm tra tên miền có nằm trong Whitelist khẩn cấp NT6 hay không."""
-        return self._whitelist_matcher.is_match(domain)
+        with self._lock:
+            return self._whitelist_matcher.is_match(domain)
 
     def is_safesearch(self, domain: str) -> bool:
         """Kiểm tra tên miền có thuộc diện cưỡng chế SafeSearch hay không."""
@@ -168,7 +265,8 @@ class LocalDNSProxy:
         if self.is_whitelisted(domain):
             # NT6: Ưu tiên tối thượng, không bao giờ chặn Whitelist
             return False
-        return self._blacklist_matcher.is_match(domain)
+        with self._lock:
+            return self._blacklist_matcher.is_match(domain)
 
     def build_sinkhole(self, req: DNSRecord) -> bytes:
         """
@@ -201,14 +299,37 @@ class LocalDNSProxy:
     def forward_upstream(self, raw_query: bytes, req: DNSRecord) -> bytes:
         """
         Chuyển tiếp gói tin DNS truy vấn lên Upstream Resolver
-        (mặc định 8.8.8.8:53).
+        (mặc định 8.8.8.8:53), đối chiếu địa chỉ nguồn & Transaction ID.
         """
+        expected_addr = (self.upstream, 53)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as up_sock:
             up_sock.settimeout(2.5)
             try:
-                up_sock.sendto(raw_query, (self.upstream, 53))
-                resp_data, _ = up_sock.recvfrom(4096)
-                return resp_data
+                up_sock.sendto(raw_query, expected_addr)
+                for _ in range(MAX_UPSTREAM_ATTEMPTS):
+                    resp_data, resp_addr = up_sock.recvfrom(4096)
+                    if resp_addr != expected_addr:
+                        logger.warning(
+                            "Bỏ qua gói DNS sai nguồn upstream: %s",
+                            resp_addr,
+                        )
+                        continue
+                    try:
+                        parsed = DNSRecord.parse(resp_data)
+                    except Exception:  # noqa: BLE001
+                        logger.warning(
+                            "Bỏ qua gói phản hồi upstream lỗi định dạng."
+                        )
+                        continue
+                    if parsed.header.id != req.header.id:
+                        logger.warning(
+                            "Bỏ qua gói DNS sai Transaction ID: %s != %s",
+                            parsed.header.id,
+                            req.header.id,
+                        )
+                        continue
+                    return resp_data
+                raise OSError("Upstream response validation failed")
             except (TimeoutError, OSError) as err:
                 logger.warning(
                     "Upstream %s timeout/error: %s", self.upstream, err
@@ -220,13 +341,14 @@ class LocalDNSProxy:
     def resolve_target_records(self, target: str, qtype: int) -> list[RR]:
         """
         Phân giải bản ghi A/AAAA cho tên miền SafeSearch đích từ upstream
-        kèm bộ nhớ đệm TTL để tăng tốc cho trình duyệt.
+        kèm bộ nhớ đệm TTL (an toàn đa luồng) để tăng tốc cho trình duyệt.
         """
         cache_key = (target, qtype)
         now = time.monotonic()
-        cached = self._target_cache.get(cache_key)
-        if cached is not None and cached[0] > now:
-            return list(cached[1])
+        with self._lock:
+            cached = self._target_cache.get(cache_key)
+            if cached is not None and cached[0] > now:
+                return list(cached[1])
 
         qtype_name = QTYPE.get(qtype, "A")
         sub_req = DNSRecord.question(target, qtype_name)
@@ -247,12 +369,14 @@ class LocalDNSProxy:
         ]
         if records:
             min_ttl = max(1, min(int(rr.ttl) for rr in records))
-            self._target_cache[cache_key] = (now + min_ttl, list(records))
+            with self._lock:
+                self._target_cache[cache_key] = (now + min_ttl, list(records))
         return records
 
     def handle_packet(self, raw_data: bytes) -> bytes:
         """
         Xử lý gói tin DNS thô theo thứ tự ưu tiên:
+        0. Kiểm tra cấu trúc RFC 1035 (QDCOUNT == 0 -> RCODE.FORMERR).
         1. Whitelist NT6 (miễn trừ tuyệt đối -> forward upstream).
         2. DoH Blocker (Canary -> NXDOMAIN, DoH resolver -> block).
         3. Blacklist Sinkhole (A -> 0.0.0.0, AAAA/khác -> NXDOMAIN).
@@ -264,6 +388,21 @@ class LocalDNSProxy:
         except Exception as err:  # noqa: BLE001
             logger.error("Không thể giải mã gói tin DNS: %s", err)
             return b""
+
+        if not req.questions:
+            logger.warning(
+                "[MALFORMED] Gói DNS rỗng Question (QDCOUNT=0) -> FORMERR"
+            )
+            formerr_reply = DNSRecord(
+                DNSHeader(
+                    id=req.header.id,
+                    qr=1,
+                    aa=1,
+                    ra=1,
+                    rcode=RCODE.FORMERR,
+                )
+            )
+            return formerr_reply.pack()
 
         domain = self.normalize(str(req.q.qname))
         qtype_name = QTYPE.get(req.q.qtype, str(req.q.qtype))
@@ -281,6 +420,8 @@ class LocalDNSProxy:
         # 2. Chặn Canary Domain DoH (NXDOMAIN) & DoH Resolvers
         doh_resp = self.doh_blocker.handle_query(req)
         if doh_resp is not None:
+            if self.doh_blocker.is_doh_resolver(domain):
+                self._record_blocked(domain, qtype_name, "doh_resolver")
             return doh_resp
 
         # 3. Chặn Blacklist (Sinkhole 0.0.0.0)
@@ -290,6 +431,7 @@ class LocalDNSProxy:
                 domain,
                 qtype_name,
             )
+            self._record_blocked(domain, qtype_name, "blacklist")
             return self.build_sinkhole(req)
 
         # 4. Cưỡng chế SafeSearch bằng CNAME Rewrite
@@ -338,9 +480,28 @@ class LocalDNSProxy:
             **kwargs,
         )
 
+    def _serve_datagram(
+        self,
+        sock: socket.socket,
+        data: bytes,
+        addr: tuple[str, int],
+    ) -> None:
+        """Xử lý một gói UDP độc lập trong worker thread và gửi phản hồi."""
+        resp = self.handle_packet(data)
+        if resp:
+            try:
+                sock.sendto(resp, addr)
+            except OSError as err:
+                logger.warning(
+                    "Không thể gửi phản hồi DNS tới %s: %s", addr, err
+                )
+
     def start(self) -> None:
-        """Khởi động vòng lặp lắng nghe socket UDP và phục vụ truy vấn."""
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        """Khởi động vòng lặp UDP đa luồng và chịu lỗi WinError 10054."""
+        with (
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock,
+            ThreadPoolExecutor(max_workers=self.max_workers) as executor,
+        ):
             try:
                 sock.bind((self.host, self.port))
                 logger.info(
@@ -355,10 +516,19 @@ class LocalDNSProxy:
                     len(self.blacklist),
                 )
                 while True:
-                    data, addr = sock.recvfrom(4096)
-                    resp = self.handle_packet(data)
-                    if resp:
-                        sock.sendto(resp, addr)
+                    try:
+                        data, addr = sock.recvfrom(4096)
+                    except ConnectionResetError:
+                        # Windows UDP ném WinError 10054 khi nhận ICMP Port
+                        # Unreachable từ client đóng cổng sớm -> bỏ qua an toàn
+                        logger.debug(
+                            "Bỏ qua ConnectionResetError (WinError 10054)."
+                        )
+                        continue
+                    except OSError as err:
+                        logger.warning("Lỗi đọc UDP socket: %s", err)
+                        continue
+                    executor.submit(self._serve_datagram, sock, data, addr)
             except KeyboardInterrupt:
                 logger.info(
                     "Nhận tín hiệu dừng (Ctrl+C). Đang đóng DNS Proxy..."

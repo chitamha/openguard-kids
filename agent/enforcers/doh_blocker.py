@@ -4,15 +4,16 @@ Phân hệ: agent/enforcers/doh_blocker.py (TV2 - Phú).
 
 Tuân thủ:
 - F2 / M1: Vô hiệu hóa cơ chế tự bật DoH của trình duyệt bằng cách bắt
-  Canary Domain (use-application-dns.net) và trả về RCODE = NXDOMAIN.
+  Canary Domain (use-application-dns.net, _dns.resolver.arpa) và trả về
+  RCODE = NXDOMAIN.
 - Chặn các tên miền máy chủ DoH công cộng phổ biến nhằm chống bypass lọc DNS.
 - NT2: Chỉ ghi nhận FQDN thuần trong log.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 import logging
+from collections.abc import Iterable
 
 from dnslib import QTYPE, RCODE, RR, A, DNSRecord
 
@@ -20,10 +21,14 @@ from agent.network.domain_matcher import DomainMatcher, normalize_domain
 
 logger = logging.getLogger("OGK-DoHBlocker")
 
-# Tên miền Canary chuẩn để báo hiệu cho trình duyệt tắt DoH tự động
+# Tên miền Canary chuẩn để báo hiệu cho trình duyệt/HĐH tắt DoH tự động
+# - use-application-dns.net: Firefox DoH Canary
+# - _dns.resolver.arpa: DDR (RFC 9462) trên Chrome, Edge, Windows 11
+# - mask.icloud.com / mask-h2.icloud.com: Apple iCloud Private Relay
 DEFAULT_CANARY_DOMAINS: frozenset[str] = frozenset(
     {
         "use-application-dns.net",
+        "_dns.resolver.arpa",
         "mask.icloud.com",
         "mask-h2.icloud.com",
     }
