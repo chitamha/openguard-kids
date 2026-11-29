@@ -7,6 +7,11 @@ Tuân thủ:
   hình ngay lập tức (< 1 giây) khi hết giờ hoặc nhận lệnh LOCK_NOW.
 - NT2 / API_SPECS.md: Xuất phản hồi ACK cho WebSocket và sự kiện
   screen_locked không chứa dữ liệu riêng tư.
+
+Lưu ý kiến trúc Session 0 Isolation:
+- Win32 LockWorkStation() chỉ tác động trong Interactive User Session.
+  Khi tích hợp Windows Service (Session 0), lệnh khóa sẽ được chuyển tiếp
+  sang User Session qua IPC Named Pipe (hoặc dự phòng WTSDisconnectSession).
 """
 
 from __future__ import annotations
