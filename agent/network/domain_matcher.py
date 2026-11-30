@@ -19,18 +19,28 @@ from typing import Generic, TypeVar
 T = TypeVar("T")
 _V = TypeVar("_V")
 
-_FORBIDDEN_CHARS: frozenset[str] = frozenset(" /?\\:*\t\r\n")
+_ALLOWED_LABEL_CHARS: frozenset[str] = frozenset(
+    "abcdefghijklmnopqrstuvwxyz0123456789-_"
+)
+_MAX_DOMAIN_LENGTH: int = 253
+_MAX_LABEL_LENGTH: int = 63
 
 
 def normalize_domain(domain: str) -> str:
     """Chuẩn hóa tên miền FQDN về chữ thường, bỏ dấu chấm cuối và kiểm lỗi."""
-    cleaned = domain.strip().lower().rstrip(".")
-    if not cleaned or ".." in cleaned:
+    cleaned = domain.strip().lower().removesuffix(".")
+    if not cleaned or ".." in cleaned or len(cleaned) > _MAX_DOMAIN_LENGTH:
         return ""
 
     labels = cleaned.split(".")
     for label in labels:
-        if not label or any(ch in _FORBIDDEN_CHARS for ch in label):
+        if (
+            not label
+            or len(label) > _MAX_LABEL_LENGTH
+            or label.startswith("-")
+            or label.endswith("-")
+            or any(ch not in _ALLOWED_LABEL_CHARS for ch in label)
+        ):
             return ""
     return cleaned
 
@@ -93,6 +103,7 @@ class DomainMatcher(Generic[T]):
     def __init__(self) -> None:
         """Khởi tạo bộ so khớp rỗng."""
         self._exact_map: dict[str, T] = {}
+        self._subdomain_map: dict[str, T] = {}
         self._wildcard_map: dict[str, T] = {}
         self._root: _TrieNode[T] = _TrieNode()
         self._exclusions: set[str] = set()
@@ -110,8 +121,10 @@ class DomainMatcher(Generic[T]):
         return frozenset(self._exclusions)
 
     def _rebuild_trie(self) -> None:
-        """Xây lại Reversed-Label Trie từ bảng wildcard hiện hành."""
+        """Xây lại Reversed-Label Trie (ưu tiên wildcard tường minh '*.a')."""
         self._root = _TrieNode()
+        for base_domain, value in self._subdomain_map.items():
+            _insert_into_trie(self._root, base_domain, value)
         for base_domain, value in self._wildcard_map.items():
             _insert_into_trie(self._root, base_domain, value)
 
@@ -146,8 +159,12 @@ class DomainMatcher(Generic[T]):
         self._exact_map[base] = value
         self._patterns.add(base)
         if include_subdomains:
-            self._wildcard_map[base] = value
-            _insert_into_trie(self._root, base, value)
+            self._subdomain_map[base] = value
+            if base not in self._wildcard_map:
+                _insert_into_trie(self._root, base, value)
+        elif base in self._subdomain_map:
+            self._subdomain_map.pop(base)
+            self._rebuild_trie()
 
     def add_many(
         self,
@@ -163,31 +180,40 @@ class DomainMatcher(Generic[T]):
     def remove(self, pattern: str) -> bool:
         """
         Gỡ một luật tên miền (Exact hoặc '*.domain.com') khỏi bộ so khớp.
+        Khi gỡ '*.domain.com', đồng thời tắt nhánh subdomain do
+        add('domain.com', ..., include_subdomains=True) tạo ra.
         Trả về True nếu có luật bị xóa, ngược lại False.
         """
         raw = pattern.strip().lower()
         if raw.startswith("*."):
             base = normalize_domain(raw[2:])
-            if not base or f"*.{base}" not in self._patterns:
+            if not base:
                 return False
-            self._patterns.discard(f"*.{base}")
-            self._wildcard_map.pop(base, None)
-            self._rebuild_trie()
-            return True
+            removed = False
+            if f"*.{base}" in self._patterns:
+                self._patterns.discard(f"*.{base}")
+                self._wildcard_map.pop(base, None)
+                removed = True
+            if base in self._subdomain_map:
+                self._subdomain_map.pop(base, None)
+                removed = True
+            if removed:
+                self._rebuild_trie()
+            return removed
 
         base = normalize_domain(raw)
         if not base or base not in self._patterns:
             return False
         self._patterns.discard(base)
         self._exact_map.pop(base, None)
-        if f"*.{base}" not in self._patterns:
-            self._wildcard_map.pop(base, None)
+        self._subdomain_map.pop(base, None)
         self._rebuild_trie()
         return True
 
     def clear(self) -> None:
         """Xóa toàn bộ luật so khớp (giữ nguyên danh sách exclusions)."""
         self._exact_map.clear()
+        self._subdomain_map.clear()
         self._wildcard_map.clear()
         self._root = _TrieNode()
         self._patterns.clear()

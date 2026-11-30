@@ -198,13 +198,16 @@ class SafeSearchEnforcer:
                     "Không thể phân giải địa chỉ đích %s: %s", target, err
                 )
 
-        return reply.pack()
+        return bytes(reply.pack())
 
     def handle_query(self, req: DNSRecord) -> bytes | None:
         """
         Xử lý truy vấn DNS: trả gói CNAME Rewrite nếu khớp luật SafeSearch,
         ngược lại trả None để DNS Proxy xử lý tiếp.
         """
+        if not req.questions:
+            return None
+
         domain = normalize_domain(str(req.q.qname))
         target = self.get_target(domain)
         if target is None:

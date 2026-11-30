@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import importlib
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agent.network.domain_matcher import DomainMatcher, normalize_domain
 from agent.network.safesearch import (
@@ -14,6 +14,14 @@ from agent.network.safesearch import (
     YOUTUBE_STRICT_TARGET,
     SafeSearchEnforcer,
 )
+
+if TYPE_CHECKING:  # pragma: no cover
+    from agent.network.dns_proxy import (
+        DEFAULT_BLACKLIST,
+        EMERGENCY_WHITELIST,
+        BlockedDomainEvent,
+        LocalDNSProxy,
+    )
 
 # Nạp lười (lazy export) các biểu tượng từ dns_proxy để phá vòng lặp import
 # khi agent.enforcers.doh_blocker import agent.network.domain_matcher.

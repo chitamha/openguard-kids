@@ -13,6 +13,10 @@ Kiểm thử:
 
 from __future__ import annotations
 
+import socket
+import subprocess
+import sys
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -24,6 +28,7 @@ from agent.enforcers import DoHBlocker as ExportedDoHBlocker
 from agent.enforcers.doh_blocker import (
     DEFAULT_CANARY_DOMAINS,
     DEFAULT_DOH_RESOLVERS,
+    DOH_RESOLVER_IPS,
     DoHBlocker,
 )
 from agent.network import dns_proxy
@@ -75,7 +80,7 @@ def _build_a_response(
             rdata=A(ip),
         )
     )
-    return reply.pack()
+    return bytes(reply.pack())
 
 
 class TestPackageExportsAndNoCircularImport:
@@ -92,6 +97,23 @@ class TestPackageExportsAndNoCircularImport:
         with pytest.raises(AttributeError, match="no attribute"):
             agent_network.__getattr__("NonExistentSymbol")
 
+        # Kiểm chứng ở tiến trình Python mới theo cả 2 chiều import để chắc
+        # chắn không bao giờ tái phát Circular Import
+        repo_root = Path(__file__).resolve().parent.parent.parent
+        for snippet in (
+            "from agent.enforcers import DoHBlocker; assert DoHBlocker",
+            "from agent.network import LocalDNSProxy; assert LocalDNSProxy",
+        ):
+            proc = subprocess.run(
+                [sys.executable, "-c", snippet],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            assert proc.returncode == 0, proc.stderr
+
 
 class TestDomainMatcher:
     """Kiểm thử thuật toán so khớp Set + Reversed-Label Trie."""
@@ -103,9 +125,16 @@ class TestDomainMatcher:
         assert normalize_domain("_dns.resolver.arpa.") == "_dns.resolver.arpa"
         assert normalize_domain("") == ""
         assert normalize_domain("...") == ""
+        assert normalize_domain("google.com..") == ""
         assert normalize_domain("bad..example.com") == ""
         assert normalize_domain("https://google.com/search?q=1") == ""
         assert normalize_domain("google.com/path") == ""
+        assert normalize_domain("google.com#frag") == ""
+        assert normalize_domain("user@google.com") == ""
+        assert normalize_domain("-bad.example.com") == ""
+        assert normalize_domain("bad-.example.com") == ""
+        assert normalize_domain("a" * 64 + ".com") == ""
+        assert normalize_domain(("a." * 127) + "com") == ""
         assert normalize_domain("bad domain.com") == ""
         assert normalize_domain("*.google.com") == ""
 
@@ -177,6 +206,30 @@ class TestDomainMatcher:
         assert matcher.match("tiktok.com") is None
         assert matcher.match("m.tiktok.com") is None
 
+        # Phối hợp exact(include_subdomains=True) và '*.domain':
+        # gọi remove('*.domain') phải tắt luôn nhánh subdomain
+        matcher.add("mix.example", "sub-v1", include_subdomains=True)
+        matcher.add("*.mix.example", "wild-v1")
+        matcher.add("mix.example", "sub-v2", include_subdomains=True)
+        assert matcher.match("mix.example") == "sub-v2"
+        assert matcher.match("a.mix.example") == "wild-v1"
+        assert matcher.remove("*.mix.example") is True
+        assert matcher.match("mix.example") == "sub-v2"
+        assert matcher.match("a.mix.example") is None
+
+        # Khi chỉ thêm bằng include_subdomains=True, remove('*.domain') vẫn
+        # trả True và xóa nhánh wildcard subdomain nhưng giữ nguyên apex
+        matcher.add("subonly.example", "sub-only", include_subdomains=True)
+        assert matcher.remove("*.subonly.example") is True
+        assert matcher.match("subonly.example") == "sub-only"
+        assert matcher.match("a.subonly.example") is None
+
+        # Ghi đè sang include_subdomains=False phải tắt luôn nhánh subdomain
+        matcher.add("subonly.example", "sub-again", include_subdomains=True)
+        matcher.add("subonly.example", "exact-only", include_subdomains=False)
+        assert matcher.match("subonly.example") == "exact-only"
+        assert matcher.match("a.subonly.example") is None
+
         # Gỡ luật không tồn tại / không hợp lệ trả False
         assert matcher.remove("nonexistent.example") is False
         assert matcher.remove("*.nonexistent.example") is False
@@ -219,18 +272,32 @@ class TestDoHBlocker:
         assert "_dns.resolver.arpa" in blocker.canary_domains
         assert DEFAULT_CANARY_DOMAINS <= blocker.canary_domains
         assert DEFAULT_DOH_RESOLVERS <= blocker.resolver_domains
+        assert DOH_RESOLVER_IPS <= blocker.resolver_ips
+        assert blocker.is_doh_ip("1.1.1.1") is True
+        assert blocker.is_doh_ip("8.8.8.8") is True
+        assert (
+            blocker.is_doh_ip("2001:4860:4860:0000:0000:0000:0000:8888")
+            is True
+        )
+        assert blocker.is_doh_ip("192.168.1.1") is False
+        assert blocker.is_doh_ip("not-an-ip") is False
 
         custom = DoHBlocker(
             canary_domains=["custom-canary.test"],
             resolver_domains=["doh.custom.test"],
+            resolver_ips=["10.0.0.53"],
             ttl=30,
         )
         assert custom.is_canary("custom-canary.test") is True
         assert custom.is_doh_resolver("sub.doh.custom.test") is True
+        assert custom.is_doh_ip("10.0.0.53") is True
+        assert custom.is_doh_ip("1.1.1.1") is False
         assert custom.ttl == 30
 
         with pytest.raises(ValueError, match="ttl"):
             DoHBlocker(ttl=0)
+        with pytest.raises(ValueError):
+            DoHBlocker(resolver_ips=["invalid-ip"])
 
     def test_canary_domain_and_ddr_return_nxdomain_all_qtypes(self) -> None:
         """Canary Firefox & DDR Chrome/Edge phải trả NXDOMAIN cho mọi QTYPE."""
@@ -275,6 +342,8 @@ class TestDoHBlocker:
 
         normal_req = DNSRecord.question("hcmus.edu.vn", "A")
         assert blocker.handle_query(normal_req) is None
+        empty_req = DNSRecord(DNSHeader(id=1, qr=0))
+        assert blocker.handle_query(empty_req) is None
 
 
 class TestSafeSearchEnforcer:
@@ -436,20 +505,47 @@ class TestSafeSearchEnforcer:
 
         disabled = SafeSearchEnforcer(enabled=False)
         assert disabled.get_target("www.google.com") is None
+        assert default_enforcer.handle_query(DNSRecord(DNSHeader(id=2))) is (
+            None
+        )
 
 
 class TestLocalDNSProxyUnit:
     """Kiểm thử tích hợp LocalDNSProxy (Sinkhole, Forward, Canary, CNAME)."""
 
     def test_init_validation_and_dynamic_rule_sync(self) -> None:
-        """Kiểm tra max_workers, remove/replace rule và callback NT2."""
+        """Kiểm tra xác thực đầu vào, NT6 bất biến, sync luật và callback."""
+        with pytest.raises(ValueError, match="port"):
+            LocalDNSProxy(port=70000)
+        with pytest.raises(ValueError, match="upstream_port"):
+            LocalDNSProxy(upstream_port=0)
+        with pytest.raises(ValueError, match="upstream"):
+            LocalDNSProxy(upstream="not-an-ip")
+        with pytest.raises(ValueError, match="upstream_timeout"):
+            LocalDNSProxy(upstream_timeout=0.0)
+        with pytest.raises(ValueError, match="negative_cache_ttl"):
+            LocalDNSProxy(negative_cache_ttl=-1)
+        with pytest.raises(ValueError, match="max_target_cache_entries"):
+            LocalDNSProxy(max_target_cache_entries=0)
         with pytest.raises(ValueError, match="max_workers"):
             LocalDNSProxy(max_workers=0)
+        with pytest.raises(ValueError, match="max_blocked_events"):
+            LocalDNSProxy(max_blocked_events=0)
+
+        # NT6 bất biến ngay cả khi truyền whitelist=[] hoặc replace whitelist
+        nt6_proxy = LocalDNSProxy(
+            whitelist=[], resolve_safesearch_target=False
+        )
+        assert nt6_proxy.is_whitelisted("111.vn") is True
+        nt6_proxy.replace_whitelisted_domains(["school.edu.vn"])
+        assert nt6_proxy.is_whitelisted("111.vn") is True
+        assert nt6_proxy.is_whitelisted("school.edu.vn") is True
 
         captured: list[BlockedDomainEvent] = []
         proxy = LocalDNSProxy(
             port=5353,
             resolve_safesearch_target=False,
+            max_blocked_events=2,
             on_blocked=captured.append,
         )
 
@@ -465,18 +561,34 @@ class TestLocalDNSProxyUnit:
 
         drained = proxy.drain_blocked_events()
         assert len(drained) == 1
-        assert proxy.blocked_events == ()
+        assert len(proxy.blocked_events) == 0
 
-        # Gỡ tiktok.com và đồng bộ tập luật mới
+        # Callback lỗi không được làm sập gói sinkhole phản hồi
+        def _broken_callback(_event: BlockedDomainEvent) -> None:
+            raise RuntimeError("callback failure")
+
+        resilient_proxy = LocalDNSProxy(
+            resolve_safesearch_target=False,
+            on_blocked=_broken_callback,
+        )
+        sink_resp = DNSRecord.parse(
+            resilient_proxy.handle_packet(
+                DNSRecord.question("tiktok.com", "A").pack()
+            )
+        )
+        assert str(sink_resp.rr[0].rdata) == "0.0.0.0"
+
+        # Gỡ tiktok.com và đồng bộ tập luật mới; blacklist thắng SafeSearch
         assert proxy.remove_blocked_domain("tiktok.com") is True
         assert proxy.is_blocked("m.tiktok.com") is False
 
-        proxy.replace_blocked_domains(["bad-new.example"])
+        proxy.replace_blocked_domains(["bad-new.example", "youtube.com"])
         assert proxy.is_blocked("bad-new.example") is True
         assert proxy.is_blocked("facebook.com") is False
+        assert proxy.is_safesearch("youtube.com") is False
 
     def test_empty_question_packet_returns_formerr(self) -> None:
-        """Gói DNS có QDCOUNT=0 phải trả RCODE.FORMERR, không forward."""
+        """Kiểm tra RFC 1035: QDCOUNT=0 FORMERR, QR=1 drop, OPCODE NOTIMP."""
         proxy = LocalDNSProxy(port=5353, resolve_safesearch_target=False)
         empty_pkt = DNSRecord(DNSHeader(id=0x1234, qr=0, opcode=0)).pack()
 
@@ -489,6 +601,16 @@ class TestLocalDNSProxyUnit:
         assert resp.header.qr == 1
         assert resp.header.rcode == RCODE.FORMERR
         assert len(resp.questions) == 0
+
+        # Gói mang cờ QR=1 (đã là response) phải bị bỏ qua để tránh vòng lặp
+        already_resp = DNSRecord.question("example.com", "A").reply().pack()
+        assert proxy.handle_packet(already_resp) == b""
+
+        # OPCODE != 0 (ví dụ UPDATE=5) phải trả RCODE.NOTIMP
+        update_pkt = DNSRecord(DNSHeader(id=0x5678, qr=0, opcode=5)).pack()
+        notimp_resp = DNSRecord.parse(proxy.handle_packet(update_pkt))
+        assert notimp_resp.header.id == 0x5678
+        assert notimp_resp.header.rcode == RCODE.NOTIMP
 
     def test_sinkhole_forward_canary_safesearch_and_nt6_priority(self) -> None:
         """Kiểm tra đủ các nhánh ưu tiên của handle_packet."""
@@ -629,7 +751,48 @@ class TestLocalDNSProxyUnit:
             )
         assert servfail.header.rcode == RCODE.SERVFAIL
 
-        # 3. Timeout khi phân giải target -> trả rỗng, không lưu cache
+        # 2b. Bỏ qua gói có QR=0 và gói lệch Question (RFC 5452)
+        reflected_query = DNSRecord.question("example.com", "A")
+        reflected_query.header.id = 0xAAAA
+        wrong_q_resp = _build_a_response("evil.com", "9.9.9.9", txid=0xAAAA)
+        good_resp = _build_a_response(
+            "example.com", "93.184.216.34", txid=0xAAAA
+        )
+        rfc5452_sock = _make_mock_socket()
+        rfc5452_sock.recvfrom.side_effect = [
+            (reflected_query.pack(), ("8.8.8.8", 53)),
+            (wrong_q_resp, ("8.8.8.8", 53)),
+            (good_resp, ("8.8.8.8", 53)),
+        ]
+        with patch(
+            "agent.network.dns_proxy.socket.socket", return_value=rfc5452_sock
+        ):
+            accepted = DNSRecord.parse(
+                proxy.forward_upstream(req.pack(), req)
+            )
+        assert str(accepted.rr[0].rdata) == "93.184.216.34"
+
+        # 2c. Hết tổng thời hạn (deadline) giữa các lần thử lại -> SERVFAIL
+        deadline_sock = _make_mock_socket()
+        deadline_sock.recvfrom.return_value = (wrong_txid_pkt, ("8.8.8.8", 53))
+        monotonic_ticks = iter([100.0, 105.0])
+        with (
+            patch(
+                "agent.network.dns_proxy.socket.socket",
+                return_value=deadline_sock,
+            ),
+            patch(
+                "agent.network.dns_proxy.time.monotonic",
+                side_effect=lambda: next(monotonic_ticks),
+            ),
+        ):
+            expired_resp = DNSRecord.parse(
+                proxy.forward_upstream(req.pack(), req)
+            )
+        assert expired_resp.header.rcode == RCODE.SERVFAIL
+
+        # 3. Negative cache khi timeout/SERVFAIL và khi NOERROR rỗng (AAAA)
+        proxy._target_cache[("stale.example", QTYPE.A)] = (0.0, [])
         timeout_sock = _make_mock_socket()
         timeout_sock.recvfrom.side_effect = TimeoutError("timed out")
         with patch(
@@ -638,10 +801,69 @@ class TestLocalDNSProxyUnit:
             empty_rrs = proxy.resolve_target_records(
                 BING_SAFESEARCH_TARGET, QTYPE.A
             )
+            cached_empty = proxy.resolve_target_records(
+                BING_SAFESEARCH_TARGET, QTYPE.A
+            )
         assert empty_rrs == []
+        assert cached_empty == []
+        timeout_sock.sendto.assert_called_once()
+
+        # NOERROR không có bản ghi AAAA -> negative cache 30s không gọi lại
+        def _echo_empty_aaaa(_buf: int) -> tuple[bytes, tuple[str, int]]:
+            aaaa_req = DNSRecord.question(GOOGLE_SAFESEARCH_TARGET, "AAAA")
+            aaaa_req.header.id = sent_txids[-1]
+            return (bytes(aaaa_req.reply().pack()), ("8.8.8.8", 53))
+
+        sent_txids.clear()
+        empty_aaaa_sock = _make_mock_socket()
+        empty_aaaa_sock.sendto.side_effect = _capture_send
+        empty_aaaa_sock.recvfrom.side_effect = _echo_empty_aaaa
+        with patch(
+            "agent.network.dns_proxy.socket.socket",
+            return_value=empty_aaaa_sock,
+        ):
+            assert (
+                proxy.resolve_target_records(
+                    GOOGLE_SAFESEARCH_TARGET, QTYPE.AAAA
+                )
+                == []
+            )
+            assert (
+                proxy.resolve_target_records(
+                    GOOGLE_SAFESEARCH_TARGET, QTYPE.AAAA
+                )
+                == []
+            )
+        empty_aaaa_sock.sendto.assert_called_once()
+
+        # Giới hạn dung lượng cache & tắt negative cache (ttl=0)
+        bounded_proxy = LocalDNSProxy(
+            upstream="8.8.8.8",
+            negative_cache_ttl=0,
+            max_target_cache_entries=1,
+        )
+        bounded_proxy._store_target_cache(("noop", QTYPE.A), 10.0, 0, [])
+        assert bounded_proxy._target_cache == {}
+        bounded_proxy._store_target_cache(("first", QTYPE.A), 10.0, 60, [])
+        bounded_proxy._store_target_cache(("second", QTYPE.A), 10.0, 60, [])
+        assert list(bounded_proxy._target_cache.keys()) == [
+            ("second", QTYPE.A)
+        ]
+
+        # Dọn cache hết hạn khi lưu bản ghi mới
+        sent_txids.clear()
+        evict_sock = _make_mock_socket()
+        evict_sock.sendto.side_effect = _capture_send
+        evict_sock.recvfrom.side_effect = _echo_recv
+        proxy._target_cache.pop((GOOGLE_SAFESEARCH_TARGET, QTYPE.A), None)
+        with patch(
+            "agent.network.dns_proxy.socket.socket", return_value=evict_sock
+        ):
+            proxy.resolve_target_records(GOOGLE_SAFESEARCH_TARGET, QTYPE.A)
+        assert ("stale.example", QTYPE.A) not in proxy._target_cache
 
     def test_from_seed_file_integration(self) -> None:
-        """Kiểm tra khởi tạo LocalDNSProxy từ tệp sample_domains.json."""
+        """Kiểm tra khởi tạo từ sample_domains.json (SafeSearch & Quota)."""
         proxy = LocalDNSProxy.from_seed_file(
             SEEDS_PATH,
             port=5353,
@@ -650,10 +872,30 @@ class TestLocalDNSProxyUnit:
         assert proxy.is_whitelisted("111.vn") is True
         assert proxy.is_whitelisted("tongdai111.vn") is True
         assert proxy.is_blocked("tiktok.com") is True
+        # Mặc định prefer_safesearch=True: YouTube đi qua SafeSearch CNAME
+        assert proxy.is_blocked("youtube.com") is False
+        assert proxy.is_safesearch("youtube.com") is True
+        # Nhóm QUOTA_LIMITED được nạp riêng và chỉ chặn khi hết quota
+        assert "roblox.com" in proxy.quota_limited
+        assert proxy.is_quota_limited("roblox.com") is True
+        assert proxy.is_blocked("roblox.com") is False
+        proxy.set_quota_exceeded(True)
+        assert proxy.is_blocked("roblox.com") is True
         assert proxy.doh_blocker.is_canary("use-application-dns.net") is True
         assert proxy.doh_blocker.is_canary("_dns.resolver.arpa") is True
         assert proxy.doh_blocker.is_doh_resolver("cloudflare-dns.com") is True
         assert proxy.is_blocked("hcmus.edu.vn") is False
+
+        # Khi tắt prefer_safesearch và bật include_quota_limited -> chặn cứng
+        strict_proxy = LocalDNSProxy.from_seed_file(
+            SEEDS_PATH,
+            port=5353,
+            prefer_safesearch=False,
+            include_quota_limited=True,
+            resolve_safesearch_target=False,
+        )
+        assert strict_proxy.is_blocked("youtube.com") is True
+        assert strict_proxy.is_blocked("roblox.com") is True
 
     def test_start_loop_windows_connreset_permission_and_cli(self) -> None:
         """Kiểm tra start() chịu WinError 10054/OSError, lỗi gửi và main()."""
@@ -663,6 +905,7 @@ class TestLocalDNSProxyUnit:
 
         mock_sock = _make_mock_socket()
         mock_sock.recvfrom.side_effect = [
+            TimeoutError("poll timeout"),
             ConnectionResetError(10054, "WinError 10054"),
             OSError("temporary udp glitch"),
             (valid_query, client_addr),
@@ -678,11 +921,43 @@ class TestLocalDNSProxyUnit:
         assert mock_sock.sendto.call_count == 1
         mock_sock.__exit__.assert_called_once()
 
-        # Lỗi OSError khi sendto không làm sập worker
+        # Lỗi OSError khi sendto hoặc lỗi bất ngờ trong worker không gây crash
         broken_send_sock = _make_mock_socket()
         broken_send_sock.sendto.side_effect = OSError("client closed port")
         proxy._serve_datagram(broken_send_sock, valid_query, client_addr)
         broken_send_sock.sendto.assert_called_once()
+
+        with patch.object(
+            proxy, "handle_packet", side_effect=RuntimeError("boom")
+        ):
+            proxy._serve_datagram(broken_send_sock, valid_query, client_addr)
+
+        # Kiểm thử dừng vòng lặp an toàn bằng proxy.stop() từ luồng khác
+        stop_proxy = LocalDNSProxy(
+            host="127.0.0.1",
+            port=5353,
+            resolve_safesearch_target=False,
+        )
+        started = threading.Event()
+
+        def _poll_then_stop(_buf: int) -> tuple[bytes, tuple[str, int]]:
+            started.set()
+            raise TimeoutError("poll timeout")
+
+        stop_sock = _make_mock_socket()
+        stop_sock.recvfrom.side_effect = _poll_then_stop
+        with patch(
+            "agent.network.dns_proxy.socket.socket", return_value=stop_sock
+        ):
+            server_thread = threading.Thread(
+                target=stop_proxy.start, daemon=True
+            )
+            server_thread.start()
+            assert started.wait(timeout=2.0) is True
+            stop_proxy.stop()
+            server_thread.join(timeout=2.0)
+        assert not server_thread.is_alive()
+        stop_sock.__exit__.assert_called_once()
 
         # Lỗi PermissionError khi bind cổng 53
         denied_sock = _make_mock_socket()
@@ -730,3 +1005,87 @@ class TestLocalDNSProxyUnit:
         ):
             dns_proxy.main()
         assert exc_info.value.code == 1
+
+    def test_real_udp_loopback_end_to_end(self) -> None:
+        """Kiểm thử gửi/nhận UDP loopback thật (không mock socket)."""
+        upstream_records = {
+            "111.vn": "103.221.220.111",
+            GOOGLE_SAFESEARCH_TARGET: "216.239.38.120",
+        }
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as up_sock:
+            up_sock.bind(("127.0.0.1", 0))
+            up_sock.settimeout(2.0)
+            up_port = int(up_sock.getsockname()[1])
+
+            def _serve_upstream() -> None:
+                for _ in range(len(upstream_records)):
+                    raw_q, src = up_sock.recvfrom(4096)
+                    req = DNSRecord.parse(raw_q)
+                    dom = normalize_domain(str(req.q.qname))
+                    ip = upstream_records[dom]
+                    reply = req.reply()
+                    reply.add_answer(
+                        RR(
+                            rname=req.q.qname,
+                            rtype=QTYPE.A,
+                            rclass=1,
+                            ttl=60,
+                            rdata=A(ip),
+                        )
+                    )
+                    up_sock.sendto(bytes(reply.pack()), src)
+
+            up_thread = threading.Thread(target=_serve_upstream, daemon=True)
+            up_thread.start()
+
+            live_proxy = LocalDNSProxy(
+                host="127.0.0.1",
+                port=0,
+                upstream="127.0.0.1",
+                upstream_port=up_port,
+            )
+            proxy_thread = threading.Thread(
+                target=live_proxy.start, daemon=True
+            )
+            proxy_thread.start()
+            try:
+                assert live_proxy.wait_until_ready(timeout=2.0) is True
+                proxy_port = live_proxy.bound_port
+                assert proxy_port > 0
+
+                def _udp_query(domain: str, qtype: str = "A") -> DNSRecord:
+                    pkt = DNSRecord.question(domain, qtype).pack()
+                    with socket.socket(
+                        socket.AF_INET, socket.SOCK_DGRAM
+                    ) as cli:
+                        cli.settimeout(2.0)
+                        cli.sendto(pkt, ("127.0.0.1", proxy_port))
+                        data, _ = cli.recvfrom(4096)
+                    return DNSRecord.parse(data)
+
+                # 1. Blacklist Sinkhole 0.0.0.0 qua UDP thật
+                sink_resp = _udp_query("tiktok.com", "A")
+                assert str(sink_resp.rr[0].rdata) == "0.0.0.0"
+
+                # 2. Canary Domain -> NXDOMAIN qua UDP thật
+                canary_resp = _udp_query("use-application-dns.net", "A")
+                assert canary_resp.header.rcode == RCODE.NXDOMAIN
+                assert len(canary_resp.rr) == 0
+
+                # 3. SafeSearch CNAME + A từ upstream thật qua UDP
+                ss_resp = _udp_query("www.google.com", "A")
+                assert ss_resp.rr[0].rtype == QTYPE.CNAME
+                assert (
+                    str(ss_resp.rr[0].rdata) == GOOGLE_SAFESEARCH_TARGET + "."
+                )
+                assert str(ss_resp.rr[1].rdata) == "216.239.38.120"
+
+                # 4. NT6 Whitelist forward qua UDP thật tới upstream
+                nt6_resp = _udp_query("111.vn", "A")
+                assert str(nt6_resp.rr[0].rdata) == "103.221.220.111"
+            finally:
+                live_proxy.stop()
+                proxy_thread.join(timeout=2.0)
+                up_thread.join(timeout=2.0)
+            assert not proxy_thread.is_alive()
