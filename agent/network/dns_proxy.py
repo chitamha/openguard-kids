@@ -1,73 +1,126 @@
 """
-OpenGuard Kids - Local DNS Proxy Engine (UDP 53)
-Phân hệ: agent/network/dns_proxy.py (TV2 - Phú)
+OpenGuard Kids - Local DNS Proxy Engine (UDP 53) (PoC 2 & SafeSearch).
+Phân hệ: agent/network/dns_proxy.py (TV2 - Phú).
+
 Tuân thủ:
-- RFC 1035: Cấu trúc gói tin DNS chuẩn (Header 12 bytes, Question, Answer).
-- NT2: Data Minimization (chỉ phân giải FQDN, không lưu vết URL).
+- RFC 1035: Cấu trúc gói tin DNS chuẩn (Header 12 bytes, Question, Answer),
+  từ chối gói rỗng Question (QDCOUNT=0) bằng RCODE.FORMERR, đối chiếu
+  Transaction ID & địa chỉ upstream.
+- NT2: Data Minimization (chỉ phân giải FQDN thuần, sự kiện web_blocked không
+  chứa URL/Path/Query).
 - NT6: Quyền miễn trừ tối thượng cho Cứu nạn khẩn cấp & Bảo vệ trẻ em
   (Whitelist 111).
-- F2: DNS Sinkhole (0.0.0.0 cho A record, NXDOMAIN cho AAAA) & Cưỡng chế
-  SafeSearch.
+- F2 / M1:
+  * Chặn Canary Domain DoH (use-application-dns.net, _dns.resolver.arpa) và
+    DoH resolvers qua agent/enforcers/doh_blocker.py.
+  * DNS Sinkhole (0.0.0.0 cho A record, NXDOMAIN cho AAAA/khác).
+  * Cưỡng chế SafeSearch CNAME Rewrite qua agent/network/safesearch.py.
+  * Xử lý đa luồng bằng ThreadPoolExecutor & chống crash WinError 10054.
 """
 
 from __future__ import annotations
 
 import argparse
+import ipaddress
+import json
 import logging
 import socket
 import sys
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
-from dnslib import QTYPE, RCODE, RR, A, DNSRecord
+from dnslib import QTYPE, RCODE, RR, A, DNSHeader, DNSRecord
 
-# Cấu hình logging chuẩn mực
-logging.basicConfig(
-    level=logging.INFO,
-    format="[%(asctime)s] [%(levelname)s] [OGK-DNSProxy] %(message)s",
-    datefmt="%H:%M:%S",
-)
+from agent.enforcers.doh_blocker import DoHBlocker
+from agent.network.domain_matcher import DomainMatcher, normalize_domain
+from agent.network.safesearch import SafeSearchEnforcer
+
 logger = logging.getLogger("OGK-DNSProxy")
 
+# Số lần tối đa đọc bỏ qua gói phản hồi lệch nguồn/TxID từ upstream
+MAX_UPSTREAM_ATTEMPTS: int = 3
+DEFAULT_UPSTREAM_TIMEOUT: float = 2.5
+DEFAULT_MAX_WORKERS: int = 16
+DEFAULT_MAX_BLOCKED_EVENTS: int = 10_000
+DEFAULT_SOCKET_POLL_TIMEOUT: float = 0.5
+DEFAULT_NEGATIVE_CACHE_TTL: int = 30
+DEFAULT_ERROR_CACHE_TTL: int = 5
+DEFAULT_MAX_TARGET_CACHE: int = 256
+
 # 1. Danh sách Miễn chặn Vĩnh viễn (Nguyên tắc NT6 - Ưu tiên số 1)
-EMERGENCY_WHITELIST: set[str] = {
-    "111.vn",
-    "tongdai111.vn",
-    "hoctructuyen.tongdai111.vn",
-    "bocongan.gov.vn",
-    "moh.gov.vn",
-    "khonggianmang.vn",
-    "unicef.org",
-    "chongluadao.vn",
-    "hcmus.edu.vn",
-}
+EMERGENCY_WHITELIST: frozenset[str] = frozenset(
+    {
+        "111.vn",
+        "tongdai111.vn",
+        "hoctructuyen.tongdai111.vn",
+        "bocongan.gov.vn",
+        "moh.gov.vn",
+        "khonggianmang.vn",
+        "unicef.org",
+        "chongluadao.vn",
+        "hcmus.edu.vn",
+    }
+)
 
-# 2. Danh sách SafeSearch Enforced Domains & Target IP (Google SafeSearch)
-SAFESEARCH_DOMAINS: set[str] = {
-    "google.com",
-    "www.google.com",
-    "google.com.vn",
-    "www.google.com.vn",
-}
-SAFESEARCH_IP: str = "216.239.38.120"  # forcesafesearch.google.com VIP
+# 2. Danh sách Tên miền Chặn mẫu cho PoC (Nguyên tắc F2)
+# Lưu ý: use-application-dns.net được xử lý riêng bởi DoHBlocker -> NXDOMAIN.
+DEFAULT_BLACKLIST: frozenset[str] = frozenset(
+    {
+        "tiktok.com",
+        "facebook.com",
+        "instagram.com",
+        "discord.com",
+        "reddit.com",
+        "roblox.com",
+        "minecraft.net",
+        "steampowered.com",
+        "badsite-sim-01.example",
+        "badsite-sim-02.example",
+    }
+)
 
-# 3. Danh sách Tên miền Chặn mẫu cho PoC (Nguyên tắc F2)
-DEFAULT_BLACKLIST: set[str] = {
-    "tiktok.com",
-    "facebook.com",
-    "instagram.com",
-    "discord.com",
-    "reddit.com",
-    "roblox.com",
-    "minecraft.net",
-    "steampowered.com",
-    "badsite-sim-01.example",
-    "badsite-sim-02.example",
-    "use-application-dns.net",
-}
+
+def _utc_now_iso() -> str:
+    """Trả về mốc thời gian UTC ISO 8601 đuôi 'Z' theo docs/API_SPECS.md."""
+    return (
+        datetime.now(UTC)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+
+@dataclass(frozen=True)
+class BlockedDomainEvent:
+    """Bản ghi sự kiện web_blocked chuẩn NT2 (chỉ lưu FQDN thuần)."""
+
+    subject: str
+    qtype: str
+    reason: str
+    timestamp: str
+    event_type: str = "web_blocked"
+
+    def to_event_payload(self) -> dict[str, object]:
+        """Xuất dict sự kiện chuẩn NT2 khớp API /api/v1/events/batch."""
+        return {
+            "event_type": self.event_type,
+            "subject": self.subject,
+            "duration_sec": 0,
+            "timestamp": self.timestamp,
+        }
 
 
 class LocalDNSProxy:
     """
-    Máy chủ DNS Proxy cục bộ hỗ trợ DNS Sinkhole, SafeSearch và Forwarding.
+    Máy chủ DNS Proxy cục bộ hỗ trợ NT6 Whitelist, DoH Blocker, DNS Sinkhole,
+    SafeSearch CNAME Rewrite, Forwarding kiểm chứng TxID và xử lý đa luồng.
     """
 
     def __init__(
@@ -75,53 +128,246 @@ class LocalDNSProxy:
         host: str = "127.0.0.1",
         port: int = 53,
         upstream: str = "8.8.8.8",
-        blacklist: set[str] | None = None,
-        whitelist: set[str] | None = None,
+        blacklist: Iterable[str] | None = None,
+        whitelist: Iterable[str] | None = None,
+        *,
+        quota_limited: Iterable[str] | None = None,
+        quota_exceeded: bool = False,
+        upstream_port: int = 53,
+        upstream_timeout: float = DEFAULT_UPSTREAM_TIMEOUT,
+        doh_blocker: DoHBlocker | None = None,
+        safesearch: SafeSearchEnforcer | None = None,
+        safesearch_enabled: bool = True,
+        resolve_safesearch_target: bool = True,
+        negative_cache_ttl: int = DEFAULT_NEGATIVE_CACHE_TTL,
+        max_target_cache_entries: int = DEFAULT_MAX_TARGET_CACHE,
+        max_workers: int = DEFAULT_MAX_WORKERS,
+        max_blocked_events: int = DEFAULT_MAX_BLOCKED_EVENTS,
+        on_blocked: Callable[[BlockedDomainEvent], None] | None = None,
     ) -> None:
+        """Khởi tạo DNS Proxy với các bộ lọc và cấu hình lắng nghe UDP."""
+        if not 0 <= port <= 65535:
+            raise ValueError(f"port must be in 0..65535, got {port}")
+        if not 1 <= upstream_port <= 65535:
+            raise ValueError(
+                f"upstream_port must be in 1..65535, got {upstream_port}"
+            )
+        try:
+            ipaddress.IPv4Address(upstream)
+        except ValueError as err:
+            raise ValueError(
+                f"Invalid upstream IPv4 address: {upstream!r}"
+            ) from err
+        if upstream_timeout <= 0:
+            raise ValueError("upstream_timeout must be positive.")
+        if negative_cache_ttl < 0:
+            raise ValueError("negative_cache_ttl must be non-negative.")
+        if max_target_cache_entries <= 0:
+            raise ValueError(
+                "max_target_cache_entries must be a positive integer."
+            )
+        if max_workers <= 0:
+            raise ValueError("max_workers must be a positive integer.")
+        if max_blocked_events <= 0:
+            raise ValueError("max_blocked_events must be a positive integer.")
+
         self.host: str = host
         self.port: int = port
+        self._bound_port: int = port
         self.upstream: str = upstream
-        self.blacklist: set[str] = set(
-            blacklist if blacklist is not None else DEFAULT_BLACKLIST
+        self.upstream_port: int = upstream_port
+        self.upstream_timeout: float = float(upstream_timeout)
+        self._negative_cache_ttl: int = negative_cache_ttl
+        self._max_target_cache_entries: int = max_target_cache_entries
+        self.max_workers: int = max_workers
+        self._on_blocked = on_blocked
+        self._lock = threading.RLock()
+        self._stop_event = threading.Event()
+        self._ready_event = threading.Event()
+
+        self._whitelist_matcher: DomainMatcher[bool] = DomainMatcher()
+        self._blacklist_matcher: DomainMatcher[bool] = DomainMatcher()
+        self._quota_matcher: DomainMatcher[bool] = DomainMatcher()
+        self._quota_exceeded: bool = quota_exceeded
+
+        # NT6: Luôn nạp sẵn EMERGENCY_WHITELIST bất biến làm nền tối thượng
+        self._whitelist_matcher.add_many(
+            EMERGENCY_WHITELIST, True, include_subdomains=True
         )
-        self.whitelist: set[str] = set(
-            whitelist if whitelist is not None else EMERGENCY_WHITELIST
+        if whitelist is not None:
+            self._whitelist_matcher.add_many(
+                whitelist, True, include_subdomains=True
+            )
+
+        initial_blacklist = (
+            DEFAULT_BLACKLIST if blacklist is None else blacklist
         )
+        self._blacklist_matcher.add_many(
+            initial_blacklist, True, include_subdomains=True
+        )
+        if quota_limited is not None:
+            self._quota_matcher.add_many(
+                quota_limited, True, include_subdomains=True
+            )
+
+        self.doh_blocker: DoHBlocker = (
+            DoHBlocker() if doh_blocker is None else doh_blocker
+        )
+        self._target_cache: dict[tuple[str, int], tuple[float, list[RR]]] = {}
+        self._blocked_events: deque[BlockedDomainEvent] = deque(
+            maxlen=max_blocked_events
+        )
+
+        resolver = (
+            self.resolve_target_records if resolve_safesearch_target else None
+        )
+        self.safesearch: SafeSearchEnforcer = (
+            SafeSearchEnforcer(
+                enabled=safesearch_enabled,
+                target_resolver=resolver,
+            )
+            if safesearch is None
+            else safesearch
+        )
+
+    @property
+    def bound_port(self) -> int:
+        """Trả về cổng UDP thực tế đang bind (hữu ích khi port=0)."""
+        return self._bound_port
+
+    @property
+    def whitelist(self) -> frozenset[str]:
+        """Trả về tập bất biến các tên miền nằm trong Whitelist NT6."""
+        with self._lock:
+            return self._whitelist_matcher.patterns
+
+    @property
+    def blacklist(self) -> frozenset[str]:
+        """Trả về tập bất biến các tên miền đang bị chặn."""
+        with self._lock:
+            return self._blacklist_matcher.patterns
+
+    @property
+    def quota_limited(self) -> frozenset[str]:
+        """Trả về tập bất biến các tên miền thuộc nhóm QUOTA_LIMITED."""
+        with self._lock:
+            return self._quota_matcher.patterns
+
+    @property
+    def blocked_events(self) -> tuple[BlockedDomainEvent, ...]:
+        """Trả về lịch sử bất biến các sự kiện web_blocked trong bộ nhớ."""
+        with self._lock:
+            return tuple(self._blocked_events)
+
+    def set_quota_exceeded(self, exceeded: bool) -> None:
+        """Bật/tắt chế độ chặn nhóm tên miền QUOTA_LIMITED khi hết giờ."""
+        with self._lock:
+            self._quota_exceeded = bool(exceeded)
+
+    def is_quota_limited(self, domain: str) -> bool:
+        """Kiểm tra tên miền có thuộc nhóm áp dụng hạn mức Quota không."""
+        with self._lock:
+            return self._quota_matcher.is_match(domain)
 
     @staticmethod
     def normalize(qname: str) -> str:
         """Chuẩn hóa tên miền về dạng chữ thường và xóa dấu chấm ở cuối."""
-        return qname.rstrip(".").lower()
+        return normalize_domain(qname)
+
+    def add_whitelisted_domain(self, domain: str) -> None:
+        """Bổ sung tên miền (và subdomain) vào danh sách miễn trừ."""
+        with self._lock:
+            self._whitelist_matcher.add(domain, True, include_subdomains=True)
+
+    def replace_whitelisted_domains(self, domains: Iterable[str]) -> None:
+        """Cập nhật danh sách trắng SYNC_POLICY nhưng luôn giữ NT6."""
+        with self._lock:
+            self._whitelist_matcher.clear()
+            self._whitelist_matcher.add_many(
+                EMERGENCY_WHITELIST, True, include_subdomains=True
+            )
+            self._whitelist_matcher.add_many(
+                domains, True, include_subdomains=True
+            )
+
+    def add_blocked_domain(self, domain: str) -> None:
+        """Bổ sung tên miền (và subdomain) vào danh sách chặn."""
+        with self._lock:
+            self._blacklist_matcher.add(domain, True, include_subdomains=True)
+
+    def remove_blocked_domain(self, domain: str) -> bool:
+        """Gỡ một tên miền khỏi danh sách chặn (phục vụ mở khóa/SYNC)."""
+        with self._lock:
+            return self._blacklist_matcher.remove(domain)
+
+    def replace_blocked_domains(self, domains: Iterable[str]) -> None:
+        """Thay thế toàn bộ danh sách chặn khi đồng bộ SYNC_POLICY mới."""
+        with self._lock:
+            self._blacklist_matcher.clear()
+            self._blacklist_matcher.add_many(
+                domains, True, include_subdomains=True
+            )
+
+    def drain_blocked_events(self) -> list[BlockedDomainEvent]:
+        """Lấy và làm sạch hàng đợi sự kiện web_blocked để gửi theo lô."""
+        with self._lock:
+            pending = list(self._blocked_events)
+            self._blocked_events.clear()
+            return pending
+
+    def _record_blocked(
+        self, domain: str, qtype_name: str, reason: str
+    ) -> BlockedDomainEvent:
+        """Ghi nhận sự kiện web_blocked chuẩn NT2 và gọi callback nếu có."""
+        event = BlockedDomainEvent(
+            subject=domain,
+            qtype=qtype_name,
+            reason=reason,
+            timestamp=_utc_now_iso(),
+        )
+        with self._lock:
+            self._blocked_events.append(event)
+        if self._on_blocked is not None:
+            try:
+                self._on_blocked(event)
+            except Exception as err:  # noqa: BLE001
+                logger.warning("Lỗi callback on_blocked: %s", err)
+        return event
 
     def is_whitelisted(self, domain: str) -> bool:
         """Kiểm tra tên miền có nằm trong Whitelist khẩn cấp NT6 hay không."""
-        return any(
-            domain == w or domain.endswith("." + w) for w in self.whitelist
-        )
+        with self._lock:
+            return self._whitelist_matcher.is_match(domain)
 
     def is_safesearch(self, domain: str) -> bool:
-        """Kiểm tra tên miền có cần cưỡng chế SafeSearch hay không."""
-        return any(
-            domain == s or domain.endswith("." + s) for s in SAFESEARCH_DOMAINS
-        )
+        """Kiểm tra tên miền có thuộc diện cưỡng chế SafeSearch hay không."""
+        if (
+            self.is_whitelisted(domain)
+            or self.doh_blocker.is_canary(domain)
+            or self.doh_blocker.is_doh_resolver(domain)
+            or self.is_blocked(domain)
+        ):
+            return False
+        return self.safesearch.is_enforced(domain)
 
     def is_blocked(self, domain: str) -> bool:
-        """
-        Kiểm tra tên miền có nằm trong danh sách cấm (Blacklist) hay không.
-        """
+        """Kiểm tra tên miền có nằm trong danh sách cấm hay không."""
         if self.is_whitelisted(domain):
             # NT6: Ưu tiên tối thượng, không bao giờ chặn Whitelist
             return False
-        return any(
-            domain == b or domain.endswith("." + b) for b in self.blacklist
-        )
+        with self._lock:
+            if self._blacklist_matcher.is_match(domain):
+                return True
+            return self._quota_exceeded and self._quota_matcher.is_match(
+                domain
+            )
 
     def build_sinkhole(self, req: DNSRecord) -> bytes:
         """
         Tạo gói DNS Response chặn: A -> 0.0.0.0 (TTL 60s), AAAA -> NXDOMAIN.
         """
         reply = req.reply()
-        reply.header.aa = 1  # Authoritative Answer từ DNS Proxy cục bộ
+        reply.header.aa = 1
         if req.q.qtype == QTYPE.A:
             reply.add_answer(
                 RR(
@@ -134,52 +380,232 @@ class LocalDNSProxy:
             )
         else:
             reply.header.rcode = RCODE.NXDOMAIN
-        return reply.pack()
+        return bytes(reply.pack())
 
     def build_safesearch(self, req: DNSRecord) -> bytes:
-        """Tạo gói DNS Response điều hướng SafeSearch (216.239.38.120)."""
-        reply = req.reply()
-        reply.header.aa = 1
-        if req.q.qtype == QTYPE.A:
-            reply.add_answer(
-                RR(
-                    rname=req.q.qname,
-                    rtype=QTYPE.A,
-                    rclass=1,
-                    ttl=60,
-                    rdata=A(SAFESEARCH_IP),
-                )
+        """Tạo gói DNS Response CNAME Rewrite cho tên miền SafeSearch."""
+        response = self.safesearch.handle_query(req)
+        if response is None:
+            domain = self.normalize(str(req.q.qname))
+            raise ValueError(f"Domain is not under SafeSearch: {domain!r}")
+        return response
+
+    def _is_valid_upstream_response(
+        self,
+        parsed: DNSRecord,
+        req: DNSRecord,
+        expected_qname: str,
+        expected_qtype: int | None,
+    ) -> bool:
+        """Đối chiếu QR=1, TxID và Question (RFC 5452) chống spoofing."""
+        if parsed.header.qr != 1:
+            logger.warning("Bỏ qua gói upstream không phải DNS Response.")
+            return False
+        if parsed.header.id != req.header.id:
+            logger.warning(
+                "Bỏ qua gói DNS sai Transaction ID: %s != %s",
+                parsed.header.id,
+                req.header.id,
             )
-        else:
-            reply.header.rcode = RCODE.NXDOMAIN
-        return reply.pack()
+            return False
+        if expected_qtype is not None and parsed.questions:
+            resp_qname = self.normalize(str(parsed.q.qname))
+            if (
+                resp_qname != expected_qname
+                or parsed.q.qtype != expected_qtype
+            ):
+                logger.warning(
+                    "Bỏ qua gói DNS lệch Question: %s (%s) != %s (%s)",
+                    resp_qname,
+                    parsed.q.qtype,
+                    expected_qname,
+                    expected_qtype,
+                )
+                return False
+        return True
 
     def forward_upstream(self, raw_query: bytes, req: DNSRecord) -> bytes:
         """
         Chuyển tiếp gói tin DNS truy vấn lên Upstream Resolver
-        (mặc định 8.8.8.8:53).
+        (mặc định 8.8.8.8:53), đối chiếu nguồn, QR, TxID và Question.
         """
-        up_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        up_sock.settimeout(2.5)
-        try:
-            up_sock.sendto(raw_query, (self.upstream, 53))
-            resp_data, _ = up_sock.recvfrom(4096)
-            return resp_data
-        except (TimeoutError, OSError) as err:
-            logger.warning("Upstream %s timeout/error: %s", self.upstream, err)
-            err_reply = req.reply()
-            err_reply.header.rcode = RCODE.SERVFAIL
-            return err_reply.pack()
-        finally:
-            up_sock.close()
+        expected_addr = (self.upstream, self.upstream_port)
+        expected_qname = (
+            self.normalize(str(req.q.qname)) if req.questions else ""
+        )
+        expected_qtype = int(req.q.qtype) if req.questions else None
+        deadline = time.monotonic() + self.upstream_timeout
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as up_sock:
+            up_sock.settimeout(self.upstream_timeout)
+            try:
+                up_sock.sendto(raw_query, expected_addr)
+                for attempt in range(MAX_UPSTREAM_ATTEMPTS):
+                    if attempt > 0:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError("Upstream deadline exceeded")
+                        up_sock.settimeout(remaining)
+                    resp_data, resp_addr = up_sock.recvfrom(4096)
+                    if resp_addr != expected_addr:
+                        logger.warning(
+                            "Bỏ qua gói DNS sai nguồn upstream: %s",
+                            resp_addr,
+                        )
+                        continue
+                    try:
+                        parsed = DNSRecord.parse(resp_data)
+                    except Exception:  # noqa: BLE001
+                        logger.warning(
+                            "Bỏ qua gói phản hồi upstream lỗi định dạng."
+                        )
+                        continue
+                    if not self._is_valid_upstream_response(
+                        parsed, req, expected_qname, expected_qtype
+                    ):
+                        continue
+                    return resp_data
+                raise OSError("Upstream response validation failed")
+            except (TimeoutError, OSError) as err:
+                logger.warning(
+                    "Upstream %s timeout/error: %s", self.upstream, err
+                )
+                err_reply = req.reply()
+                err_reply.header.rcode = RCODE.SERVFAIL
+                return bytes(err_reply.pack())
+
+    def _store_target_cache(
+        self,
+        cache_key: tuple[str, int],
+        now: float,
+        ttl: int,
+        records: list[RR],
+    ) -> None:
+        """Lưu bản ghi (kể cả negative cache) và giới hạn dung lượng đệm."""
+        if ttl <= 0:
+            return
+        with self._lock:
+            expired_keys = [
+                key
+                for key, (exp, _) in self._target_cache.items()
+                if exp <= now
+            ]
+            for key in expired_keys:
+                self._target_cache.pop(key, None)
+            while len(self._target_cache) >= self._max_target_cache_entries:
+                oldest_key = next(iter(self._target_cache))
+                self._target_cache.pop(oldest_key, None)
+            self._target_cache[cache_key] = (now + ttl, list(records))
+
+    def resolve_target_records(self, target: str, qtype: int) -> list[RR]:
+        """
+        Phân giải bản ghi A/AAAA cho tên miền SafeSearch đích từ upstream
+        kèm bộ nhớ đệm TTL (bao gồm negative cache cho kết quả rỗng/lỗi).
+        """
+        cache_key = (target, qtype)
+        now = time.monotonic()
+        with self._lock:
+            cached = self._target_cache.get(cache_key)
+            if cached is not None and cached[0] > now:
+                if not cached[1]:
+                    return []
+                rem_ttl = max(1, int(cached[0] - now))
+                return [
+                    RR(
+                        rname=rr.rname,
+                        rtype=rr.rtype,
+                        rclass=rr.rclass,
+                        ttl=min(int(rr.ttl), rem_ttl),
+                        rdata=rr.rdata,
+                    )
+                    for rr in cached[1]
+                ]
+
+        qtype_name = QTYPE.get(qtype, "A")
+        sub_req = DNSRecord.question(target, qtype_name)
+        raw_resp = self.forward_upstream(sub_req.pack(), sub_req)
+        parsed = DNSRecord.parse(raw_resp)
+        if parsed.header.rcode != RCODE.NOERROR:
+            err_ttl = min(self._negative_cache_ttl, DEFAULT_ERROR_CACHE_TTL)
+            self._store_target_cache(cache_key, now, err_ttl, [])
+            return []
+
+        target_fqdn = target.rstrip(".") + "."
+        records = [
+            RR(
+                rname=target_fqdn,
+                rtype=rr.rtype,
+                rclass=rr.rclass,
+                ttl=min(int(rr.ttl), 300),
+                rdata=rr.rdata,
+            )
+            for rr in parsed.rr
+            if rr.rtype == qtype
+        ]
+        if records:
+            min_ttl = max(1, min(int(rr.ttl) for rr in records))
+            self._store_target_cache(cache_key, now, min_ttl, records)
+        else:
+            # Negative cache ngắn (mặc định 30s) tránh treo khi thiếu AAAA
+            self._store_target_cache(
+                cache_key, now, self._negative_cache_ttl, []
+            )
+        return records
 
     def handle_packet(self, raw_data: bytes) -> bytes:
-        """Xử lý gói tin DNS thô: phân tích câu hỏi và điều phối phản hồi."""
+        """
+        Xử lý gói tin DNS thô theo thứ tự ưu tiên:
+        0. Kiểm tra cấu trúc RFC 1035 (QR=1 -> bỏ qua, OPCODE!=0 -> NOTIMP,
+           QDCOUNT=0 -> FORMERR).
+        1. Whitelist NT6 (miễn trừ tuyệt đối -> forward upstream).
+        2. DoH Blocker (Canary -> NXDOMAIN, DoH resolver -> block).
+        3. Blacklist Sinkhole (A -> 0.0.0.0, AAAA/khác -> NXDOMAIN).
+        4. SafeSearch CNAME Rewrite (Google, Bing, YouTube, DuckDuckGo).
+        5. Tên miền hợp lệ -> forward upstream.
+        """
         try:
             req = DNSRecord.parse(raw_data)
         except Exception as err:  # noqa: BLE001
             logger.error("Không thể giải mã gói tin DNS: %s", err)
             return b""
+
+        if req.header.qr != 0:
+            logger.warning(
+                "[MALFORMED] Bỏ qua gói có cờ QR=1 (không phải DNS Query)."
+            )
+            return b""
+
+        if req.header.opcode != 0:
+            logger.warning(
+                "[UNSUPPORTED] Từ chối OPCODE=%d -> NOTIMP",
+                req.header.opcode,
+            )
+            notimp_reply = DNSRecord(
+                DNSHeader(
+                    id=req.header.id,
+                    qr=1,
+                    opcode=req.header.opcode,
+                    aa=1,
+                    ra=1,
+                    rcode=RCODE.NOTIMP,
+                )
+            )
+            return bytes(notimp_reply.pack())
+
+        if not req.questions:
+            logger.warning(
+                "[MALFORMED] Gói DNS rỗng Question (QDCOUNT=0) -> FORMERR"
+            )
+            formerr_reply = DNSRecord(
+                DNSHeader(
+                    id=req.header.id,
+                    qr=1,
+                    aa=1,
+                    ra=1,
+                    rcode=RCODE.FORMERR,
+                )
+            )
+            return bytes(formerr_reply.pack())
 
         domain = self.normalize(str(req.q.qname))
         qtype_name = QTYPE.get(req.q.qtype, str(req.q.qtype))
@@ -194,15 +620,14 @@ class LocalDNSProxy:
             )
             return self.forward_upstream(raw_data, req)
 
-        # 2. Cưỡng chế SafeSearch
-        if self.is_safesearch(domain):
-            logger.info(
-                "[SAFESEARCH] %s (%s) -> Rewrite %s",
-                domain,
-                qtype_name,
-                SAFESEARCH_IP,
-            )
-            return self.build_safesearch(req)
+        # 2. Chặn Canary Domain DoH (NXDOMAIN) & DoH Resolvers
+        doh_resp = self.doh_blocker.handle_query(req)
+        if doh_resp is not None:
+            if not self.doh_blocker.is_canary(
+                domain
+            ) and self.doh_blocker.is_doh_resolver(domain):
+                self._record_blocked(domain, qtype_name, "doh_resolver")
+            return doh_resp
 
         # 3. Chặn Blacklist (Sinkhole 0.0.0.0)
         if self.is_blocked(domain):
@@ -211,56 +636,176 @@ class LocalDNSProxy:
                 domain,
                 qtype_name,
             )
+            self._record_blocked(domain, qtype_name, "blacklist")
             return self.build_sinkhole(req)
 
-        # 4. Tên miền thông thường hợp lệ: Forward upstream
+        # 4. Cưỡng chế SafeSearch bằng CNAME Rewrite
+        safesearch_resp = self.safesearch.handle_query(req)
+        if safesearch_resp is not None:
+            return safesearch_resp
+
+        # 5. Tên miền thông thường hợp lệ: Forward upstream
         logger.info(
             "[ALLOWED] %s (%s) -> Forward %s",
-            domain,
+            domain or ".",
             qtype_name,
             self.upstream,
         )
         return self.forward_upstream(raw_data, req)
 
-    def start(self) -> None:
-        """Khởi động vòng lặp lắng nghe socket UDP và phục vụ truy vấn."""
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    @classmethod
+    def from_seed_file(
+        cls,
+        seed_path: str | Path,
+        *,
+        prefer_safesearch: bool = True,
+        include_quota_limited: bool = False,
+        **kwargs: Any,
+    ) -> LocalDNSProxy:
+        """
+        Khởi tạo LocalDNSProxy từ tệp seed JSON (sample_domains.json).
+
+        - Nạp nhóm QUOTA_LIMITED vào bộ lọc quota_limited (chặn ngay nếu
+          include_quota_limited=True hoặc khi gọi set_quota_exceeded(True)).
+        - Khi prefer_safesearch=True (mặc định), các tên miền thuộc phạm vi
+          SafeSearch (như youtube.com) được nhường cho SafeSearchEnforcer
+          thay vì bị sinkhole cứng.
+        """
+        with open(seed_path, encoding="utf-8") as seed_file:
+            data: dict[str, Any] = json.load(seed_file)
+
+        whitelist = set(EMERGENCY_WHITELIST)
+        for entry in data.get("permanent_whitelist", []):
+            whitelist.add(str(entry["domain"]))
+
+        blacklist: set[str] = set()
+        quota_limited: set[str] = set()
+        doh_resolvers: set[str] = set()
+        for entry in data.get("test_domains", []):
+            action = str(entry.get("action", ""))
+            dom = str(entry["domain"])
+            if action == "BLOCK_BY_DEFAULT":
+                blacklist.add(dom)
+            elif action == "QUOTA_LIMITED":
+                quota_limited.add(dom)
+            elif action == "BLOCK_DOH":
+                doh_resolvers.add(dom)
+
+        if prefer_safesearch and kwargs.get("safesearch_enabled", True):
+            ss_probe = kwargs.get("safesearch") or SafeSearchEnforcer()
+            blacklist = {
+                dom for dom in blacklist if not ss_probe.is_enforced(dom)
+            }
+
+        doh_blocker = DoHBlocker(resolver_domains=doh_resolvers or None)
+        return cls(
+            blacklist=blacklist,
+            whitelist=whitelist,
+            quota_limited=quota_limited,
+            quota_exceeded=include_quota_limited,
+            doh_blocker=doh_blocker,
+            **kwargs,
+        )
+
+    def wait_until_ready(self, timeout: float = 2.0) -> bool:
+        """Chờ cho tới khi socket UDP bind xong và sẵn sàng nhận truy vấn."""
+        return self._ready_event.wait(timeout=timeout)
+
+    def stop(self) -> None:
+        """Phát tín hiệu dừng vòng lặp UDP một cách an toàn."""
+        self._stop_event.set()
+
+    def _serve_datagram(
+        self,
+        sock: socket.socket,
+        data: bytes,
+        addr: tuple[str, int],
+    ) -> None:
+        """Xử lý một gói UDP độc lập trong worker thread và gửi phản hồi."""
         try:
-            sock.bind((self.host, self.port))
-            logger.info(
-                "OpenGuard Kids DNS Proxy đang lắng nghe tại UDP %s:%d",
-                self.host,
-                self.port,
+            resp = self.handle_packet(data)
+        except Exception:
+            logger.exception(
+                "Lỗi không mong đợi khi xử lý gói DNS từ %s", addr
             )
-            logger.info(
-                "Upstream Resolver: %s:53 | Whitelist NT6: %d | Blacklist: %d",
-                self.upstream,
-                len(self.whitelist),
-                len(self.blacklist),
-            )
-            while True:
-                data, addr = sock.recvfrom(4096)
-                resp = self.handle_packet(data)
-                if resp:
-                    sock.sendto(resp, addr)
-        except KeyboardInterrupt:
-            logger.info(
-                "Nhận tín hiệu dừng (Ctrl+C). Đang đóng DNS Proxy an toàn..."
-            )
-        except PermissionError:
-            logger.error(
-                "Không có quyền bind cổng %d! Trên Windows, hãy chạy bằng "
-                "Run as Administrator hoặc dùng cổng 5353.",
-                self.port,
-            )
-            raise
-        finally:
-            sock.close()
-            logger.info("Socket DNS Proxy đã được giải phóng an toàn.")
+            return
+        if resp:
+            try:
+                sock.sendto(resp, addr)
+            except OSError as err:
+                logger.warning(
+                    "Không thể gửi phản hồi DNS tới %s: %s", addr, err
+                )
+
+    def start(self) -> None:
+        """Khởi động vòng lặp UDP đa luồng và chịu lỗi WinError 10054."""
+        self._stop_event.clear()
+        self._ready_event.clear()
+        with (
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock,
+            ThreadPoolExecutor(max_workers=self.max_workers) as executor,
+        ):
+            try:
+                sock.bind((self.host, self.port))
+                sock_name = sock.getsockname()
+                self._bound_port = (
+                    int(sock_name[1])
+                    if isinstance(sock_name, tuple) and len(sock_name) >= 2
+                    else self.port
+                )
+                sock.settimeout(DEFAULT_SOCKET_POLL_TIMEOUT)
+                self._ready_event.set()
+                logger.info(
+                    "OpenGuard Kids DNS Proxy đang lắng nghe tại UDP %s:%d",
+                    self.host,
+                    self._bound_port,
+                )
+                logger.info(
+                    "Upstream: %s:%d | Whitelist NT6: %d | Blacklist: %d",
+                    self.upstream,
+                    self.upstream_port,
+                    len(self.whitelist),
+                    len(self.blacklist),
+                )
+                while not self._stop_event.is_set():
+                    try:
+                        data, addr = sock.recvfrom(4096)
+                    except TimeoutError:
+                        continue
+                    except ConnectionResetError:
+                        # Windows UDP ném WinError 10054 khi nhận ICMP Port
+                        # Unreachable từ client đóng cổng sớm -> bỏ qua an toàn
+                        logger.debug(
+                            "Bỏ qua ConnectionResetError (WinError 10054)."
+                        )
+                        continue
+                    except OSError as err:
+                        logger.warning("Lỗi đọc UDP socket: %s", err)
+                        continue
+                    executor.submit(self._serve_datagram, sock, data, addr)
+            except KeyboardInterrupt:
+                logger.info(
+                    "Nhận tín hiệu dừng (Ctrl+C). Đang đóng DNS Proxy..."
+                )
+            except PermissionError:
+                logger.error(
+                    "Không có quyền bind cổng %d! Trên Windows, hãy chạy "
+                    "bằng Run as Administrator hoặc dùng cổng 5353.",
+                    self.port,
+                )
+                raise
+            finally:
+                self._ready_event.clear()
+                logger.info("Socket DNS Proxy đã được giải phóng an toàn.")
 
 
 def main() -> None:
     """Điểm nhập lệnh chạy trực tiếp từ dòng lệnh."""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="[%(asctime)s] [%(levelname)s] [OGK-DNSProxy] %(message)s",
+        datefmt="%H:%M:%S",
+    )
     parser = argparse.ArgumentParser(
         description="OpenGuard Kids Local DNS Proxy"
     )
@@ -280,12 +825,18 @@ def main() -> None:
         default="8.8.8.8",
         help="Máy chủ DNS chuyển tiếp (mặc định 8.8.8.8)",
     )
+    parser.add_argument(
+        "--no-safesearch",
+        action="store_true",
+        help="Tắt chế độ cưỡng chế SafeSearch CNAME Rewrite",
+    )
     args = parser.parse_args()
 
     proxy = LocalDNSProxy(
         host=args.host,
         port=args.port,
         upstream=args.upstream,
+        safesearch_enabled=not args.no_safesearch,
     )
     try:
         proxy.start()
