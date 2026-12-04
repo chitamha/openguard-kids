@@ -1,37 +1,95 @@
 """
 Core configuration settings for OpenGuard Kids (OGK) Central Server.
+Supports local development and Cloud VPS deployments via `.env` and `OGK_*`
+environment variables.
 """
 
-import os
+import json
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel
+from pydantic import AliasChoices, Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
+ROOT_DIR = BASE_DIR.parent
 DATA_DIR = BASE_DIR / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
+DEFAULT_CORS_ORIGINS: list[str] = [
+    "http://127.0.0.1:8000",
+    "http://localhost:8000",
+    "http://127.0.0.1:3000",
+    "http://localhost:3000",
+]
 
-class Settings(BaseModel):
+
+def _normalize_origin(origin: str) -> str:
+    cleaned = origin.strip().rstrip("/")
+    if cleaned == "*":
+        raise ValueError(
+            "Wildcard '*' is not allowed in CORS_ORIGINS; "
+            "specify explicit domain origins."
+        )
+    return cleaned
+
+
+def _extract_raw_origins(value: Any) -> list[str]:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return []
+        if stripped.startswith(("[", "{")):
+            try:
+                loaded = json.loads(stripped)
+            except json.JSONDecodeError as exc:
+                raise ValueError("Invalid JSON in CORS_ORIGINS.") from exc
+            if not isinstance(loaded, list):
+                raise ValueError("CORS_ORIGINS JSON value must be a list.")
+            return [str(item) for item in loaded]
+        return stripped.split(",")
+    if isinstance(value, (list, tuple, set)):
+        return [str(item) for item in value]
+    raise ValueError("CORS_ORIGINS must be a list or string.")
+
+
+class Settings(BaseSettings):
+    """Central Server settings loaded from environment and `.env` files."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="OGK_",
+        env_file=(
+            str(ROOT_DIR / ".env"),
+            str(BASE_DIR / ".env"),
+            ".env",
+        ),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+        populate_by_name=True,
+    )
+
     PROJECT_NAME: str = "OpenGuard Kids Central Server"
     VERSION: str = "1.0.0"
     API_V1_STR: str = "/api/v1"
 
-    HOST: str = os.getenv("OGK_HOST", "127.0.0.1")
-    PORT: int = int(os.getenv("OGK_PORT", "8000"))
+    HOST: str = "0.0.0.0"
+    PORT: int = Field(default=8000, ge=1, le=65535)
 
-    SQLITE_DB_PATH: str = os.getenv(
-        "OGK_DB_PATH", str(DATA_DIR / "openguard.db")
+    SQLITE_DB_PATH: str = Field(
+        default=str(DATA_DIR / "openguard.db"),
+        validation_alias=AliasChoices(
+            "OGK_DB_PATH", "OGK_SQLITE_DB_PATH", "SQLITE_DB_PATH"
+        ),
     )
 
     @property
     def SQLALCHEMY_DATABASE_URL(self) -> str:
         return f"sqlite:///{self.SQLITE_DB_PATH}"
 
-    SECRET_KEY: str = os.getenv(
-        "OGK_SECRET_KEY",
-        "OGK_DEV_SECRET_KEY_CHANGE_IN_PRODUCTION_2026_HMAC_SHA256",
+    SECRET_KEY: str = Field(
+        default="OGK_DEV_SECRET_KEY_CHANGE_IN_PRODUCTION_2026_HMAC_SHA256",
+        min_length=16,
     )
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
@@ -39,6 +97,11 @@ class Settings(BaseModel):
 
     AUTH_MAX_FAILED_ATTEMPTS: int = 5
     AUTH_LOCKOUT_MINUTES: int = 15
+
+    CORS_ORIGINS: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: list(DEFAULT_CORS_ORIGINS)
+    )
+    TRUST_PROXY_HEADERS: bool = True
 
     COOKIE_SECURE: bool = True
     COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
@@ -48,6 +111,18 @@ class Settings(BaseModel):
     HEARTBEAT_INTERVAL_SECONDS: int = 60
 
     MAX_COMMAND_LATENCY_SECONDS: float = 5.0
+
+    @field_validator("CORS_ORIGINS", mode="before")
+    @classmethod
+    def parse_cors_origins(cls, value: Any) -> list[str]:
+        """Parse comma-separated or JSON array CORS origins from env."""
+        raw_items = _extract_raw_origins(value)
+        origins: list[str] = []
+        for item in raw_items:
+            normalized = _normalize_origin(item)
+            if normalized:
+                origins.append(normalized)
+        return origins
 
 
 settings = Settings()

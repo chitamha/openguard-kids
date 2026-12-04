@@ -2,8 +2,14 @@
 Các tiện ích bảo mật cho máy chủ OpenGuard Kids (F5):
 - Băm và xác thực mật khẩu bằng thuật toán Argon2id
 - Ký và giải mã JWT Access Token (15 phút) và Refresh Token (7 ngày)
+- Ký và xác minh toàn vẹn dữ liệu bằng HMAC-SHA256 (chống sửa đổi chính sách)
+- Trích xuất địa chỉ IP thực của client sau Reverse Proxy (X-Forwarded-For)
 """
 
+import hashlib
+import hmac
+import ipaddress
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -14,6 +20,7 @@ from argon2.exceptions import (
     VerificationError,
     VerifyMismatchError,
 )
+from fastapi import Request
 from jose import ExpiredSignatureError, JWTError, jwt
 
 from server.app.core.config import settings
@@ -123,3 +130,103 @@ def decode_token(
         raise InvalidTokenError("Unexpected token type.")
 
     return payload
+
+
+def _canonicalize_hmac_message(payload: dict[str, Any] | str | bytes) -> bytes:
+    """Chuẩn hóa thông điệp đầu vào thành byte ổn định để ký HMAC-SHA256."""
+    if isinstance(payload, bytes):
+        return payload
+    if isinstance(payload, str):
+        return payload.encode("utf-8")
+    clean_payload = {
+        key: value
+        for key, value in payload.items()
+        if key != "hmac_signature"
+    }
+    serialized = json.dumps(
+        clean_payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return serialized.encode("utf-8")
+
+
+def sign_hmac_sha256(
+    payload: dict[str, Any] | str | bytes,
+    secret_key: str | None = None,
+) -> str:
+    """Ký chữ ký toàn vẹn HMAC-SHA256 (64 ký tự hex thường)."""
+    key = settings.SECRET_KEY if secret_key is None else secret_key
+    if not key:
+        raise ValueError("HMAC secret key must not be empty.")
+    message = _canonicalize_hmac_message(payload)
+    return hmac.new(
+        key.encode("utf-8"), message, hashlib.sha256
+    ).hexdigest()
+
+
+def verify_hmac_sha256(
+    payload: dict[str, Any] | str | bytes,
+    signature: str,
+    secret_key: str | None = None,
+) -> bool:
+    """Xác minh chữ ký HMAC-SHA256 theo thời gian hằng để chống dò kênh bên."""
+    if not signature or not isinstance(signature, str):
+        return False
+    expected = sign_hmac_sha256(payload, secret_key=secret_key)
+    return hmac.compare_digest(expected, signature.strip().lower())
+
+
+_HEX_CHARS = frozenset("0123456789abcdef")
+
+
+def normalize_sha256_hex(
+    value: str, *, reject_all_zero: bool = False
+) -> str:
+    """Chuẩn hóa và kiểm định chuỗi băm SHA-256 (64 ký tự hex thường)."""
+    cleaned = value.strip().lower()
+    if len(cleaned) != 64 or any(ch not in _HEX_CHARS for ch in cleaned):
+        raise ValueError("Invalid SHA-256 hex digest.")
+    if reject_all_zero and cleaned == "0" * 64:
+        raise ValueError("All-zero SHA-256 digest is not allowed.")
+    return cleaned
+
+
+def _parse_ip_candidate(raw: str) -> str | None:
+    """Chuẩn hóa ứng viên IP từ header proxy (hỗ trợ IPv4/IPv6 kèm port)."""
+    candidate = raw.strip().strip('"').strip("'")
+    if not candidate:
+        return None
+    if candidate.startswith("[") and "]" in candidate:
+        candidate = candidate[1:candidate.index("]")]
+    elif candidate.count(":") == 1 and "." in candidate:
+        candidate = candidate.split(":", 1)[0]
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return None
+
+
+def extract_client_ip(request: Request) -> str:
+    """Lấy IP thực từ X-Forwarded-For hoặc X-Real-IP sau Reverse Proxy."""
+    if settings.TRUST_PROXY_HEADERS:
+        forwarded_for = request.headers.get("x-forwarded-for", "")
+        if forwarded_for:
+            for part in forwarded_for.split(","):
+                parsed = _parse_ip_candidate(part)
+                if parsed is not None:
+                    return parsed
+
+        real_ip = request.headers.get("x-real-ip", "")
+        if real_ip:
+            parsed = _parse_ip_candidate(real_ip)
+            if parsed is not None:
+                return parsed
+
+    if request.client is not None and request.client.host:
+        parsed = _parse_ip_candidate(request.client.host)
+        if parsed is not None:
+            return parsed
+
+    return "127.0.0.1"
