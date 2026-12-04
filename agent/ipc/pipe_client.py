@@ -1,0 +1,256 @@
+"""
+OpenGuard Kids - Kênh IPC Named Pipe Client chạy tại User Session (NT1/NT3).
+Phân hệ: agent/ipc/pipe_client.py (TV1 - Thức).
+
+Tuân thủ:
+- Vượt rào Session 0 Isolation: Tray UI chạy trong phiên đăng nhập của trẻ
+  đọc thời gian idle từ GetLastInputInfo, gửi về Service qua Named Pipe,
+  nhận lệnh khóa màn hình LockWorkStation, popup cảnh báo 10/5/1p, lý do
+  chặn (NT4) và gửi yêu cầu 'Xin thêm giờ' / 'Báo chặn nhầm' (NT3).
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+import logging
+from typing import Any, Callable, Mapping, Sequence
+
+from agent.core.time_tracker import get_idle_seconds
+from agent.enforcers.lock import lock_workstation
+from agent.ipc.pipe_server import DEFAULT_PIPE_NAME, MAX_IPC_MESSAGE_BYTES
+
+logger = logging.getLogger("OGK-PipeClient")
+
+ERROR_PIPE_BUSY: int = 231
+
+
+def _load_win32_client_modules() -> tuple[Any, Any, Any]:
+    """Nạp động các module pywin32 cho Named Pipe Client."""
+    try:
+        win32pipe = importlib.import_module("win32pipe")
+        win32file = importlib.import_module("win32file")
+        pywintypes = importlib.import_module("pywintypes")
+    except ImportError as exc:
+        raise OSError(
+            "pywin32 client modules are unavailable on this platform."
+        ) from exc
+    return win32pipe, win32file, pywintypes
+
+
+class NamedPipeClient:
+    """Named Pipe Client chạy ở User Session trao đổi với SYSTEM Service."""
+
+    def __init__(
+        self,
+        pipe_name: str = DEFAULT_PIPE_NAME,
+        *,
+        timeout_ms: int = 3000,
+        transport: Callable[[bytes], bytes] | None = None,
+        win32_backend: tuple[Any, Any, Any] | None = None,
+    ) -> None:
+        """Khởi tạo client kết nối tới Named Pipe của OpenGuard Kids."""
+        if timeout_ms <= 0:
+            raise ValueError("timeout_ms must be positive.")
+        self._pipe_name = pipe_name
+        self._timeout_ms = int(timeout_ms)
+        self._transport = transport
+        self._win32_backend = win32_backend
+
+    @property
+    def pipe_name(self) -> str:
+        """Trả về tên Named Pipe đích."""
+        return self._pipe_name
+
+    def _open_pipe_handle(
+        self,
+        win32pipe: Any,
+        win32file: Any,
+        pywintypes: Any,
+    ) -> Any:
+        """Mở kết nối tới Named Pipe, tự chờ nếu ERROR_PIPE_BUSY."""
+        flags = win32file.GENERIC_READ | win32file.GENERIC_WRITE
+        try:
+            return win32file.CreateFile(
+                self._pipe_name,
+                flags,
+                0,
+                None,
+                win32file.OPEN_EXISTING,
+                0,
+                None,
+            )
+        except (pywintypes.error, OSError) as exc:
+            err_code = getattr(exc, "winerror", None)
+            if err_code is None and getattr(exc, "args", None):
+                err_code = exc.args[0]
+            if err_code != ERROR_PIPE_BUSY:
+                raise OSError(f"Cannot connect to pipe: {exc}") from exc
+            win32pipe.WaitNamedPipe(self._pipe_name, self._timeout_ms)
+            return win32file.CreateFile(
+                self._pipe_name,
+                flags,
+                0,
+                None,
+                win32file.OPEN_EXISTING,
+                0,
+                None,
+            )
+
+    def _send_via_win32(self, raw_request: bytes) -> bytes:
+        """Gửi yêu cầu và đọc phản hồi qua Win32 Named Pipe thật."""
+        win32pipe, win32file, pywintypes = (
+            _load_win32_client_modules()
+            if self._win32_backend is None
+            else self._win32_backend
+        )
+        handle = self._open_pipe_handle(win32pipe, win32file, pywintypes)
+        try:
+            win32pipe.SetNamedPipeHandleState(
+                handle, win32pipe.PIPE_READMODE_MESSAGE, None, None
+            )
+            win32file.WriteFile(handle, raw_request)
+            read_result = win32file.ReadFile(handle, MAX_IPC_MESSAGE_BYTES)
+            raw_resp = (
+                read_result[1]
+                if isinstance(read_result, tuple)
+                else read_result
+            )
+        finally:
+            win32file.CloseHandle(handle)
+        return bytes(raw_resp)
+
+    def send_request(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Gửi thông điệp JSON tới Pipe Server và giải mã phản hồi."""
+        raw_req = json.dumps(dict(payload), ensure_ascii=False).encode("utf-8")
+        if len(raw_req) > MAX_IPC_MESSAGE_BYTES:
+            raise ValueError("IPC request exceeds MAX_IPC_MESSAGE_BYTES.")
+
+        raw_resp = (
+            self._transport(raw_req)
+            if self._transport is not None
+            else self._send_via_win32(raw_req)
+        )
+        parsed = json.loads(raw_resp.decode("utf-8"))
+        if not isinstance(parsed, dict):
+            raise ValueError("IPC response must be a JSON object.")
+        return parsed
+
+    def ping(self) -> bool:
+        """Kiểm tra kênh IPC Named Pipe còn sống hay không."""
+        try:
+            resp = self.send_request({"action": "PING"})
+        except (OSError, ValueError):
+            return False
+        return bool(resp.get("ok") and resp.get("action") == "PONG")
+
+    def get_status(self) -> dict[str, Any]:
+        """Lấy thông tin trạng thái và thời gian còn lại (NT1)."""
+        return self.send_request({"action": "GET_STATUS"})
+
+    def sync_user_state(
+        self,
+        idle_seconds: float,
+        *,
+        executed_locks: Sequence[Mapping[str, Any]] = (),
+    ) -> dict[str, Any]:
+        """Đồng bộ thời gian idle, ACK lệnh khóa và nhận cảnh báo UI."""
+        return self.send_request(
+            {
+                "action": "SYNC_USER_STATE",
+                "idle_seconds": float(idle_seconds),
+                "executed_locks": [dict(item) for item in executed_locks],
+            }
+        )
+
+    def request_more_time(
+        self,
+        requested_minutes: int = 15,
+        reason: str = "Em xin thêm giờ học bài",
+    ) -> dict[str, Any]:
+        """Gửi yêu cầu 'Xin thêm giờ' từ giao diện của trẻ (NT3)."""
+        return self.send_request(
+            {
+                "action": "REQUEST_MORE_TIME",
+                "requested_minutes": int(requested_minutes),
+                "reason": reason,
+            }
+        )
+
+    def report_false_block(
+        self,
+        target_subject: str,
+        reason: str = "Em nghĩ trang này bị chặn nhầm",
+    ) -> dict[str, Any]:
+        """Gửi yêu cầu 'Báo chặn nhầm' từ giao diện của trẻ (NT3)."""
+        return self.send_request(
+            {
+                "action": "REPORT_FALSE_BLOCK",
+                "target_subject": target_subject,
+                "reason": reason,
+            }
+        )
+
+
+class UserSessionAgentBridge:
+    """Cầu nối chạy ở User Session để xử lý idle và LockWorkStation."""
+
+    def __init__(
+        self,
+        client: NamedPipeClient,
+        *,
+        idle_provider: Callable[[], float] = get_idle_seconds,
+        lock_fn: Callable[[], bool] = lock_workstation,
+        on_notification: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        """Khởi tạo cầu nối User Session với client Named Pipe và Win32."""
+        self._client = client
+        self._idle_provider = idle_provider
+        self._lock_fn = lock_fn
+        self._on_notification = on_notification
+        self._pending_lock_acks: list[dict[str, Any]] = []
+
+    def _safe_idle_seconds(self) -> float:
+        """Đọc thời gian không tương tác từ phiên người dùng an toàn."""
+        try:
+            return max(0.0, float(self._idle_provider()))
+        except OSError as exc:
+            logger.warning("User session idle query failed: %s", exc)
+            return 0.0
+
+    def _safe_lock_workstation(self) -> bool:
+        """Gọi LockWorkStation trong Interactive User Session an toàn."""
+        try:
+            return bool(self._lock_fn())
+        except OSError as exc:
+            logger.warning("User session LockWorkStation failed: %s", exc)
+            return False
+
+    def poll_once(self) -> dict[str, Any]:
+        """Thực hiện 1 chu kỳ đồng bộ giữa User Session và Service."""
+        idle_sec = self._safe_idle_seconds()
+        acks_to_send = list(self._pending_lock_acks)
+        self._pending_lock_acks.clear()
+
+        resp = self._client.sync_user_state(
+            idle_sec, executed_locks=acks_to_send
+        )
+
+        for cmd in resp.get("user_commands", []):
+            if isinstance(cmd, Mapping) and (
+                cmd.get("action") == "LOCK_WORKSTATION"
+            ):
+                locked = self._safe_lock_workstation()
+                self._pending_lock_acks.append(
+                    {
+                        "command_id": str(cmd.get("command_id", "")),
+                        "locked": locked,
+                    }
+                )
+
+        if self._on_notification is not None:
+            for note in resp.get("notifications", []):
+                if isinstance(note, Mapping):
+                    self._on_notification(dict(note))
+
+        return resp
