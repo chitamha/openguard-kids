@@ -6,6 +6,14 @@ from server.app.schemas.auth import (
     TokenResponse,
     UserResponse,
 )
+from server.app.schemas.event import (
+    ChildEventsSummaryResponse,
+    EraseChildDataResponse,
+    EventBatchRequest,
+    EventBatchResponse,
+    EventItemRequest,
+    EventResponse,
+)
 from server.app.schemas.policy import (
     AuditLogResponse,
     ChildCreateRequest,
@@ -20,8 +28,14 @@ from server.app.schemas.policy import (
 __all__ = [
     "AuditLogResponse",
     "ChildCreateRequest",
+    "ChildEventsSummaryResponse",
     "ChildResponse",
     "ChildUpdateRequest",
+    "EraseChildDataResponse",
+    "EventBatchRequest",
+    "EventBatchResponse",
+    "EventItemRequest",
+    "EventResponse",
     "LoginRequest",
     "PolicyResponse",
     "PolicyUpdateRequest",

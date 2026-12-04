@@ -1,0 +1,744 @@
+{% extends "base.html" %}
+
+{% block title %}Bảng điều khiển — OpenGuard Kids{% endblock %}
+
+{% block header_actions %}
+<span id="ws-connection-badge" class="badge badge-disconnected">DISCONNECTED</span>
+<span id="parent-email-badge" class="pill pill-neutral hidden"></span>
+<button type="button" id="logout-btn" class="btn btn-outline btn-sm">Đăng xuất</button>
+{% endblock %}
+
+{% block content %}
+<div class="dashboard-shell">
+    <!-- Thanh chọn hồ sơ trẻ & thêm con -->
+    <section class="card child-bar-card">
+        <div class="child-bar-top">
+            <div>
+                <h2>Hồ sơ Trẻ em &amp; Thiết bị</h2>
+                <p class="muted">Chọn hồ sơ để điều khiển thời gian thực qua WebSocket và cập nhật ma trận 7x48.</p>
+            </div>
+            <div class="child-controls">
+                <select id="child-select" class="select-input" aria-label="Chọn hồ sơ trẻ">
+                    <option value="">-- Đang tải hồ sơ --</option>
+                </select>
+                <button type="button" id="toggle-add-child-btn" class="btn btn-secondary">+ Thêm hồ sơ con</button>
+            </div>
+        </div>
+
+        <form id="add-child-form" class="inline-form hidden">
+            <input id="new-child-name" type="text" required maxlength="100" placeholder="Tên hoặc biệt danh của con (vd: Bé An)">
+            <input id="new-child-age" type="number" required min="1" max="18" value="10" placeholder="Tuổi">
+            <button type="submit" class="btn btn-primary">Lưu hồ sơ</button>
+            <button type="button" id="cancel-add-child-btn" class="btn btn-outline">Hủy</button>
+        </form>
+    </section>
+
+    <div id="empty-child-state" class="card empty-state hidden">
+        <h3>Chưa có hồ sơ trẻ em nào</h3>
+        <p class="muted">Nhấn <strong>+ Thêm hồ sơ con</strong> ở trên để khởi tạo hồ sơ và bắt đầu ghép đôi máy tính Windows của trẻ.</p>
+    </div>
+
+    <div id="workspace-grid" class="workspace-grid hidden">
+        <!-- Cột 1: Điều khiển khẩn cấp WebSocket & Ghép đôi PIN 8 số -->
+        <div class="stack-col">
+            <section class="card">
+                <div class="card-header">
+                    <div>
+                        <h3>Điều khiển Khẩn cấp (&lt; 5s)</h3>
+                        <small class="muted" id="ws-protocol-info">Kênh WebSocket RFC 6455</small>
+                    </div>
+                    <select id="device-select" class="select-input select-sm" aria-label="Chọn thiết bị mục tiêu"></select>
+                </div>
+
+                <div class="form-group">
+                    <label for="command-reason">Lý do hiển thị cho trẻ (NT5)</label>
+                    <input id="command-reason" type="text" maxlength="160" value="Đã đến giờ nghỉ ngơi theo lịch của phụ huynh">
+                </div>
+
+                <div class="emergency-actions">
+                    <button type="button" id="btn-lock-now" class="btn btn-danger">Khóa ngay</button>
+                    <button type="button" id="btn-unlock" class="btn btn-success">Mở khóa</button>
+                    <button type="button" id="btn-grant-15" class="btn btn-primary">Thưởng +15p</button>
+                    <button type="button" id="btn-sync-policy" class="btn btn-secondary">Đồng bộ luật</button>
+                </div>
+
+                <div class="ws-feedback-box">
+                    <div id="command-status-feedback" class="feedback-line">Chờ chọn thiết bị hoặc gửi lệnh...</div>
+                    <div id="command-latency-metric" class="feedback-line muted">Độ trễ Agent: --</div>
+                </div>
+            </section>
+
+            <section class="card">
+                <div class="card-header">
+                    <h3>Ghép đôi Thiết bị (Mã PIN 8 số)</h3>
+                    <span class="pill pill-info">Hạn 10 phút</span>
+                </div>
+
+                <form id="pin-form" class="inline-form">
+                    <input id="pin-device-name" type="text" maxlength="100" value="Laptop Học Tập" placeholder="Tên thiết bị mới">
+                    <button type="submit" id="btn-generate-pin" class="btn btn-primary">Sinh mã PIN</button>
+                </form>
+
+                <div id="pin-result-box" class="pin-box hidden">
+                    <div class="pin-label">Mã PIN kích hoạt (nhập trên Windows Agent):</div>
+                    <div id="pin-code-display" class="pin-code">00000000</div>
+                    <div id="pin-countdown" class="pin-countdown">Còn lại: 10:00</div>
+                    <pre id="pin-qr-payload" class="qr-payload"></pre>
+                </div>
+
+                <div class="device-list-wrap">
+                    <h4>Thiết bị đã liên kết</h4>
+                    <ul id="device-list" class="item-list"></ul>
+                </div>
+            </section>
+        </div>
+
+        <!-- Cột 2: Ma trận 7x48 & Hạn mức Chính sách ký HMAC-SHA256 -->
+        <div class="stack-col">
+            <section class="card">
+                <div class="card-header">
+                    <div>
+                        <h3>Chính sách &amp; Ma trận Lịch tuần 7x48 (336-bit)</h3>
+                        <small class="muted" id="policy-meta-info">Phiên bản: -- | HMAC-SHA256</small>
+                    </div>
+                    <button type="button" id="btn-save-policy" class="btn btn-primary">Lưu &amp; Đẩy luật</button>
+                </div>
+
+                <div class="quota-grid">
+                    <div class="form-group">
+                        <label for="daily-limit-input">Ngày thường (phút/ngày)</label>
+                        <input id="daily-limit-input" type="number" min="0" max="1440" value="120">
+                    </div>
+                    <div class="form-group">
+                        <label for="weekend-limit-input">Cuối tuần (phút/ngày)</label>
+                        <input id="weekend-limit-input" type="number" min="0" max="1440" value="180">
+                    </div>
+                </div>
+
+                <div class="form-group checkbox-row">
+                    <label class="checkbox-label">
+                        <input id="safesearch-toggle" type="checkbox" checked>
+                        <span>Cưỡng chế SafeSearch (Google / Bing / YouTube)</span>
+                    </label>
+                </div>
+
+                <div class="matrix-toolbar">
+                    <div class="preset-group">
+                        <button type="button" class="btn btn-outline btn-xs" data-preset="allow_all">Cho phép hết</button>
+                        <button type="button" class="btn btn-outline btn-xs" data-preset="school_hours">07:00–21:30</button>
+                        <button type="button" class="btn btn-outline btn-xs" data-preset="weekday_study">Lịch học chuẩn</button>
+                        <button type="button" class="btn btn-outline btn-xs" data-preset="block_all">Chặn hết</button>
+                    </div>
+                    <span id="matrix-stats" class="pill pill-neutral">Cho phép: 168.0 giờ/tuần</span>
+                </div>
+
+                <p class="matrix-hint muted">
+                    Kéo chuột hoặc lướt ngón tay trên bảng để bật/tắt nhanh từng khung 30 phút (Xanh = Cho phép, Đỏ = Giờ giới nghiêm).
+                </p>
+
+                <div id="schedule-matrix-container" class="matrix-scroll"></div>
+
+                <div class="form-group mt-1">
+                    <label for="blocked-hashes-input">Mã SHA-256 ứng dụng cấm (mỗi dòng 1 mã hex 64 ký tự)</label>
+                    <textarea id="blocked-hashes-input" rows="2" placeholder="Ví dụ: c3c3... (tùy chọn)"></textarea>
+                </div>
+            </section>
+
+            <!-- Thống kê hoạt động NT2, Audit Log NT5 & Xóa dữ liệu F3 -->
+            <section class="card">
+                <div class="card-header">
+                    <div>
+                        <h3>Nhật ký Hoạt động (NT2) &amp; Quyền riêng tư (F3)</h3>
+                        <small class="muted">Chỉ hiển thị tên ứng dụng / FQDN, không lưu URL chi tiết hay tiêu đề cửa sổ.</small>
+                    </div>
+                    <button type="button" id="btn-erase-data" class="btn btn-danger btn-sm">
+                        Xóa toàn bộ dữ liệu của con tôi
+                    </button>
+                </div>
+
+                <div id="erase-confirm-box" class="alert alert-error hidden">
+                    <div>Bạn chắc chắn muốn xóa vĩnh viễn toàn bộ nhật ký hoạt động và yêu cầu của hồ sơ trẻ này?</div>
+                    <div class="confirm-actions">
+                        <button type="button" id="btn-confirm-erase" class="btn btn-danger btn-xs">Xác nhận xóa vĩnh viễn</button>
+                        <button type="button" id="btn-cancel-erase" class="btn btn-outline btn-xs">Hủy bỏ</button>
+                    </div>
+                </div>
+
+                <div class="stats-row">
+                    <div class="stat-tile">
+                        <span class="stat-label">Tổng sự kiện</span>
+                        <strong id="stat-total-events" class="stat-value">0</strong>
+                    </div>
+                    <div class="stat-tile">
+                        <span class="stat-label">Thời gian hoạt động</span>
+                        <strong id="stat-active-minutes" class="stat-value">0 phút</strong>
+                    </div>
+                    <div class="stat-tile">
+                        <span class="stat-label">Lượt bị chặn</span>
+                        <strong id="stat-blocked-count" class="stat-value">0</strong>
+                    </div>
+                </div>
+
+                <div class="logs-split">
+                    <div>
+                        <h4>Sự kiện gần đây</h4>
+                        <ul id="events-list" class="item-list"></ul>
+                    </div>
+                    <div>
+                        <h4>Nhật ký minh bạch (Audit NT5)</h4>
+                        <ul id="audit-list" class="item-list"></ul>
+                    </div>
+                </div>
+            </section>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/dashboard/static/js/websocket.js"></script>
+<script src="/dashboard/static/js/matrix_editor.js"></script>
+<script>
+(function () {
+    const TOKEN_KEY = 'ogk_access_token';
+    const childSelect = document.getElementById('child-select');
+    const deviceSelect = document.getElementById('device-select');
+    const workspaceGrid = document.getElementById('workspace-grid');
+    const emptyChildState = document.getElementById('empty-child-state');
+    const addChildForm = document.getElementById('add-child-form');
+    const toastContainer = document.getElementById('toast-container');
+
+    let currentChildId = null;
+    let pinCountdownTimer = null;
+    let wsClient = null;
+    let matrixEditor = null;
+
+    function showToast(message, variant) {
+        const el = document.createElement('div');
+        el.className = 'toast toast-' + (variant || 'info');
+        el.textContent = message;
+        toastContainer.appendChild(el);
+        setTimeout(() => {
+            el.remove();
+        }, 4200);
+    }
+
+    async function refreshSessionToken() {
+        try {
+            const res = await fetch('/api/v1/auth/refresh', {
+                method: 'POST',
+                credentials: 'include'
+            });
+            if (!res.ok) {
+                return false;
+            }
+            const data = await res.json();
+            if (data && data.access_token) {
+                sessionStorage.setItem(TOKEN_KEY, data.access_token);
+            }
+            return true;
+        } catch (_err) {
+            return false;
+        }
+    }
+
+    async function apiFetch(url, options, retried) {
+        const opts = Object.assign({ credentials: 'include' }, options || {});
+        const headers = Object.assign({}, opts.headers || {});
+        const token = sessionStorage.getItem(TOKEN_KEY);
+        if (token && !headers.Authorization) {
+            headers.Authorization = 'Bearer ' + token;
+        }
+        opts.headers = headers;
+
+        const res = await fetch(url, opts);
+        if (res.status === 401 && !retried) {
+            const refreshed = await refreshSessionToken();
+            if (refreshed) {
+                return apiFetch(url, options, true);
+            }
+            sessionStorage.removeItem(TOKEN_KEY);
+            window.location.replace('/dashboard/login');
+        }
+        return res;
+    }
+
+    function updateMatrixStats() {
+        if (!matrixEditor) {
+            return;
+        }
+        const stats = matrixEditor.getStats();
+        document.getElementById('matrix-stats').textContent =
+            'Cho phép: ' + stats.allowedHours.toFixed(1) + ' giờ/tuần (' + stats.allowedSlots + '/336 ô)';
+    }
+
+    function initMatrixEditor() {
+        const container = document.getElementById('schedule-matrix-container');
+        matrixEditor = new window.ScheduleMatrixEditor(container, {
+            onChange: () => updateMatrixStats()
+        });
+        updateMatrixStats();
+        document.querySelectorAll('[data-preset]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                matrixEditor.applyPreset(btn.getAttribute('data-preset'));
+                updateMatrixStats();
+            });
+        });
+    }
+
+    function initWebSocketClient(deviceId) {
+        const protocolLabel = window.location.protocol === 'https:' ? 'WSS (TLS)' : 'WS (Local)';
+        document.getElementById('ws-protocol-info').textContent =
+            'Kênh WebSocket RFC 6455 — ' + protocolLabel;
+
+        if (!wsClient) {
+            wsClient = new window.OpenGuardWebSocketClient({
+                deviceId: deviceId || 'no_device_selected',
+                onStatusChange: (status) => {
+                    const badge = document.getElementById('ws-connection-badge');
+                    badge.className = 'badge badge-' + String(status).toLowerCase();
+                    badge.textContent = status;
+                },
+                onDispatchResult: (data) => {
+                    const el = document.getElementById('command-status-feedback');
+                    el.textContent = 'Lệnh ' + data.action + ': ' + data.status +
+                        ' (Server phát: ' + data.dispatch_latency_ms + 'ms)';
+                },
+                onAgentAck: (ack) => {
+                    const el = document.getElementById('command-latency-metric');
+                    el.textContent = 'Độ trễ Agent (' + ack.device_id + '): ' +
+                        ack.execution_latency_ms + 'ms (' + ack.status + ')';
+                }
+            });
+        }
+        if (deviceId) {
+            wsClient.connect(deviceId);
+        } else {
+            wsClient.disconnect();
+        }
+    }
+
+    function clearList(listEl, emptyMsg) {
+        listEl.textContent = '';
+        if (emptyMsg) {
+            const li = document.createElement('li');
+            li.className = 'item-empty muted';
+            li.textContent = emptyMsg;
+            listEl.appendChild(li);
+        }
+    }
+
+    function renderDevices(devices) {
+        deviceSelect.textContent = '';
+        const listEl = document.getElementById('device-list');
+        if (!devices.length) {
+            const opt = document.createElement('option');
+            opt.value = '';
+            opt.textContent = '-- Chưa có thiết bị ghép đôi --';
+            deviceSelect.appendChild(opt);
+            clearList(listEl, 'Chưa có thiết bị nào được ghép đôi.');
+            initWebSocketClient(null);
+            return;
+        }
+
+        listEl.textContent = '';
+        devices.forEach((dev, idx) => {
+            const opt = document.createElement('option');
+            opt.value = dev.device_id;
+            opt.textContent = dev.hostname + ' (' + dev.device_id + ')';
+            if (idx === 0) {
+                opt.selected = true;
+            }
+            deviceSelect.appendChild(opt);
+
+            const li = document.createElement('li');
+            li.className = 'item-row';
+
+            const infoDiv = document.createElement('div');
+            const title = document.createElement('strong');
+            title.textContent = dev.hostname;
+            const meta = document.createElement('div');
+            meta.className = 'muted small-text';
+            meta.textContent = dev.device_id + ' • ' + dev.os_version;
+            infoDiv.appendChild(title);
+            infoDiv.appendChild(meta);
+
+            const unpairBtn = document.createElement('button');
+            unpairBtn.type = 'button';
+            unpairBtn.className = 'btn btn-outline btn-xs';
+            unpairBtn.textContent = 'Hủy ghép';
+            unpairBtn.addEventListener('click', () => unpairDevice(dev.device_id));
+
+            li.appendChild(infoDiv);
+            li.appendChild(unpairBtn);
+            listEl.appendChild(li);
+        });
+
+        initWebSocketClient(deviceSelect.value);
+    }
+
+    async function unpairDevice(deviceId) {
+        const res = await apiFetch('/api/v1/enroll/devices/' + encodeURIComponent(deviceId), {
+            method: 'DELETE'
+        });
+        if (!res.ok) {
+            showToast('Không thể hủy ghép đôi thiết bị.', 'error');
+            return;
+        }
+        showToast('Đã hủy ghép đôi thiết bị ' + deviceId, 'success');
+        await loadChildWorkspace(currentChildId);
+    }
+
+    function renderPolicy(policy) {
+        document.getElementById('daily-limit-input').value = policy.daily_limit_minutes;
+        document.getElementById('weekend-limit-input').value = policy.weekend_limit_minutes;
+        document.getElementById('safesearch-toggle').checked = Boolean(policy.safesearch_enforced);
+        document.getElementById('blocked-hashes-input').value =
+            (policy.blocked_app_hashes || []).join('\n');
+        document.getElementById('policy-meta-info').textContent =
+            'Phiên bản v' + policy.policy_version + ' | HMAC: ' +
+            String(policy.hmac_signature || '').slice(0, 12) + '...';
+        if (matrixEditor && policy.schedule_matrix) {
+            matrixEditor.setBitstring(policy.schedule_matrix);
+            updateMatrixStats();
+        }
+    }
+
+    function renderEventsSummary(summary) {
+        document.getElementById('stat-total-events').textContent = String(summary.total_events);
+        document.getElementById('stat-active-minutes').textContent =
+            Math.round((summary.total_active_seconds || 0) / 60) + ' phút';
+        document.getElementById('stat-blocked-count').textContent = String(summary.blocked_attempts);
+
+        const listEl = document.getElementById('events-list');
+        if (!summary.events || !summary.events.length) {
+            clearList(listEl, 'Chưa ghi nhận sự kiện hoạt động nào.');
+            return;
+        }
+        listEl.textContent = '';
+        summary.events.slice(0, 12).forEach((ev) => {
+            const li = document.createElement('li');
+            li.className = 'item-row';
+            const left = document.createElement('div');
+            const subj = document.createElement('strong');
+            subj.textContent = ev.subject;
+            const meta = document.createElement('div');
+            meta.className = 'muted small-text';
+            meta.textContent = ev.event_type + ' • ' + ev.duration_sec + 's';
+            left.appendChild(subj);
+            left.appendChild(meta);
+
+            const timeSpan = document.createElement('span');
+            timeSpan.className = 'muted small-text';
+            timeSpan.textContent = String(ev.timestamp || '').slice(0, 19).replace('T', ' ');
+            li.appendChild(left);
+            li.appendChild(timeSpan);
+            listEl.appendChild(li);
+        });
+    }
+
+    function renderAuditLogs(logs) {
+        const listEl = document.getElementById('audit-list');
+        if (!logs || !logs.length) {
+            clearList(listEl, 'Chưa có lịch sử thay đổi luật.');
+            return;
+        }
+        listEl.textContent = '';
+        logs.slice(0, 12).forEach((entry) => {
+            const li = document.createElement('li');
+            li.className = 'item-row';
+            const left = document.createElement('div');
+            const act = document.createElement('strong');
+            act.textContent = entry.action;
+            const meta = document.createElement('div');
+            meta.className = 'muted small-text';
+            meta.textContent = entry.actor_email + ' • IP ' + entry.ip_address;
+            left.appendChild(act);
+            left.appendChild(meta);
+
+            const timeSpan = document.createElement('span');
+            timeSpan.className = 'muted small-text';
+            timeSpan.textContent = String(entry.timestamp || '').slice(0, 19).replace('T', ' ');
+            li.appendChild(left);
+            li.appendChild(timeSpan);
+            listEl.appendChild(li);
+        });
+    }
+
+    async function loadChildWorkspace(childId) {
+        if (!childId) {
+            return;
+        }
+        currentChildId = Number(childId);
+        document.getElementById('erase-confirm-box').classList.add('hidden');
+        const [devRes, polRes, evRes, auditRes] = await Promise.all([
+            apiFetch('/api/v1/enroll/devices?child_id=' + currentChildId),
+            apiFetch('/api/v1/policy/' + currentChildId),
+            apiFetch('/api/v1/events/children/' + currentChildId + '?limit=20'),
+            apiFetch('/api/v1/policy/' + currentChildId + '/audit-logs')
+        ]);
+
+        if (devRes.ok) {
+            renderDevices(await devRes.json());
+        }
+        if (polRes.ok) {
+            renderPolicy(await polRes.json());
+        }
+        if (evRes.ok) {
+            renderEventsSummary(await evRes.json());
+        }
+        if (auditRes.ok) {
+            renderAuditLogs(await auditRes.json());
+        }
+    }
+
+    async function loadChildrenList(preferredId) {
+        const res = await apiFetch('/api/v1/policy/children');
+        if (!res.ok) {
+            showToast('Không tải được danh sách hồ sơ trẻ.', 'error');
+            return;
+        }
+        const children = await res.json();
+        childSelect.textContent = '';
+
+        if (!children.length) {
+            const opt = document.createElement('option');
+            opt.value = '';
+            opt.textContent = '-- Chưa có hồ sơ --';
+            childSelect.appendChild(opt);
+            workspaceGrid.classList.add('hidden');
+            emptyChildState.classList.remove('hidden');
+            initWebSocketClient(null);
+            return;
+        }
+
+        emptyChildState.classList.add('hidden');
+        workspaceGrid.classList.remove('hidden');
+
+        let selected = children[0].id;
+        children.forEach((child) => {
+            const opt = document.createElement('option');
+            opt.value = String(child.id);
+            opt.textContent = child.name + ' (' + child.age + ' tuổi)';
+            if (preferredId && Number(preferredId) === child.id) {
+                selected = child.id;
+            }
+            childSelect.appendChild(opt);
+        });
+        childSelect.value = String(selected);
+        await loadChildWorkspace(selected);
+    }
+
+    function startPinCountdown(seconds) {
+        if (pinCountdownTimer) {
+            clearInterval(pinCountdownTimer);
+        }
+        let remaining = Number(seconds) || 600;
+        const countdownEl = document.getElementById('pin-countdown');
+
+        function renderTick() {
+            if (remaining <= 0) {
+                countdownEl.textContent = 'Mã PIN đã hết hạn — hãy sinh mã mới.';
+                clearInterval(pinCountdownTimer);
+                pinCountdownTimer = null;
+                return;
+            }
+            const mins = String(Math.floor(remaining / 60)).padStart(2, '0');
+            const secs = String(remaining % 60).padStart(2, '0');
+            countdownEl.textContent = 'Hiệu lực còn: ' + mins + ':' + secs;
+            remaining -= 1;
+        }
+        renderTick();
+        pinCountdownTimer = setInterval(renderTick, 1000);
+    }
+
+    function bindEvents() {
+        document.getElementById('logout-btn').addEventListener('click', async () => {
+            await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'include' });
+            sessionStorage.removeItem(TOKEN_KEY);
+            if (wsClient) {
+                wsClient.disconnect();
+            }
+            window.location.replace('/dashboard/login');
+        });
+
+        childSelect.addEventListener('change', () => {
+            if (childSelect.value) {
+                loadChildWorkspace(childSelect.value);
+            }
+        });
+
+        deviceSelect.addEventListener('change', () => {
+            initWebSocketClient(deviceSelect.value || null);
+        });
+
+        document.getElementById('toggle-add-child-btn').addEventListener('click', () => {
+            addChildForm.classList.toggle('hidden');
+        });
+        document.getElementById('cancel-add-child-btn').addEventListener('click', () => {
+            addChildForm.classList.add('hidden');
+        });
+
+        addChildForm.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const res = await apiFetch('/api/v1/policy/children', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    name: document.getElementById('new-child-name').value,
+                    age: Number(document.getElementById('new-child-age').value)
+                })
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                showToast((data.detail && data.detail.message) || 'Không thể tạo hồ sơ.', 'error');
+                return;
+            }
+            document.getElementById('new-child-name').value = '';
+            addChildForm.classList.add('hidden');
+            showToast('Đã tạo hồ sơ ' + data.name, 'success');
+            await loadChildrenList(data.id);
+        });
+
+        document.getElementById('pin-form').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            if (!currentChildId) {
+                return;
+            }
+            const res = await apiFetch('/api/v1/enroll/pin', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    child_id: currentChildId,
+                    device_name: document.getElementById('pin-device-name').value || 'Windows PC'
+                })
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                showToast((data.detail && data.detail.message) || 'Không thể sinh mã PIN.', 'error');
+                return;
+            }
+            document.getElementById('pin-code-display').textContent = data.pin_code;
+            document.getElementById('pin-qr-payload').textContent = data.qr_payload;
+            document.getElementById('pin-result-box').classList.remove('hidden');
+            startPinCountdown(data.expires_in_seconds);
+            showToast('Đã sinh mã PIN 8 số thành công!', 'success');
+        });
+
+        function requireActiveDevice() {
+            const devId = deviceSelect.value;
+            if (!devId) {
+                showToast('Chưa có thiết bị nào được chọn để gửi lệnh.', 'error');
+                return null;
+            }
+            return devId;
+        }
+
+        document.getElementById('btn-lock-now').addEventListener('click', () => {
+            const devId = requireActiveDevice();
+            if (devId && wsClient) {
+                const reason = document.getElementById('command-reason').value;
+                wsClient.lockNow(reason, 30, devId);
+            }
+        });
+        document.getElementById('btn-unlock').addEventListener('click', () => {
+            const devId = requireActiveDevice();
+            if (devId && wsClient) {
+                const reason = document.getElementById('command-reason').value;
+                wsClient.unlock(reason, devId);
+            }
+        });
+        document.getElementById('btn-grant-15').addEventListener('click', () => {
+            const devId = requireActiveDevice();
+            if (devId && wsClient) {
+                wsClient.grantTime(15, 'Thưởng thêm 15 phút từ Dashboard', devId);
+            }
+        });
+        document.getElementById('btn-sync-policy').addEventListener('click', () => {
+            const devId = requireActiveDevice();
+            if (devId && wsClient) {
+                wsClient.syncPolicy(devId);
+            }
+        });
+
+        document.getElementById('btn-save-policy').addEventListener('click', async () => {
+            if (!currentChildId || !matrixEditor) {
+                return;
+            }
+            const rawHashes = document.getElementById('blocked-hashes-input').value
+                .split(/[\r\n,]+/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+
+            const payload = {
+                daily_limit_minutes: Number(document.getElementById('daily-limit-input').value),
+                weekend_limit_minutes: Number(document.getElementById('weekend-limit-input').value),
+                schedule_matrix: matrixEditor.getBitstring(),
+                blocked_app_hashes: rawHashes,
+                safesearch_enforced: document.getElementById('safesearch-toggle').checked
+            };
+            const res = await apiFetch('/api/v1/policy/' + currentChildId, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                showToast('Lỗi cập nhật chính sách. Kiểm tra định dạng SHA-256 hoặc hạn mức.', 'error');
+                return;
+            }
+            renderPolicy(data);
+            showToast('Đã lưu chính sách v' + data.policy_version + ' & đẩy SYNC_POLICY!', 'success');
+            const auditRes = await apiFetch('/api/v1/policy/' + currentChildId + '/audit-logs');
+            if (auditRes.ok) {
+                renderAuditLogs(await auditRes.json());
+            }
+        });
+
+        document.getElementById('btn-erase-data').addEventListener('click', () => {
+            document.getElementById('erase-confirm-box').classList.remove('hidden');
+        });
+        document.getElementById('btn-cancel-erase').addEventListener('click', () => {
+            document.getElementById('erase-confirm-box').classList.add('hidden');
+        });
+        document.getElementById('btn-confirm-erase').addEventListener('click', async () => {
+            if (!currentChildId) {
+                return;
+            }
+            const res = await apiFetch('/api/v1/events/children/' + currentChildId, {
+                method: 'DELETE'
+            });
+            const data = await res.json();
+            document.getElementById('erase-confirm-box').classList.add('hidden');
+            if (!res.ok) {
+                showToast('Không thể xóa dữ liệu của con.', 'error');
+                return;
+            }
+            showToast(
+                'Đã xóa ' + data.deleted_events + ' sự kiện và ' +
+                data.deleted_requests + ' yêu cầu (F3).',
+                'success'
+            );
+            await loadChildWorkspace(currentChildId);
+        });
+    }
+
+    async function bootstrap() {
+        initMatrixEditor();
+        bindEvents();
+        const meRes = await apiFetch('/api/v1/auth/me');
+        if (!meRes.ok) {
+            window.location.replace('/dashboard/login');
+            return;
+        }
+        const me = await meRes.json();
+        const badge = document.getElementById('parent-email-badge');
+        badge.textContent = me.email;
+        badge.classList.remove('hidden');
+        await loadChildrenList();
+    }
+
+    bootstrap();
+})();
+</script>
+{% endblock %}

@@ -421,6 +421,26 @@ def get_current_actor(
     return user, None
 
 
+def get_current_device(
+    db: Annotated[Session, Depends(get_db)],
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)
+    ] = None,
+    access_cookie: Annotated[
+        str | None, Cookie(alias=ACCESS_COOKIE_NAME)
+    ] = None,
+    x_device_fingerprint: Annotated[
+        str | None, Header(alias="X-Device-Fingerprint")
+    ] = None,
+) -> Device:
+    """Xác thực thiết bị Agent đã ghép đôi từ JWT access token."""
+    token = _extract_raw_access_token(credentials, access_cookie)
+    payload = _decode_access_payload(token)
+    return resolve_device_from_payload(
+        db, payload, device_fingerprint_header=x_device_fingerprint
+    )
+
+
 @router.post(
     "/register",
     response_model=UserResponse,

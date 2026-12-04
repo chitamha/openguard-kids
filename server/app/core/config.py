@@ -112,6 +112,10 @@ class Settings(BaseSettings):
 
     MAX_COMMAND_LATENCY_SECONDS: float = 5.0
 
+    # Decree 13/2023/ND-CP data retention policy (90 days)
+    EVENT_RETENTION_DAYS: int = Field(default=90, ge=1, le=3650)
+    CLEANUP_INTERVAL_SECONDS: int = Field(default=3600, ge=1)
+
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: Any) -> list[str]:
