@@ -47,6 +47,9 @@ def normalize_schedule_bitstring(
     value: str | Sequence[Sequence[bool | int]],
 ) -> str:
     """Chuẩn hóa bitstring 336 ký tự, Base64 42 byte hoặc lưới 7x48."""
+    if isinstance(value, bytes) or not isinstance(value, Sequence):
+        raise ValueError("Unsupported schedule matrix format.")
+
     if isinstance(value, str):
         cleaned = value.strip()
         if len(cleaned) == TOTAL_SCHEDULE_BITS and set(cleaned) <= {"0", "1"}:
@@ -63,10 +66,7 @@ def normalize_schedule_bitstring(
             )
         return "".join(f"{byte:08b}" for byte in raw_bytes)
 
-    if isinstance(value, Sequence) and not isinstance(value, bytes):
-        return _grid_to_bitstring(value)
-
-    raise ValueError("Unsupported schedule matrix format.")
+    return _grid_to_bitstring(value)
 
 
 def compress_schedule_matrix(

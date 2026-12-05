@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -133,6 +134,10 @@ def _create_child(
     return int(res.json()["id"])
 
 
+def _build_settings(**kwargs: Any) -> Settings:
+    return Settings(**kwargs)
+
+
 def test_env_config_vps_vs_local_and_cors_validation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -151,7 +156,7 @@ def test_env_config_vps_vs_local_and_cors_validation(
         ),
         encoding="utf-8",
     )
-    loaded = Settings(_env_file=env_file)
+    loaded = _build_settings(_env_file=env_file)
     assert loaded.HOST == "0.0.0.0"
     assert loaded.PORT == 9443
     assert loaded.SECRET_KEY == "production_super_secret_key_2026_ogk"
@@ -162,31 +167,28 @@ def test_env_config_vps_vs_local_and_cors_validation(
     assert loaded.COOKIE_SECURE is False
     assert loaded.SQLALCHEMY_DATABASE_URL.endswith("custom.db")
 
-    json_cors = Settings(
+    json_cors = _build_settings(
         _env_file=None,
         CORS_ORIGINS='["https://dash.ogk.vn/"]',
     )
     assert json_cors.CORS_ORIGINS == ["https://dash.ogk.vn"]
 
-    empty_cors = Settings(_env_file=None, CORS_ORIGINS="   ")
+    empty_cors = _build_settings(_env_file=None, CORS_ORIGINS="   ")
     assert empty_cors.CORS_ORIGINS == []
 
     monkeypatch.setenv("OGK_CORS_ORIGINS", "*")
     with pytest.raises(ValidationError, match="Wildcard"):
-        Settings(_env_file=None)
+        _build_settings(_env_file=None)
     monkeypatch.delenv("OGK_CORS_ORIGINS", raising=False)
 
     with pytest.raises(ValidationError, match="must be a list"):
-        Settings(_env_file=None, CORS_ORIGINS='{"bad": 1}')
+        _build_settings(_env_file=None, CORS_ORIGINS='{"bad": 1}')
 
     with pytest.raises(ValidationError, match="Invalid JSON"):
-        Settings(_env_file=None, CORS_ORIGINS="[bad-json")
+        _build_settings(_env_file=None, CORS_ORIGINS="[bad-json")
 
     with pytest.raises(ValidationError, match="list or string"):
-        Settings(
-            _env_file=None,
-            CORS_ORIGINS=12345,  # type: ignore[arg-type]
-        )
+        _build_settings(_env_file=None, CORS_ORIGINS=12345)
 
 
 def test_cookie_secure_toggle_and_reverse_proxy_ip_extraction(
