@@ -1,0 +1,40 @@
+services:
+  openguard-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: openguard-server
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      OGK_HOST: "0.0.0.0"
+      OGK_PORT: "8000"
+      OGK_DB_PATH: "/app/server/data/openguard.db"
+      OGK_TRUST_PROXY_HEADERS: "true"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./server/data:/app/server/data
+
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: openguard-caddy
+    restart: unless-stopped
+    depends_on:
+      - openguard-server
+    environment:
+      OGK_DOMAIN: "${OGK_DOMAIN:-ogk.example.com}"
+      OGK_UPSTREAM: "openguard-server:8000"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

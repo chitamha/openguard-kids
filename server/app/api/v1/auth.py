@@ -2,11 +2,13 @@
 API Xác thực Phụ huynh bảo mật cao (F5):
 - Đăng ký, đăng nhập phụ huynh với mật khẩu băm Argon2id
 - Cấp phát JWT Access Token (15 phút) & Refresh Token (7 ngày) trong Cookie
-  HttpOnly; SameSite=Lax; Secure
+  HttpOnly; SameSite=Lax; Secure (cấu hình được HTTPS VPS vs HTTP Local)
 - Giới hạn tốc độ đăng nhập (Rate Limit): khóa tài khoản 15 phút khi sai
   quá 5 lần liên tiếp để chống tấn công vét cạn (Brute-force)
+- Hỗ trợ X-Forwarded-For sau Reverse Proxy để ghi đúng IP vào audit_logs
 """
 
+import hmac
 import math
 import threading
 import time
@@ -14,7 +16,16 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
+from fastapi import (
+    APIRouter,
+    Cookie,
+    Depends,
+    Header,
+    HTTPException,
+    Request,
+    Response,
+    status,
+)
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -25,10 +36,14 @@ from server.app.core.security import (
     create_access_token,
     create_refresh_token,
     decode_token,
+    extract_client_ip,
     hash_password,
     verify_password,
 )
 from server.app.db.session import get_db
+from server.app.models.audit_log import AuditLog
+from server.app.models.child import Child
+from server.app.models.device import Device
 from server.app.models.user import User
 from server.app.schemas.auth import (
     LoginRequest,
@@ -120,10 +135,57 @@ class LoginRateLimiter:
 login_rate_limiter = LoginRateLimiter()
 
 
+def record_audit_log(
+    db: Session,
+    *,
+    actor_id: int,
+    actor_email: str,
+    action: str,
+    ip_address: str,
+    target_child_id: int | None = None,
+    old_value: str = "",
+    new_value: str = "",
+) -> AuditLog:
+    """Tạo bản ghi AuditLog tuân thủ NT5 kèm địa chỉ IP thực."""
+    entry = AuditLog(
+        actor_id=actor_id,
+        actor_email=actor_email,
+        action=action,
+        target_child_id=target_child_id,
+        old_value=old_value,
+        new_value=new_value,
+        ip_address=ip_address,
+    )
+    db.add(entry)
+    return entry
+
+
+def get_owned_child_or_403(
+    db: Session, child_id: int, parent_id: int
+) -> Child:
+    """Truy vấn hồ sơ trẻ theo cặp (child_id, parent_id) để chống IDOR."""
+    child = (
+        db.query(Child)
+        .filter(Child.id == child_id, Child.parent_id == parent_id)
+        .first()
+    )
+    if child is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error_code": "CHILD_PROFILE_NOT_FOUND",
+                "message": (
+                    "Không tìm thấy hồ sơ trẻ thuộc quyền quản lý của bạn."
+                ),
+            },
+        )
+    return child
+
+
 def _set_auth_cookies(
     response: Response, access_token: str, refresh_token: str
 ) -> None:
-    # Lưu token trong Cookie HttpOnly; SameSite=Lax; Secure để chống XSS/CSRF
+    # Lưu token trong Cookie HttpOnly; SameSite; Secure theo cấu hình VPS/Local
     response.set_cookie(
         key=ACCESS_COOKIE_NAME,
         value=access_token,
@@ -174,16 +236,10 @@ def _issue_token_response(user: User, response: Response) -> TokenResponse:
     )
 
 
-def get_current_parent(
-    db: Annotated[Session, Depends(get_db)],
-    credentials: Annotated[
-        HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)
-    ] = None,
-    access_cookie: Annotated[
-        str | None, Cookie(alias=ACCESS_COOKIE_NAME)
-    ] = None,
-) -> User:
-    """Lấy thông tin phụ huynh hiện tại từ Bearer header hoặc Cookie."""
+def _extract_raw_access_token(
+    credentials: HTTPAuthorizationCredentials | None,
+    access_cookie: str | None,
+) -> str:
     token: str | None = None
     if credentials is not None and credentials.credentials:
         token = credentials.credentials
@@ -198,10 +254,12 @@ def get_current_parent(
                 "message": "Thiếu thông tin xác thực.",
             },
         )
+    return token
 
+
+def _decode_access_payload(token: str) -> dict[str, object]:
     try:
-        payload = decode_token(token, expected_type="access")
-        user_id = int(payload["sub"])
+        return decode_token(token, expected_type="access")
     except TokenExpiredError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -210,7 +268,32 @@ def get_current_parent(
                 "message": "Phiên đăng nhập đã hết hạn.",
             },
         ) from exc
-    except (TokenError, TypeError, ValueError) as exc:
+    except TokenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "error_code": "INVALID_TOKEN",
+                "message": "Token không hợp lệ.",
+            },
+        ) from exc
+
+
+def _resolve_parent_from_payload(
+    db: Session, payload: dict[str, object]
+) -> User:
+    role = payload.get("role")
+    if role not in (None, "parent", "admin"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "error_code": "INVALID_TOKEN",
+                "message": "Token không hợp lệ cho tài khoản phụ huynh.",
+            },
+        )
+
+    try:
+        user_id = int(str(payload["sub"]))
+    except (TypeError, ValueError) as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={
@@ -231,6 +314,133 @@ def get_current_parent(
     return user
 
 
+def resolve_device_from_payload(
+    db: Session,
+    payload: dict[str, object],
+    device_fingerprint_header: str | None = None,
+) -> Device:
+    """Giải quyết và kiểm định danh tính thiết bị từ JWT claims và DB."""
+    if payload.get("role") != "device":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "error_code": "INVALID_TOKEN",
+                "message": "Token không hợp lệ cho thiết bị.",
+            },
+        )
+
+    device_id = str(payload.get("sub", ""))
+    claim_device_id = str(payload.get("device_id", ""))
+    claim_fp = str(payload.get("fingerprint_hash", "")).lower()
+    claim_child_id = payload.get("child_id")
+
+    if not device_id or device_id != claim_device_id or not claim_fp:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "error_code": "INVALID_TOKEN",
+                "message": "Token thiết bị thiếu thông tin định danh.",
+            },
+        )
+
+    device = (
+        db.query(Device)
+        .filter(Device.device_id == device_id, Device.is_active.is_(True))
+        .first()
+    )
+    if device is None or device.child_id != claim_child_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "error_code": "INVALID_TOKEN",
+                "message": "Thiết bị không tồn tại hoặc đã bị hủy liên kết.",
+            },
+        )
+
+    if not hmac.compare_digest(device.fingerprint_hash.lower(), claim_fp):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error_code": "DEVICE_FINGERPRINT_MISMATCH",
+                "message": "Dấu vân tay phần cứng thiết bị không khớp.",
+            },
+        )
+
+    if device_fingerprint_header is not None:
+        cleaned_header = device_fingerprint_header.strip().lower()
+        if not hmac.compare_digest(
+            device.fingerprint_hash.lower(), cleaned_header
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "error_code": "DEVICE_FINGERPRINT_MISMATCH",
+                    "message": "Dấu vân tay phần cứng gửi lên không khớp.",
+                },
+            )
+
+    return device
+
+
+def get_current_parent(
+    db: Annotated[Session, Depends(get_db)],
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)
+    ] = None,
+    access_cookie: Annotated[
+        str | None, Cookie(alias=ACCESS_COOKIE_NAME)
+    ] = None,
+) -> User:
+    """Lấy thông tin phụ huynh hiện tại từ Bearer header hoặc Cookie."""
+    token = _extract_raw_access_token(credentials, access_cookie)
+    payload = _decode_access_payload(token)
+    return _resolve_parent_from_payload(db, payload)
+
+
+def get_current_actor(
+    db: Annotated[Session, Depends(get_db)],
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)
+    ] = None,
+    access_cookie: Annotated[
+        str | None, Cookie(alias=ACCESS_COOKIE_NAME)
+    ] = None,
+    x_device_fingerprint: Annotated[
+        str | None, Header(alias="X-Device-Fingerprint")
+    ] = None,
+) -> tuple[User | None, Device | None]:
+    """Xác thực chủ thể hiện tại (phụ huynh hoặc thiết bị đã ghép đôi)."""
+    token = _extract_raw_access_token(credentials, access_cookie)
+    payload = _decode_access_payload(token)
+    if payload.get("role") == "device":
+        device = resolve_device_from_payload(
+            db, payload, device_fingerprint_header=x_device_fingerprint
+        )
+        return None, device
+    user = _resolve_parent_from_payload(db, payload)
+    return user, None
+
+
+def get_current_device(
+    db: Annotated[Session, Depends(get_db)],
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)
+    ] = None,
+    access_cookie: Annotated[
+        str | None, Cookie(alias=ACCESS_COOKIE_NAME)
+    ] = None,
+    x_device_fingerprint: Annotated[
+        str | None, Header(alias="X-Device-Fingerprint")
+    ] = None,
+) -> Device:
+    """Xác thực thiết bị Agent đã ghép đôi từ JWT access token."""
+    token = _extract_raw_access_token(credentials, access_cookie)
+    payload = _decode_access_payload(token)
+    return resolve_device_from_payload(
+        db, payload, device_fingerprint_header=x_device_fingerprint
+    )
+
+
 @router.post(
     "/register",
     response_model=UserResponse,
@@ -238,6 +448,7 @@ def get_current_parent(
 )
 def register_parent(
     payload: RegisterRequest,
+    request: Request,
     db: Annotated[Session, Depends(get_db)],
 ) -> UserResponse:
     """Đăng ký tài khoản phụ huynh mới với mật khẩu băm Argon2id."""
@@ -258,6 +469,15 @@ def register_parent(
         role="parent",
     )
     db.add(user)
+    db.flush()
+    record_audit_log(
+        db,
+        actor_id=user.id,
+        actor_email=user.email,
+        action="REGISTER_PARENT",
+        ip_address=extract_client_ip(request),
+        new_value="role=parent",
+    )
     db.commit()
     db.refresh(user)
     return UserResponse.model_validate(user)
@@ -266,6 +486,7 @@ def register_parent(
 @router.post("/login", response_model=TokenResponse)
 def login_parent(
     payload: LoginRequest,
+    request: Request,
     response: Response,
     db: Annotated[Session, Depends(get_db)],
 ) -> TokenResponse:
@@ -308,6 +529,14 @@ def login_parent(
         )
 
     login_rate_limiter.reset_account(payload.email)
+    record_audit_log(
+        db,
+        actor_id=user.id,
+        actor_email=user.email,
+        action="LOGIN_SUCCESS",
+        ip_address=extract_client_ip(request),
+    )
+    db.commit()
     return _issue_token_response(user, response)
 
 
