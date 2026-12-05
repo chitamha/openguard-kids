@@ -24,6 +24,8 @@ class OpenGuardWebSocketClient {
         this.socket = null;
         this.isConnected = false;
         this.heartbeatTimer = null;
+        this.reconnectTimer = null;
+        this.manualClose = false;
 
         // Event callbacks
         this.onStatusChange = options.onStatusChange || this._defaultStatusHandler.bind(this);
@@ -47,15 +49,22 @@ class OpenGuardWebSocketClient {
         if (deviceId) {
             this.deviceId = deviceId;
         }
+        this._clearReconnectTimer();
+        this._closeCurrentSocket();
+        this.manualClose = false;
 
         const wsEndpoint = `${this.serverUrl}/ws/commands?client_type=dashboard&device_id=${encodeURIComponent(this.deviceId)}`;
         console.log(`[OGK-WS] Connecting to WebSocket: ${wsEndpoint}`);
         this.onStatusChange('CONNECTING', { deviceId: this.deviceId });
 
         try {
-            this.socket = new WebSocket(wsEndpoint);
+            const ws = new WebSocket(wsEndpoint);
+            this.socket = ws;
 
-            this.socket.onopen = (event) => {
+            ws.onopen = (event) => {
+                if (this.socket !== ws) {
+                    return;
+                }
                 console.log('[OGK-WS] WebSocket connection established successfully.');
                 this.isConnected = true;
                 this.reconnectAttempts = 0;
@@ -63,21 +72,30 @@ class OpenGuardWebSocketClient {
                 this._startHeartbeat();
             };
 
-            this.socket.onmessage = (event) => {
-                this._handleMessage(event.data);
+            ws.onmessage = (event) => {
+                if (this.socket === ws) {
+                    this._handleMessage(event.data);
+                }
             };
 
-            this.socket.onerror = (error) => {
-                console.error('[OGK-WS] WebSocket error:', error);
-                this.onError(error);
+            ws.onerror = (error) => {
+                if (this.socket === ws) {
+                    console.error('[OGK-WS] WebSocket error:', error);
+                    this.onError(error);
+                }
             };
 
-            this.socket.onclose = (event) => {
+            ws.onclose = (event) => {
+                if (this.socket !== ws) {
+                    return;
+                }
                 console.warn(`[OGK-WS] WebSocket disconnected (Code: ${event.code}, Reason: ${event.reason || 'None'}).`);
                 this.isConnected = false;
                 this._stopHeartbeat();
                 this.onStatusChange('DISCONNECTED', { code: event.code, reason: event.reason });
-                this._scheduleReconnect();
+                if (!this.manualClose) {
+                    this._scheduleReconnect();
+                }
             };
         } catch (err) {
             console.error('[OGK-WS] Failed to initiate WebSocket connection:', err);
@@ -86,10 +104,34 @@ class OpenGuardWebSocketClient {
         }
     }
 
+    _clearReconnectTimer() {
+        if (this.reconnectTimer) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+        }
+    }
+
+    _closeCurrentSocket() {
+        this._stopHeartbeat();
+        if (this.socket) {
+            const oldSocket = this.socket;
+            this.socket = null;
+            this.isConnected = false;
+            try {
+                oldSocket.close(1000, 'Switching device or reconnecting');
+            } catch (_err) {
+                // Ignore close errors on already-closed sockets
+            }
+        }
+    }
+
     /**
      * Reconnect logic with exponential backoff
      */
     _scheduleReconnect() {
+        if (this.manualClose) {
+            return;
+        }
         if (this.reconnectAttempts >= this.maxReconnectAttempts) {
             console.error('[OGK-WS] Max reconnect attempts reached. Giving up.');
             this.onStatusChange('FAILED', { attempts: this.reconnectAttempts });
@@ -101,7 +143,9 @@ class OpenGuardWebSocketClient {
         console.log(`[OGK-WS] Reconnecting in ${Math.round(delay / 1000)}s (Attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts})...`);
         this.onStatusChange('RECONNECTING', { attempt: this.reconnectAttempts, delayMs: delay });
 
-        setTimeout(() => {
+        this._clearReconnectTimer();
+        this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null;
             this.connect();
         }, delay);
     }
@@ -139,6 +183,10 @@ class OpenGuardWebSocketClient {
                     break;
                 case 'PONG':
                     // Keep-alive response
+                    break;
+                case 'ERROR':
+                    this.onError(message);
+                    this.onStatusChange('ERROR', message);
                     break;
                 default:
                     console.log('[OGK-WS] Unknown frame type:', message);
@@ -244,10 +292,13 @@ class OpenGuardWebSocketClient {
      * Close connection gracefully
      */
     disconnect() {
+        this.manualClose = true;
+        this._clearReconnectTimer();
         this._stopHeartbeat();
         if (this.socket) {
-            this.socket.close(1000, 'User navigated away');
+            const oldSocket = this.socket;
             this.socket = null;
+            oldSocket.close(1000, 'User navigated away');
         }
         this.isConnected = false;
         this.onStatusChange('DISCONNECTED', { manual: true });
