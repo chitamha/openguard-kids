@@ -7,6 +7,11 @@ Tuân thủ:
   không tương tác chuột/bàn phím từ 5 phút trở lên (idle_threshold = 300s).
 - NT2: Tối thiểu hóa dữ liệu - chỉ theo dõi tổng thời lượng sử dụng,
   tuyệt đối không ghi nhận nội dung gõ phím (keylogger) hay tiêu đề cửa sổ.
+
+Lưu ý kiến trúc Session 0 Isolation:
+- Win32 GetLastInputInfo() chỉ đọc được tương tác trong Interactive User
+  Session. Khi tích hợp Windows Service (Session 0), tiến trình trợ giúp
+  tại User Session (agent/tray_app.py) sẽ truy vấn và đồng bộ qua IPC.
 """
 
 from __future__ import annotations

@@ -28,15 +28,13 @@ import psutil  # type: ignore
 
 logger = logging.getLogger("OGK-AppBlocker")
 
-# Kích thước khối đọc 64 KB giúp băm file .exe lớn mà không tốn nhiều RAM
+# Kích thước khối đọc 64 KB giúp băm file .exe lớn mà không tốn RAM
 DEFAULT_CHUNK_SIZE = 65536
-# Tập ký tự hệ 16 giúp kiểm tra chuỗi SHA-256 trong O(1)
 _HEX_CHARS = frozenset("0123456789abcdef")
 
 
 def _utc_now_iso() -> str:
-    """Trả về mốc thời gian UTC hiện tại theo chuẩn ISO 8601 đuôi 'Z'
-    khớp theo quy định API_SPECS.md"""
+    """Trả về mốc thời gian UTC hiện tại theo chuẩn ISO 8601 đuôi 'Z'."""
     return (
         datetime.now(timezone.utc)
         .replace(microsecond=0)
@@ -128,6 +126,8 @@ class AppBlocker:
         skip_self: bool = True,
     ) -> None:
         """Khởi tạo bộ chặn ứng dụng với tập mã băm và tùy chọn ghi log."""
+        # Khóa đồng bộ đa luồng bảo vệ tập cấm, cache SHA-256 và danh sách log
+        self._lock = threading.RLock()
         self._blocked_hashes: set[str] = set()
         self.update_blocked_hashes(blocked_hashes)
         self._log_file: Path | None = (
@@ -142,34 +142,42 @@ class AppBlocker:
     @property
     def blocked_hashes(self) -> frozenset[str]:
         """Trả về bản sao bất biến của tập mã băm SHA-256 đang bị cấm."""
-        return frozenset(self._blocked_hashes)
+        with self._lock:
+            return frozenset(self._blocked_hashes)
 
     @property
     def violations(self) -> tuple[ViolationRecord, ...]:
         """Trả về lịch sử các vi phạm đã ghi nhận trong bộ nhớ."""
-        return tuple(self._violations)
+        with self._lock:
+            return tuple(self._violations)
 
     def update_blocked_hashes(self, blocked_hashes: Iterable[str]) -> None:
         """Thay thế toàn bộ tập SHA-256 cấm bằng các mã đã chuẩn hóa."""
-        self._blocked_hashes = {
+        normalized = {
             normalize_sha256(file_hash) for file_hash in blocked_hashes
         }
+        with self._lock:
+            self._blocked_hashes = normalized
 
     def add_blocked_hash(self, file_hash: str) -> None:
         """Thêm một mã băm SHA-256 đơn lẻ vào danh sách cấm."""
-        self._blocked_hashes.add(normalize_sha256(file_hash))
+        normalized = normalize_sha256(file_hash)
+        with self._lock:
+            self._blocked_hashes.add(normalized)
 
     def add_blocked_executable(self, file_path: str | Path) -> str:
         """Băm một tệp thực thi .exe và đưa mã SHA-256 vào danh sách cấm."""
         digest = compute_file_sha256(file_path)
-        self._blocked_hashes.add(digest)
+        with self._lock:
+            self._blocked_hashes.add(digest)
         return digest
 
     def drain_violations(self) -> list[ViolationRecord]:
-        """Lấy toàn bộ vi phạm đang chờ và xóa bộ đệm để đồng bộ theo lô."""
-        pending = list(self._violations)
-        self._violations.clear()
-        return pending
+        """Lấy toàn bộ vi phạm đang chờ và xóa bộ đệm một cách nguyên tử."""
+        with self._lock:
+            pending = list(self._violations)
+            self._violations.clear()
+            return pending
 
     def get_file_sha256(self, file_path: str | Path) -> str | None:
         """Lấy SHA-256 từ cache hoặc tính lại nếu tệp thay đổi."""
@@ -180,7 +188,8 @@ class AppBlocker:
             file_size = stat_result.st_size
             # Cache theo (mtime_ns, file_size) để tránh đọc ổ cứng liên tục;
             # nếu tệp bị ghi đè nội dung thì tự động tính lại SHA-256
-            cached = self._hash_cache.get(path_str)
+            with self._lock:
+                cached = self._hash_cache.get(path_str)
             if (
                 cached is not None
                 and cached[0] == mtime_ns
@@ -189,14 +198,17 @@ class AppBlocker:
                 return cached[2]
 
             digest = compute_file_sha256(file_path)
-            self._hash_cache[path_str] = (mtime_ns, file_size, digest)
+            with self._lock:
+                self._hash_cache[path_str] = (mtime_ns, file_size, digest)
             return digest
         except OSError:
             return None
 
     def scan_once(self) -> list[ViolationRecord]:
         """Quét một lượt các tiến trình đang chạy và diệt ứng dụng cấm."""
-        if not self._blocked_hashes:
+        # Lấy ảnh chụp bất biến tập mã cấm để tránh lỗi khi luồng khác sửa tập
+        blocked_snapshot = self.blocked_hashes
+        if not blocked_snapshot:
             return []
 
         current_pid = os.getpid()
@@ -213,7 +225,7 @@ class AppBlocker:
                 continue
 
             file_hash = self.get_file_sha256(exe_path)
-            if file_hash is None or file_hash not in self._blocked_hashes:
+            if file_hash is None or file_hash not in blocked_snapshot:
                 continue
 
             record = self._enforce_process(
@@ -263,7 +275,8 @@ class AppBlocker:
             timestamp=_utc_now_iso(),
             killed=killed,
         )
-        self._violations.append(record)
+        with self._lock:
+            self._violations.append(record)
         logger.warning(
             "Blocked app detected: subject=%s pid=%s sha256=%s killed=%s",
             record.subject,
@@ -272,20 +285,32 @@ class AppBlocker:
             record.killed,
         )
         self._write_violation_log(record)
+        # Gọi callback ngoài khóa để tránh deadlock khi callback đọc lại state
         if self._on_violation is not None:
             self._on_violation(record)
         return record
 
     def _write_violation_log(self, record: ViolationRecord) -> None:
-        """Ghi nối tiếp bản ghi vi phạm dạng JSONL nếu có cấu hình tệp log."""
+        """Ghi nối tiếp bản ghi vi phạm dạng JSONL và bắt OSError an toàn."""
         if self._log_file is None:
             return
-        self._log_file.parent.mkdir(parents=True, exist_ok=True)
         entry = record.to_event_payload()
         entry["pid"] = record.pid
         entry["killed"] = record.killed
-        with open(self._log_file, "a", encoding="utf-8") as log_handle:
-            log_handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        line = json.dumps(entry, ensure_ascii=False) + "\n"
+        # Bắt OSError (file log bị khóa hoặc lỗi quyền ghi trên Windows)
+        # để không làm sập vòng lặp giám sát monitor()
+        try:
+            with self._lock:
+                self._log_file.parent.mkdir(parents=True, exist_ok=True)
+                with open(self._log_file, "a", encoding="utf-8") as log_handle:
+                    log_handle.write(line)
+        except OSError as exc:
+            logger.error(
+                "Failed to write violation log to %s: %s",
+                self._log_file,
+                exc,
+            )
 
     def monitor(
         self,
