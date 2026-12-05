@@ -65,7 +65,7 @@ EMERGENCY_WHITELIST: frozenset[str] = frozenset(
         "khonggianmang.vn",
         "unicef.org",
         "chongluadao.vn",
-        "hcmus.edu.vn",
+
     }
 )
 
