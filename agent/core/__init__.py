@@ -1,5 +1,28 @@
 """Gói lõi (Core) của OpenGuard Kids Agent."""
 
+# Xuất bộ bảo vệ đồng hồ chống lùi giờ & cấu hình DPAPI (Deadline 02/12)
+from agent.core.clock_guard import (
+    DEFAULT_ROLLBACK_TOLERANCE_SEC,
+    DEFAULT_SERVER_DRIFT_THRESHOLD_SEC,
+    STATE_KEY_MAX_SEEN_UTC,
+    ClockCheckResult,
+    ClockGuard,
+    parse_utc_timestamp,
+)
+from agent.core.config import (
+    DEFAULT_SERVER_URL,
+    ENV_FAIL_MODE,
+    ENV_SERVER_URL,
+    VALID_FAIL_MODES,
+    AgentConfig,
+    AgentConfigManager,
+    build_ws_commands_url,
+    dpapi_protect,
+    dpapi_unprotect,
+    extract_server_hostname,
+    normalize_server_url,
+)
+
 # Xuất giải mã ma trận lịch tuần 7x48 (Deadline 28/11)
 from agent.core.schedule_matrix import (
     BLOCKS_PER_DAY,
@@ -33,24 +56,41 @@ from agent.core.warning import (
 )
 
 __all__ = [
+    "AgentConfig",
+    "AgentConfigManager",
     "BLOCKS_PER_DAY",
     "BLOCK_MINUTES",
     "BLOCK_SECONDS",
+    "ClockCheckResult",
+    "ClockGuard",
     "DAYS_PER_WEEK",
     "DEFAULT_GRACE_PERIOD_SEC",
     "DEFAULT_IDLE_THRESHOLD_SEC",
+    "DEFAULT_ROLLBACK_TOLERANCE_SEC",
+    "DEFAULT_SERVER_DRIFT_THRESHOLD_SEC",
+    "DEFAULT_SERVER_URL",
     "DEFAULT_WARNING_MINUTES",
+    "ENV_FAIL_MODE",
+    "ENV_SERVER_URL",
     "LASTINPUTINFO",
     "PACKED_BYTE_LENGTH",
+    "STATE_KEY_MAX_SEEN_UTC",
     "ScheduleMatrix",
     "TOTAL_BITS",
     "TimeSnapshot",
     "TimeTracker",
+    "VALID_FAIL_MODES",
     "WarningEvent",
     "WarningManager",
+    "build_ws_commands_url",
     "decode_schedule_bits",
+    "dpapi_protect",
+    "dpapi_unprotect",
     "encode_bits_to_base64",
+    "extract_server_hostname",
     "get_idle_seconds",
+    "normalize_server_url",
+    "parse_utc_timestamp",
     "slot_to_bit_index",
     "time_to_slot",
 ]

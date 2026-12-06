@@ -1,23 +1,25 @@
 """Export all SQLAlchemy 2.0 ORM models."""
 
 from server.app.db.base import Base
-from server.app.models.user import User
+from server.app.models.audit_log import AuditLog
 from server.app.models.child import Child
 from server.app.models.device import Device
-from server.app.models.policy import Policy
 from server.app.models.domain_rule import DomainRule
 from server.app.models.event import Event
+from server.app.models.event_batch import EventBatch
+from server.app.models.policy import Policy
 from server.app.models.request import ChildRequest
-from server.app.models.audit_log import AuditLog
+from server.app.models.user import User
 
 __all__ = [
+    "AuditLog",
     "Base",
-    "User",
     "Child",
+    "ChildRequest",
     "Device",
-    "Policy",
     "DomainRule",
     "Event",
-    "ChildRequest",
-    "AuditLog",
+    "EventBatch",
+    "Policy",
+    "User",
 ]

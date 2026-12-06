@@ -1,0 +1,600 @@
+"""
+OpenGuard Kids - Bộ nhớ đệm SQLite cục bộ & hàng đợi sự kiện (F4, NT2, M5).
+
+Tuân thủ:
+- F4: Lưu trữ chính sách offline (C:\\ProgramData\\OpenGuardKids\\agent.db) và
+  hàng đợi sự kiện kèm idempotency_key nhất quán khi retry qua mạng chập chờn.
+- NT2: Kiểm định tối thiểu hóa dữ liệu - từ chối mọi URL đầy đủ, query,
+  tiêu đề cửa sổ, nội dung gõ phím hoặc ảnh chụp màn hình trước khi lưu.
+- NT3: Hàng đợi yêu cầu của trẻ ("Xin thêm giờ", "Báo chặn nhầm").
+"""
+
+from __future__ import annotations
+
+import contextlib
+from datetime import datetime, timezone
+import json
+import math
+import os
+from pathlib import Path, PureWindowsPath
+import sqlite3
+import threading
+from typing import Any, Mapping
+import urllib.parse
+import uuid
+
+DEFAULT_SCHEDULE_MATRIX: str = "1" * 336
+
+FORBIDDEN_EVENT_FIELDS: frozenset[str] = frozenset(
+    {
+        "url",
+        "full_url",
+        "path",
+        "query",
+        "window_title",
+        "title",
+        "keystrokes",
+        "screenshot",
+    }
+)
+
+
+def _utc_now_iso() -> str:
+    """Trả về mốc thời gian UTC hiện tại theo chuẩn ISO 8601 đuôi 'Z'."""
+    return (
+        datetime.now(timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+
+def default_data_dir() -> Path:
+    """Trả về thư mục dữ liệu chuẩn của Agent dưới ProgramData."""
+    base = os.environ.get("PROGRAMDATA", r"C:\ProgramData")
+    return Path(base) / "OpenGuardKids"
+
+
+def default_db_path() -> Path:
+    """Trả về đường dẫn CSDL SQLite mặc định agent.db của Agent."""
+    return default_data_dir() / "agent.db"
+
+
+def validate_nt2_subject(
+    subject: str,
+    *,
+    allow_app_name: bool = True,
+) -> str:
+    """Kiểm tra subject tuân thủ NT2 (chỉ FQDN hoặc tên tệp thực thi)."""
+    cleaned = subject.strip()
+    if not cleaned:
+        raise ValueError("NT2 violation: subject must not be empty.")
+
+    forbidden_tokens = ("://", "/", "\\", "?", "#", "&", "=")
+    if any(tok in cleaned for tok in forbidden_tokens):
+        raise ValueError(
+            "NT2 violation: subject must not contain URL paths or queries."
+        )
+
+    if any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+        raise ValueError(
+            "NT2 violation: subject must not contain whitespace or "
+            "control characters."
+        )
+
+    if not allow_app_name and "." not in cleaned:
+        raise ValueError(
+            "NT2 violation: domain subject must be a valid FQDN."
+        )
+    return cleaned
+
+
+def sanitize_subject_for_request(raw_subject: str) -> str:
+    """Rút gọn URL hoặc đường dẫn về FQDN/tên app thuần cho yêu cầu NT3."""
+    cleaned = raw_subject.strip()
+    if not cleaned:
+        raise ValueError("Target subject must not be empty.")
+
+    if "://" in cleaned or "/" in cleaned or "?" in cleaned:
+        candidate = cleaned if "://" in cleaned else f"http://{cleaned}"
+        parsed = urllib.parse.urlsplit(candidate)
+        if not parsed.hostname:
+            raise ValueError("Cannot extract domain from target_subject.")
+        return validate_nt2_subject(
+            parsed.hostname.lower(), allow_app_name=False
+        )
+
+    if "\\" in cleaned:
+        basename = PureWindowsPath(cleaned).name
+        return validate_nt2_subject(basename, allow_app_name=True)
+
+    return validate_nt2_subject(cleaned, allow_app_name=True)
+
+
+class LocalCache:
+    """Quản lý CSDL SQLite cục bộ tại agent.db an toàn đa luồng (WAL)."""
+
+    def __init__(self, db_path: str | Path | None = None) -> None:
+        """Khởi tạo kết nối SQLite WAL và dựng lược đồ bảng nếu chưa có."""
+        self._db_path: Path = (
+            default_db_path() if db_path is None else Path(db_path)
+        )
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._init_db()
+
+    @property
+    def db_path(self) -> Path:
+        """Trả về đường dẫn tệp SQLite đang quản lý."""
+        return self._db_path
+
+    def _init_db(self) -> None:
+        """Thiết lập chế độ WAL và khởi tạo các bảng lưu trữ cục bộ."""
+        with self._lock, contextlib.closing(
+            sqlite3.connect(self._db_path, timeout=5.0)
+        ) as conn, conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA busy_timeout=5000;")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS cached_policy (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    policy_version INTEGER NOT NULL,
+                    daily_limit_minutes INTEGER NOT NULL,
+                    weekend_limit_minutes INTEGER NOT NULL,
+                    schedule_matrix TEXT NOT NULL,
+                    blocked_app_hashes TEXT NOT NULL,
+                    blocked_domains TEXT NOT NULL,
+                    whitelist_domains TEXT NOT NULL,
+                    safesearch_enforced INTEGER NOT NULL,
+                    hmac_signature TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS event_queue (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_type TEXT NOT NULL,
+                    subject TEXT NOT NULL,
+                    duration_sec INTEGER NOT NULL DEFAULT 0,
+                    timestamp TEXT NOT NULL,
+                    sha256 TEXT,
+                    batch_key TEXT,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS child_request_queue (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    request_type TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    requested_minutes INTEGER NOT NULL DEFAULT 15,
+                    target_subject TEXT NOT NULL DEFAULT '',
+                    synced INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS agent_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
+
+    def save_policy(self, policy: Mapping[str, Any]) -> dict[str, Any]:
+        """Lưu bản ghi chính sách đã xác thực xuống cache offline."""
+        version_raw = policy.get("policy_version", policy.get("version", 1))
+        policy_version = int(version_raw)
+        daily_limit = int(policy.get("daily_limit_minutes", 120))
+        weekend_limit = int(policy.get("weekend_limit_minutes", 180))
+        if policy_version < 0 or daily_limit < 0 or weekend_limit < 0:
+            raise ValueError("Policy numeric fields must be non-negative.")
+
+        schedule_matrix = str(
+            policy.get("schedule_matrix", DEFAULT_SCHEDULE_MATRIX)
+        )
+        blocked_hashes = [
+            str(item).strip().lower()
+            for item in policy.get("blocked_app_hashes", [])
+        ]
+        blocked_domains = [
+            str(item).strip().lower()
+            for item in policy.get("blocked_domains", [])
+        ]
+        whitelist_domains = [
+            str(item).strip().lower()
+            for item in policy.get("whitelist_domains", [])
+        ]
+        safesearch = bool(policy.get("safesearch_enforced", True))
+        hmac_sig = str(policy.get("hmac_signature", ""))
+        updated_at = str(policy.get("updated_at") or _utc_now_iso())
+
+        normalized: dict[str, Any] = {
+            "policy_version": policy_version,
+            "daily_limit_minutes": daily_limit,
+            "weekend_limit_minutes": weekend_limit,
+            "schedule_matrix": schedule_matrix,
+            "blocked_app_hashes": blocked_hashes,
+            "blocked_domains": blocked_domains,
+            "whitelist_domains": whitelist_domains,
+            "safesearch_enforced": safesearch,
+            "hmac_signature": hmac_sig,
+            "updated_at": updated_at,
+        }
+
+        with self._lock, contextlib.closing(
+            sqlite3.connect(self._db_path, timeout=5.0)
+        ) as conn, conn:
+            conn.execute(
+                """
+                INSERT INTO cached_policy (
+                    id, policy_version, daily_limit_minutes,
+                    weekend_limit_minutes, schedule_matrix,
+                    blocked_app_hashes, blocked_domains, whitelist_domains,
+                    safesearch_enforced, hmac_signature, updated_at
+                )
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    policy_version = excluded.policy_version,
+                    daily_limit_minutes = excluded.daily_limit_minutes,
+                    weekend_limit_minutes = excluded.weekend_limit_minutes,
+                    schedule_matrix = excluded.schedule_matrix,
+                    blocked_app_hashes = excluded.blocked_app_hashes,
+                    blocked_domains = excluded.blocked_domains,
+                    whitelist_domains = excluded.whitelist_domains,
+                    safesearch_enforced = excluded.safesearch_enforced,
+                    hmac_signature = excluded.hmac_signature,
+                    updated_at = excluded.updated_at;
+                """,
+                (
+                    policy_version,
+                    daily_limit,
+                    weekend_limit,
+                    schedule_matrix,
+                    json.dumps(blocked_hashes),
+                    json.dumps(blocked_domains),
+                    json.dumps(whitelist_domains),
+                    1 if safesearch else 0,
+                    hmac_sig,
+                    updated_at,
+                ),
+            )
+        return normalized
+
+    def load_policy(self) -> dict[str, Any] | None:
+        """Đọc chính sách offline đang lưu trong SQLite (hoặc None)."""
+        with self._lock, contextlib.closing(
+            sqlite3.connect(self._db_path, timeout=5.0)
+        ) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM cached_policy WHERE id = 1;"
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "policy_version": int(row["policy_version"]),
+                "daily_limit_minutes": int(row["daily_limit_minutes"]),
+                "weekend_limit_minutes": int(row["weekend_limit_minutes"]),
+                "schedule_matrix": str(row["schedule_matrix"]),
+                "blocked_app_hashes": json.loads(row["blocked_app_hashes"]),
+                "blocked_domains": json.loads(row["blocked_domains"]),
+                "whitelist_domains": json.loads(row["whitelist_domains"]),
+                "safesearch_enforced": bool(row["safesearch_enforced"]),
+                "hmac_signature": str(row["hmac_signature"]),
+                "updated_at": str(row["updated_at"]),
+            }
+
+    def get_policy_version(self) -> int:
+        """Trả về policy_version hiện có trong cache hoặc 0 nếu trống."""
+        with self._lock, contextlib.closing(
+            sqlite3.connect(self._db_path, timeout=5.0)
+        ) as conn:
+            row = conn.execute(
+                "SELECT policy_version FROM cached_policy WHERE id = 1;"
+            ).fetchone()
+            if row is None:
+                return 0
+            return int(row[0])
+
+    def enqueue_event(
+        self,
+        event_type: str,
+        subject: str,
+        *,
+        duration_sec: int = 0,
+        timestamp: str | None = None,
+        sha256: str | None = None,
+        extra_fields: Mapping[str, Any] | None = None,
+    ) -> int:
+        """Kiểm định chuẩn NT2 và đẩy một sự kiện vào hàng đợi gửi theo lô."""
+        clean_type = event_type.strip()
+        if not clean_type:
+            raise ValueError("event_type must not be empty.")
+        if duration_sec < 0:
+            raise ValueError("duration_sec must be non-negative.")
+
+        if extra_fields:
+            for key in extra_fields:
+                if str(key).strip().lower() in FORBIDDEN_EVENT_FIELDS:
+                    raise ValueError(
+                        f"NT2 violation: forbidden field {key!r}."
+                    )
+
+        clean_subject = validate_nt2_subject(subject, allow_app_name=True)
+        event_ts = timestamp if timestamp else _utc_now_iso()
+        clean_sha = sha256.strip().lower() if sha256 else None
+        created_at = _utc_now_iso()
+
+        with self._lock, contextlib.closing(
+            sqlite3.connect(self._db_path, timeout=5.0)
+        ) as conn, conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO event_queue (
+                    event_type, subject, duration_sec,
+                    timestamp, sha256, batch_key, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, NULL, ?);
+                """,
+                (
+                    clean_type,
+                    clean_subject,
+                    int(duration_sec),
+                    event_ts,
+                    clean_sha,
+                    created_at,
+                ),
+            )
+            return int(cursor.lastrowid or 0)
+
+    def peek_pending_batch(
+        self,
+        limit: int = 100,
+    ) -> tuple[str, list[dict[str, Any]]] | None:
+        """Lấy lô sự kiện kèm idempotency_key bền vững cho phép retry."""
+        if limit <= 0:
+            raise ValueError("limit must be positive.")
+
+        with self._lock, contextlib.closing(
+            sqlite3.connect(self._db_path, timeout=5.0)
+        ) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            existing = conn.execute(
+                """
+                SELECT batch_key FROM event_queue
+                WHERE batch_key IS NOT NULL
+                ORDER BY id ASC LIMIT 1;
+                """
+            ).fetchone()
+
+            if existing is not None:
+                batch_key = str(existing["batch_key"])
+                rows = conn.execute(
+                    """
+                    SELECT event_type, subject, duration_sec, timestamp, sha256
+                    FROM event_queue
+                    WHERE batch_key = ?
+                    ORDER BY id ASC LIMIT ?;
+                    """,
+                    (batch_key, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, event_type, subject, duration_sec,
+                           timestamp, sha256
+                    FROM event_queue
+                    WHERE batch_key IS NULL
+                    ORDER BY id ASC LIMIT ?;
+                    """,
+                    (limit,),
+                ).fetchall()
+                if not rows:
+                    return None
+                batch_key = str(uuid.uuid4())
+                row_ids = [int(row["id"]) for row in rows]
+                placeholders = ",".join("?" for _ in row_ids)
+                conn.execute(
+                    f"UPDATE event_queue SET batch_key = ? "
+                    f"WHERE id IN ({placeholders});",
+                    [batch_key, *row_ids],
+                )
+
+            events: list[dict[str, Any]] = []
+            for row in rows:
+                item: dict[str, Any] = {
+                    "event_type": str(row["event_type"]),
+                    "subject": str(row["subject"]),
+                    "duration_sec": int(row["duration_sec"]),
+                    "timestamp": str(row["timestamp"]),
+                }
+                if row["sha256"]:
+                    item["sha256"] = str(row["sha256"])
+                events.append(item)
+            return batch_key, events
+
+    def ack_batch(self, idempotency_key: str) -> int:
+        """Xác nhận đã gửi thành công và xóa lô sự kiện theo batch_key."""
+        with self._lock, contextlib.closing(
+            sqlite3.connect(self._db_path, timeout=5.0)
+        ) as conn, conn:
+            cursor = conn.execute(
+                "DELETE FROM event_queue WHERE batch_key = ?;",
+                (idempotency_key,),
+            )
+            return int(cursor.rowcount)
+
+    def count_pending_events(self) -> int:
+        """Đếm số sự kiện đang chờ đồng bộ trong hàng đợi cục bộ."""
+        with self._lock, contextlib.closing(
+            sqlite3.connect(self._db_path, timeout=5.0)
+        ) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM event_queue;"
+            ).fetchone()
+            return int(row[0]) if row is not None else 0
+
+    def enqueue_child_request(
+        self,
+        request_type: str,
+        reason: str,
+        *,
+        requested_minutes: int = 15,
+        target_subject: str = "",
+    ) -> int:
+        """Lưu yêu cầu xin thêm giờ hoặc báo chặn nhầm từ trẻ (NT3)."""
+        req_type = request_type.strip().lower()
+        if req_type not in {"more_time", "unblock"}:
+            raise ValueError("request_type must be 'more_time' or 'unblock'.")
+
+        clean_reason = reason.strip()
+        if not clean_reason:
+            raise ValueError("reason must not be empty.")
+        if requested_minutes <= 0:
+            raise ValueError("requested_minutes must be positive.")
+
+        clean_subject = (
+            sanitize_subject_for_request(target_subject)
+            if target_subject.strip()
+            else ""
+        )
+        created_at = _utc_now_iso()
+
+        with self._lock, contextlib.closing(
+            sqlite3.connect(self._db_path, timeout=5.0)
+        ) as conn, conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO child_request_queue (
+                    request_type, reason, requested_minutes,
+                    target_subject, synced, created_at
+                )
+                VALUES (?, ?, ?, ?, 0, ?);
+                """,
+                (
+                    req_type,
+                    clean_reason,
+                    int(requested_minutes),
+                    clean_subject,
+                    created_at,
+                ),
+            )
+            return int(cursor.lastrowid or 0)
+
+    def list_pending_requests(
+        self,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Liệt kê các yêu cầu NT3 chưa đồng bộ lên máy chủ."""
+        if limit <= 0:
+            raise ValueError("limit must be positive.")
+
+        with self._lock, contextlib.closing(
+            sqlite3.connect(self._db_path, timeout=5.0)
+        ) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """
+                SELECT id, request_type, reason, requested_minutes,
+                       target_subject, created_at
+                FROM child_request_queue
+                WHERE synced = 0
+                ORDER BY id ASC LIMIT ?;
+                """,
+                (limit,),
+            ).fetchall()
+            return [
+                {
+                    "id": int(row["id"]),
+                    "request_type": str(row["request_type"]),
+                    "reason": str(row["reason"]),
+                    "requested_minutes": int(row["requested_minutes"]),
+                    "target_subject": str(row["target_subject"]),
+                    "created_at": str(row["created_at"]),
+                }
+                for row in rows
+            ]
+
+    def mark_request_synced(self, request_id: int) -> bool:
+        """Đánh dấu một yêu cầu của trẻ đã đồng bộ xong lên Server."""
+        with self._lock, contextlib.closing(
+            sqlite3.connect(self._db_path, timeout=5.0)
+        ) as conn, conn:
+            cursor = conn.execute(
+                """
+                UPDATE child_request_queue SET synced = 1
+                WHERE id = ? AND synced = 0;
+                """,
+                (request_id,),
+            )
+            return cursor.rowcount > 0
+
+    def set_state(self, key: str, value: str) -> None:
+        """Lưu cặp khóa/giá trị trạng thái bền vững xuống SQLite."""
+        clean_key = key.strip()
+        if not clean_key:
+            raise ValueError("State key must not be empty.")
+        updated_at = _utc_now_iso()
+
+        with self._lock, contextlib.closing(
+            sqlite3.connect(self._db_path, timeout=5.0)
+        ) as conn, conn:
+            conn.execute(
+                """
+                INSERT INTO agent_state (key, value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at;
+                """,
+                (clean_key, value, updated_at),
+            )
+
+    def get_state(self, key: str) -> str | None:
+        """Đọc giá trị trạng thái từ SQLite (hoặc None nếu chưa tồn tại)."""
+        with self._lock, contextlib.closing(
+            sqlite3.connect(self._db_path, timeout=5.0)
+        ) as conn:
+            row = conn.execute(
+                "SELECT value FROM agent_state WHERE key = ?;",
+                (key.strip(),),
+            ).fetchone()
+            return str(row[0]) if row is not None else None
+
+    def set_float_state(self, key: str, value: float) -> None:
+        """Lưu giá trị số thực hữu hạn xuống bảng agent_state."""
+        numeric = float(value)
+        if not math.isfinite(numeric):
+            raise ValueError("State float value must be finite.")
+        self.set_state(key, repr(numeric))
+
+    def get_float_state(self, key: str) -> float | None:
+        """Đọc giá trị số thực từ agent_state hoặc trả về None."""
+        raw = self.get_state(key)
+        if raw is None:
+            return None
+        try:
+            parsed = float(raw)
+        except ValueError:
+            return None
+        return parsed if math.isfinite(parsed) else None
+
+    def purge_all_data(self) -> None:
+        """Xóa toàn bộ dữ liệu cục bộ của trẻ theo yêu cầu F3."""
+        with self._lock, contextlib.closing(
+            sqlite3.connect(self._db_path, timeout=5.0)
+        ) as conn, conn:
+            conn.execute("DELETE FROM cached_policy;")
+            conn.execute("DELETE FROM event_queue;")
+            conn.execute("DELETE FROM child_request_queue;")
+            conn.execute("DELETE FROM agent_state;")

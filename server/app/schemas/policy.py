@@ -1,0 +1,228 @@
+"""
+Các schema Pydantic và tiện ích nén/giải nén ma trận 7x48 (336-bit) cho:
+- CRUD hồ sơ trẻ em
+- Quản lý chính sách sử dụng (Quota ngày thường/cuối tuần, Schedule Matrix)
+- Ký và kiểm chứng HMAC-SHA256, nhật ký kiểm toán NT5
+"""
+
+import base64
+import binascii
+from collections.abc import Sequence
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from server.app.core.security import normalize_sha256_hex
+
+DAYS_PER_WEEK = 7
+BLOCKS_PER_DAY = 48
+TOTAL_SCHEDULE_BITS = DAYS_PER_WEEK * BLOCKS_PER_DAY
+PACKED_SCHEDULE_BYTES = TOTAL_SCHEDULE_BITS // 8
+
+
+def _grid_to_bitstring(grid: Sequence[Sequence[bool | int]]) -> str:
+    if len(grid) != DAYS_PER_WEEK:
+        raise ValueError("Schedule matrix grid must have exactly 7 day rows.")
+
+    bits: list[str] = []
+    for row in grid:
+        if isinstance(row, (str, bytes)) or len(row) != BLOCKS_PER_DAY:
+            raise ValueError(
+                "Each schedule day row must have exactly 48 blocks."
+            )
+        for cell in row:
+            if isinstance(cell, bool):
+                bits.append("1" if cell else "0")
+            elif isinstance(cell, int) and cell in (0, 1):
+                bits.append(str(cell))
+            else:
+                raise ValueError(
+                    "Schedule matrix cells must be boolean or 0/1."
+                )
+    return "".join(bits)
+
+
+def normalize_schedule_bitstring(
+    value: str | Sequence[Sequence[bool | int]],
+) -> str:
+    """Chuẩn hóa bitstring 336 ký tự, Base64 42 byte hoặc lưới 7x48."""
+    if isinstance(value, bytes) or not isinstance(value, Sequence):
+        raise ValueError("Unsupported schedule matrix format.")
+
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if len(cleaned) == TOTAL_SCHEDULE_BITS and set(cleaned) <= {"0", "1"}:
+            return cleaned
+        try:
+            raw_bytes = base64.b64decode(cleaned, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError(
+                "Schedule matrix must be 336 bits or valid 42-byte Base64."
+            ) from exc
+        if len(raw_bytes) != PACKED_SCHEDULE_BYTES:
+            raise ValueError(
+                "Decoded Base64 schedule matrix must be 42 bytes (336 bits)."
+            )
+        return "".join(f"{byte:08b}" for byte in raw_bytes)
+
+    return _grid_to_bitstring(value)
+
+
+def compress_schedule_matrix(
+    matrix: str | Sequence[Sequence[bool | int]],
+) -> str:
+    """Nén ma trận lịch 7x48 (336-bit) thành chuỗi Base64 42 byte."""
+    bitstring = normalize_schedule_bitstring(matrix)
+    raw_bytes = bytes(
+        int(bitstring[idx:idx + 8], 2)
+        for idx in range(0, TOTAL_SCHEDULE_BITS, 8)
+    )
+    return base64.b64encode(raw_bytes).decode("ascii")
+
+
+def decompress_schedule_matrix(encoded: str) -> list[list[bool]]:
+    """Giải nén chuỗi Base64 42 byte hoặc bitstring 336-bit thành lưới 7x48."""
+    bitstring = normalize_schedule_bitstring(encoded)
+    return [
+        [
+            bitstring[(day_idx * BLOCKS_PER_DAY) + block_idx] == "1"
+            for block_idx in range(BLOCKS_PER_DAY)
+        ]
+        for day_idx in range(DAYS_PER_WEEK)
+    ]
+
+
+def build_policy_signing_payload(
+    *,
+    child_id: int,
+    policy_version: int,
+    daily_limit_minutes: int,
+    weekend_limit_minutes: int,
+    schedule_matrix: str,
+    blocked_app_hashes: list[str],
+    safesearch_enforced: bool,
+) -> dict[str, Any]:
+    """Tạo cấu trúc dữ liệu chuẩn để ký và xác minh HMAC-SHA256."""
+    return {
+        "child_id": child_id,
+        "policy_version": policy_version,
+        "daily_limit_minutes": daily_limit_minutes,
+        "weekend_limit_minutes": weekend_limit_minutes,
+        "schedule_matrix": schedule_matrix,
+        "blocked_app_hashes": list(blocked_app_hashes),
+        "safesearch_enforced": safesearch_enforced,
+    }
+
+
+def _validate_non_blank_name(value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("Tên hồ sơ trẻ không được để trống.")
+    return cleaned
+
+
+class ChildCreateRequest(BaseModel):
+    """Dữ liệu đầu vào khi tạo mới hồ sơ trẻ em."""
+
+    name: str = Field(..., min_length=1, max_length=100)
+    age: int = Field(..., ge=1, le=18)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return _validate_non_blank_name(value)
+
+
+class ChildUpdateRequest(BaseModel):
+    """Dữ liệu cập nhật hồ sơ trẻ em."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    age: int | None = Field(default=None, ge=1, le=18)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _validate_non_blank_name(value)
+
+
+class ChildResponse(BaseModel):
+    """Thông tin hồ sơ trẻ em trả về cho phụ huynh."""
+
+    id: int
+    parent_id: int
+    name: str
+    age: int
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class PolicyUpdateRequest(BaseModel):
+    """Dữ liệu cập nhật chính sách quản lý thiết bị của trẻ (F1, F5)."""
+
+    daily_limit_minutes: int | None = Field(default=None, ge=0, le=1440)
+    weekend_limit_minutes: int | None = Field(default=None, ge=0, le=1440)
+    schedule_matrix: str | list[list[bool | int]] | None = None
+    blocked_app_hashes: list[str] | None = None
+    safesearch_enforced: bool | None = None
+
+    @field_validator("schedule_matrix", mode="before")
+    @classmethod
+    def validate_schedule_matrix(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        return normalize_schedule_bitstring(value)
+
+    @field_validator("blocked_app_hashes")
+    @classmethod
+    def validate_blocked_app_hashes(
+        cls, value: list[str] | None
+    ) -> list[str] | None:
+        if value is None:
+            return None
+        normalized: list[str] = []
+        seen: set[str] = set()
+        for item in value:
+            digest = normalize_sha256_hex(item)
+            if digest not in seen:
+                seen.add(digest)
+                normalized.append(digest)
+        return normalized
+
+
+class PolicyResponse(BaseModel):
+    """Chính sách đã ký HMAC-SHA256 trả về cho Dashboard và Agent."""
+
+    id: int
+    child_id: int
+    policy_version: int
+    daily_limit_minutes: int
+    weekend_limit_minutes: int
+    schedule_matrix: str
+    schedule_matrix_compressed: str
+    blocked_app_hashes: list[str]
+    safesearch_enforced: bool
+    hmac_signature: str
+    updated_at: datetime
+    blocked_domains: list[str] = Field(default_factory=list)
+    whitelist_domains: list[str] = Field(default_factory=list)
+    sync_dispatch: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class AuditLogResponse(BaseModel):
+    """Bản ghi minh bạch kiểm toán NT5 trả về cho phụ huynh và trẻ."""
+
+    id: int
+    actor_id: int
+    actor_email: str
+    action: str
+    target_child_id: int | None
+    old_value: str
+    new_value: str
+    ip_address: str
+    timestamp: datetime
+
+    model_config = ConfigDict(from_attributes=True)
