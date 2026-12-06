@@ -27,21 +27,31 @@ from typing import Any, Callable, Mapping, Sequence
 
 import requests
 
-from agent.core.clock_guard import ClockCheckResult, ClockGuard
-from agent.core.config import (
+# Đảm bảo thư mục gốc repo luôn nằm trong sys.path khi pythonservice.exe
+# của Windows SCM nạp trực tiếp tệp agent/service.py từ C:\Windows\System32.
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+if _REPO_ROOT not in sys.path:  # pragma: no cover
+    sys.path.insert(0, _REPO_ROOT)
+
+from agent.core.clock_guard import ClockCheckResult, ClockGuard  # noqa: E402
+from agent.core.config import (  # noqa: E402
     DEFAULT_SERVER_URL,
     AgentConfig,
     AgentConfigManager,
+    normalize_server_url,
 )
-from agent.core.schedule_matrix import ScheduleMatrix
-from agent.core.time_tracker import TimeTracker
-from agent.core.warning import WarningManager
-from agent.enforcers.app_blocker import AppBlocker
-from agent.enforcers.lock import LockResult, ScreenLocker
-from agent.ipc.pipe_server import IpcNotification, NamedPipeServer
-from agent.network.dns_proxy import LocalDNSProxy
-from agent.storage.acl_manager import apply_directory_acl
-from agent.storage.local_cache import (
+from agent.core.schedule_matrix import ScheduleMatrix  # noqa: E402
+from agent.core.time_tracker import TimeTracker  # noqa: E402
+from agent.core.warning import WarningManager  # noqa: E402
+from agent.enforcers.app_blocker import AppBlocker  # noqa: E402
+from agent.enforcers.lock import LockResult, ScreenLocker  # noqa: E402
+from agent.ipc.pipe_server import (  # noqa: E402
+    IpcNotification,
+    NamedPipeServer,
+)
+from agent.network.dns_proxy import LocalDNSProxy  # noqa: E402
+from agent.storage.acl_manager import apply_directory_acl  # noqa: E402
+from agent.storage.local_cache import (  # noqa: E402
     LocalCache,
     default_data_dir,
 )
@@ -733,7 +743,19 @@ def create_win32_service_class(
             )
             self._runner.run()
 
+    OpenGuardKidsService.__qualname__ = "OpenGuardKidsService"
     return OpenGuardKidsService
+
+
+def _try_build_win32_service_class() -> type[Any] | None:
+    """Khởi tạo lớp Win32 Service ở mức module để Windows SCM nạp được."""
+    try:
+        return create_win32_service_class()
+    except OSError:
+        return None
+
+
+OpenGuardKidsService: type[Any] | None = _try_build_win32_service_class()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -763,11 +785,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Ghi đè OGK_SERVER_URL (Cloud VPS https://... hoặc Local)",
     )
     parser.add_argument(
+        "--configure-url",
+        default=None,
+        help="Lưu OGK_SERVER_URL vào config.json cục bộ rồi thoát",
+    )
+    parser.add_argument(
         "--data-dir",
         default=None,
         help="Thư mục dữ liệu cục bộ thay cho ProgramData",
     )
     args, remaining = parser.parse_known_args(list(argv) if argv else None)
+
+    if args.configure_url:
+        cfg_dir = Path(args.data_dir) if args.data_dir else default_data_dir()
+        url_cfg_mgr = AgentConfigManager(cfg_dir / "config.json")
+        current = url_cfg_mgr.load()
+        current.server_url = normalize_server_url(args.configure_url)
+        url_cfg_mgr.save(current)
+        return 0
 
     if args.console or args.once:
         data_dir = Path(args.data_dir) if args.data_dir else None
@@ -800,7 +835,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         util_mod = importlib.import_module("win32serviceutil")
-        service_cls = create_win32_service_class()
+        service_cls = (
+            OpenGuardKidsService
+            if OpenGuardKidsService is not None
+            else create_win32_service_class()
+        )
     except (ImportError, OSError) as exc:
         logger.error("Windows SCM command unavailable: %s", exc)
         return 1

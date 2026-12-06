@@ -851,7 +851,22 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
     assert statuses == [3]
     assert logged[0][2] == (SERVICE_NAME, "")
 
-    # Kiểm tra CLI main(): --once và --console
+    # Kiểm tra CLI main(): --configure-url, --once và --console
+    cfg_dir = tmp_path / "cli_cfg"
+    assert (
+        service_mod.main(
+            [
+                "--configure-url",
+                "https://vps.ogk.vn/",
+                "--data-dir",
+                str(cfg_dir),
+            ]
+        )
+        == 0
+    )
+    saved_cfg = AgentConfigManager(cfg_dir / "config.json").load()
+    assert saved_cfg.server_url == "https://vps.ogk.vn"
+
     monkeypatch.setattr(
         service_mod.requests,
         "get",
@@ -882,7 +897,7 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
         == 0
     )
 
-    # Kiểm tra CLI forwarding tới win32serviceutil (thành công & lỗi)
+    # Kiểm tra CLI forwarding tới win32serviceutil & _try_build_win32_service
     fake_mods = {
         "win32serviceutil": fake_util,
         "win32service": fake_svc,
@@ -892,6 +907,12 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
     monkeypatch.setattr(
         importlib, "import_module", lambda name: fake_mods[name]
     )
+    built_cls = service_mod._try_build_win32_service_class()
+    assert built_cls is not None and built_cls._svc_name_ == SERVICE_NAME
+
+    monkeypatch.setattr(service_mod, "OpenGuardKidsService", built_cls)
+    assert service_mod.main(["install"]) == 0
+    monkeypatch.setattr(service_mod, "OpenGuardKidsService", None)
     assert service_mod.main(["install"]) == 0
     assert 999 in statuses
 
@@ -899,6 +920,7 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
         raise ImportError(f"Missing {name}")
 
     monkeypatch.setattr(importlib, "import_module", _missing_scm)
+    assert service_mod._try_build_win32_service_class() is None
     assert service_mod.main(["install"]) == 1
     with pytest.raises(OSError, match="pywin32 service modules"):
         create_win32_service_class()
@@ -914,6 +936,8 @@ def test_install_service_bat_contains_required_scm_and_acl_rules() -> None:
     )
     content = bat_path.read_text(encoding="utf-8")
     assert "OGK_SERVER_URL" in content
+    assert "--configure-url" in content
+    assert "PYTHONPATH" in content
     assert "*S-1-5-18:(OI)(CI)F" in content
     assert "*S-1-5-32-544:(OI)(CI)F" in content
     assert "sc.exe failure" in content
