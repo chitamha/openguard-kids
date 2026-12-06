@@ -68,11 +68,6 @@ EMERGENCY_WHITELIST: frozenset[str] = frozenset(
         "moh.gov.vn",
         "khonggianmang.vn",
         "unicef.org",
-<<<<<<< Updated upstream
-        "chongluadao.vn",
-        "hcmus.edu.vn",
-=======
->>>>>>> Stashed changes
     }
 )
 

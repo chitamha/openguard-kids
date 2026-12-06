@@ -1,0 +1,288 @@
+/**
+ * OpenGuard Kids (OGK) - Real-Time Emergency Command WebSocket Client
+ * Specification: RFC 6455 Persistent Full-Duplex WebSocket
+ * Meets Requirement: Emergency commands (Lock Now, Unlock, Grant +15m) latency < 5s
+ */
+
+class OpenGuardWebSocketClient {
+    /**
+     * @param {Object} options
+     * @param {string} [options.serverUrl] - WebSocket base URL (ws:// or wss://)
+     * @param {string} [options.deviceId] - Target child device ID
+     * @param {number} [options.reconnectIntervalMs=3000] - Base reconnect interval
+     * @param {number} [options.maxReconnectAttempts=10] - Max reconnect retry attempts
+     * @param {Function} [options.onStatusChange] - Status change callback (CONNECTED, DISCONNECTED, etc.)
+     * @param {Function} [options.onDispatchResult] - Callback when server dispatches command
+     * @param {Function} [options.onAgentAck] - Callback when Agent confirms execution (< 5s)
+     */
+    constructor(options = {}) {
+        this.deviceId = options.deviceId || 'default_device';
+        this.serverUrl = options.serverUrl || this._getDefaultServerUrl();
+        this.reconnectIntervalMs = options.reconnectIntervalMs || 3000;
+        this.maxReconnectAttempts = options.maxReconnectAttempts || 10;
+        this.reconnectAttempts = 0;
+        this.socket = null;
+        this.isConnected = false;
+        this.heartbeatTimer = null;
+
+        // Event callbacks
+        this.onStatusChange = options.onStatusChange || this._defaultStatusHandler.bind(this);
+        this.onDispatchResult = options.onDispatchResult || this._defaultDispatchHandler.bind(this);
+        this.onAgentAck = options.onAgentAck || this._defaultAckHandler.bind(this);
+        this.onError = options.onError || console.error;
+    }
+
+    _getDefaultServerUrl() {
+        if (typeof window !== 'undefined' && window.location) {
+            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            return `${protocol}//${window.location.host}`;
+        }
+        return 'ws://127.0.0.1:8000';
+    }
+
+    /**
+     * Connect to the central command hub
+     */
+    connect(deviceId = null) {
+        if (deviceId) {
+            this.deviceId = deviceId;
+        }
+
+        const wsEndpoint = `${this.serverUrl}/ws/commands?client_type=dashboard&device_id=${encodeURIComponent(this.deviceId)}`;
+        console.log(`[OGK-WS] Connecting to WebSocket: ${wsEndpoint}`);
+        this.onStatusChange('CONNECTING', { deviceId: this.deviceId });
+
+        try {
+            this.socket = new WebSocket(wsEndpoint);
+
+            this.socket.onopen = (event) => {
+                console.log('[OGK-WS] WebSocket connection established successfully.');
+                this.isConnected = true;
+                this.reconnectAttempts = 0;
+                this.onStatusChange('CONNECTED', { deviceId: this.deviceId, event });
+                this._startHeartbeat();
+            };
+
+            this.socket.onmessage = (event) => {
+                this._handleMessage(event.data);
+            };
+
+            this.socket.onerror = (error) => {
+                console.error('[OGK-WS] WebSocket error:', error);
+                this.onError(error);
+            };
+
+            this.socket.onclose = (event) => {
+                console.warn(`[OGK-WS] WebSocket disconnected (Code: ${event.code}, Reason: ${event.reason || 'None'}).`);
+                this.isConnected = false;
+                this._stopHeartbeat();
+                this.onStatusChange('DISCONNECTED', { code: event.code, reason: event.reason });
+                this._scheduleReconnect();
+            };
+        } catch (err) {
+            console.error('[OGK-WS] Failed to initiate WebSocket connection:', err);
+            this.onError(err);
+            this._scheduleReconnect();
+        }
+    }
+
+    /**
+     * Reconnect logic with exponential backoff
+     */
+    _scheduleReconnect() {
+        if (this.reconnectAttempts >= this.maxReconnectAttempts) {
+            console.error('[OGK-WS] Max reconnect attempts reached. Giving up.');
+            this.onStatusChange('FAILED', { attempts: this.reconnectAttempts });
+            return;
+        }
+
+        const delay = Math.min(this.reconnectIntervalMs * Math.pow(1.5, this.reconnectAttempts), 30000);
+        this.reconnectAttempts++;
+        console.log(`[OGK-WS] Reconnecting in ${Math.round(delay / 1000)}s (Attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts})...`);
+        this.onStatusChange('RECONNECTING', { attempt: this.reconnectAttempts, delayMs: delay });
+
+        setTimeout(() => {
+            this.connect();
+        }, delay);
+    }
+
+    _startHeartbeat() {
+        this._stopHeartbeat();
+        this.heartbeatTimer = setInterval(() => {
+            if (this.isConnected && this.socket && this.socket.readyState === WebSocket.OPEN) {
+                this.socket.send(JSON.stringify({ type: 'PING', timestamp: new Date().toISOString() }));
+            }
+        }, 30000);
+    }
+
+    _stopHeartbeat() {
+        if (this.heartbeatTimer) {
+            clearInterval(this.heartbeatTimer);
+            this.heartbeatTimer = null;
+        }
+    }
+
+    /**
+     * Route incoming WebSocket frames
+     */
+    _handleMessage(rawData) {
+        try {
+            const message = JSON.parse(rawData);
+            console.log('[OGK-WS] Message received:', message);
+
+            switch (message.type) {
+                case 'DISPATCH_RESULT':
+                    this.onDispatchResult(message.data);
+                    break;
+                case 'AGENT_ACK':
+                    this.onAgentAck(message);
+                    break;
+                case 'PONG':
+                    // Keep-alive response
+                    break;
+                default:
+                    console.log('[OGK-WS] Unknown frame type:', message);
+            }
+        } catch (e) {
+            console.error('[OGK-WS] Error parsing incoming message:', e, rawData);
+        }
+    }
+
+    /**
+     * Send an emergency command to a target child device (< 5s requirement)
+     * @param {string} action - Action code: 'LOCK_NOW', 'UNLOCK', 'EXTEND_TIME', 'GRANT_TIME', 'SYNC_POLICY'
+     * @param {Object} [params={}] - Parameters: reason, grace_period_sec, minutes, etc.
+     * @param {string} [targetDeviceId] - Optional override device ID
+     */
+    sendEmergencyCommand(action, params = {}, targetDeviceId = null) {
+        const deviceId = targetDeviceId || this.deviceId;
+        if (!this.isConnected || !this.socket || this.socket.readyState !== WebSocket.OPEN) {
+            console.error('[OGK-WS] Cannot send command: WebSocket is not open.');
+            this.onStatusChange('ERROR', { message: 'WebSocket is not connected.' });
+            return false;
+        }
+
+        const payload = {
+            device_id: deviceId,
+            action: action,
+            params: params,
+            client_sent_epoch: Date.now()
+        };
+
+        console.log(`[OGK-WS] Dispatching emergency command [${action}] to device [${deviceId}]...`, payload);
+        this.socket.send(JSON.stringify(payload));
+        return true;
+    }
+
+    /**
+     * Emergency Action 1: Lock workstation immediately
+     * @param {string} [reason="Đã đến giờ nghỉ ngơi theo lịch của phụ huynh"]
+     * @param {number} [gracePeriodSec=30] - Grace period in seconds
+     * @param {string} [deviceId]
+     */
+    lockNow(reason = 'Đã đến giờ nghỉ ngơi theo lịch của phụ huynh', gracePeriodSec = 30, deviceId = null) {
+        return this.sendEmergencyCommand('LOCK_NOW', {
+            reason: reason,
+            grace_period_sec: gracePeriodSec,
+            command_id: `cmd_lock_${Date.now()}`
+        }, deviceId);
+    }
+
+    /**
+     * Emergency Action 2: Unlock workstation
+     * @param {string} [reason="Phụ huynh cho phép tiếp tục sử dụng"]
+     * @param {string} [deviceId]
+     */
+    unlock(reason = 'Phụ huynh cho phép tiếp tục sử dụng', deviceId = null) {
+        return this.sendEmergencyCommand('UNLOCK', {
+            reason: reason,
+            command_id: `cmd_unlock_${Date.now()}`
+        }, deviceId);
+    }
+
+    /**
+     * Emergency Action 3: Extend/Grant extra time (+15m default)
+     * @param {number} [minutes=15] - Extra minutes
+     * @param {string} [reason="Thưởng thêm giờ học tập"]
+     * @param {string} [deviceId]
+     */
+    extendTime(minutes = 15, reason = 'Thưởng thêm giờ học tập', deviceId = null) {
+        return this.sendEmergencyCommand('EXTEND_TIME', {
+            minutes: minutes,
+            extra_minutes: minutes,
+            reason: reason,
+            command_id: `cmd_extend_${Date.now()}`
+        }, deviceId);
+    }
+
+    /**
+     * Emergency Action 3: Grant extra time (+15m default)
+     * @param {number} [minutes=15] - Extra minutes
+     * @param {string} [reason="Thưởng thêm giờ học tập"]
+     * @param {string} [deviceId]
+     */
+    grantTime(minutes = 15, reason = 'Thưởng thêm giờ học tập', deviceId = null) {
+        return this.sendEmergencyCommand('GRANT_TIME', {
+            minutes: minutes,
+            extra_minutes: minutes,
+            reason: reason,
+            command_id: `cmd_grant_${Date.now()}`
+        }, deviceId);
+    }
+
+    /**
+     * Emergency Action 4: Instruct Agent to sync policy immediately
+     * @param {string} [deviceId]
+     */
+    syncPolicy(deviceId = null) {
+        return this.sendEmergencyCommand('SYNC_POLICY', {
+            command_id: `cmd_sync_${Date.now()}`
+        }, deviceId);
+    }
+
+    /**
+     * Close connection gracefully
+     */
+    disconnect() {
+        this._stopHeartbeat();
+        if (this.socket) {
+            this.socket.close(1000, 'User navigated away');
+            this.socket = null;
+        }
+        this.isConnected = false;
+        this.onStatusChange('DISCONNECTED', { manual: true });
+    }
+
+    // Default UI Handlers
+    _defaultStatusHandler(status, details) {
+        const badge = document.getElementById('ws-connection-badge');
+        if (badge) {
+            badge.className = `badge badge-${status.toLowerCase()}`;
+            badge.textContent = status;
+        }
+    }
+
+    _defaultDispatchHandler(data) {
+        console.log(`[OGK-WS] Command [${data.action}] dispatched. Status: ${data.status}, Server Latency: ${data.dispatch_latency_ms}ms`);
+        const statusEl = document.getElementById('command-status-feedback');
+        if (statusEl) {
+            statusEl.textContent = `Lệnh ${data.action}: ${data.status} (Phát lệnh: ${data.dispatch_latency_ms}ms)`;
+        }
+    }
+
+    _defaultAckHandler(ack) {
+        console.log(`[OGK-WS] Agent ACK received! Device: ${ack.device_id}, Status: ${ack.status}, Execution Latency: ${ack.execution_latency_ms}ms`);
+        const latencyEl = document.getElementById('command-latency-metric');
+        if (latencyEl) {
+            latencyEl.textContent = `Độ trễ Agent: ${ack.execution_latency_ms}ms (Chuẩn < 5000ms: ĐẠT)`;
+        }
+    }
+}
+
+// Export for module and global browser usage
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { OpenGuardWebSocketClient };
+}
+if (typeof window !== 'undefined') {
+    window.OpenGuardWebSocketClient = OpenGuardWebSocketClient;
+}

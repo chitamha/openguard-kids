@@ -4,6 +4,7 @@ Kiểm thử đơn vị cho PoC 1.1: Quét tiến trình & Băm SHA-256 chống 
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import logging
@@ -348,3 +349,98 @@ def test_monitor_loop_limits_stop_event_and_validation(
     # Nếu stop_event đã bật sẵn thì thoát ngay với 0 lần quét
     recs_immediate = blocker.monitor(interval_sec=0.01, stop_event=stop_event)
     assert recs_immediate == []
+
+
+def test_write_violation_log_handles_oserror_without_crashing_monitor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Lỗi OSError khi ghi JSONL chỉ ghi log lỗi, không làm sập monitor()."""
+    blocked_exe = tmp_path / "blocked_game.exe"
+    blocked_exe.write_bytes(b"BLOCKED-BINARY-FOR-OSERROR-LOG-TEST")
+
+    # Dùng thư mục sẵn có làm log_file để ép open(..., 'a') ném OSError
+    unwritable_log_dir = tmp_path / "locked_log_dir"
+    unwritable_log_dir.mkdir()
+
+    blocker = AppBlocker(log_file=unwritable_log_dir)
+    blocker.add_blocked_executable(blocked_exe)
+
+    monkeypatch.setattr(
+        psutil,
+        "process_iter",
+        lambda _attrs: [
+            _FakeProcess(4001, "blocked_game.exe", str(blocked_exe))
+        ],
+    )
+
+    with caplog.at_level(logging.ERROR, logger="OGK-AppBlocker"):
+        records = blocker.monitor(interval_sec=0.0, max_iterations=2)
+
+    assert len(records) == 2
+    assert all(rec.killed is True for rec in records)
+    assert len(blocker.violations) == 2
+    assert "Failed to write violation log" in caplog.text
+
+
+def test_app_blocker_thread_safety_concurrent_scan_update_and_drain(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Kiểm tra an toàn đa luồng khi quét, cập nhật tập cấm và drain log."""
+    blocked_exe = tmp_path / "game_concurrent.exe"
+    blocked_exe.write_bytes(b"CONCURRENT-BLOCKED-BINARY")
+    extra_hash = "ab" * 32
+
+    blocker = AppBlocker()
+    game_hash = blocker.add_blocked_executable(blocked_exe)
+
+    monkeypatch.setattr(
+        psutil,
+        "process_iter",
+        lambda _attrs: [
+            _FakeProcess(5001, "game_concurrent.exe", str(blocked_exe))
+        ],
+    )
+
+    rounds = 20
+    barrier = threading.Barrier(3)
+
+    def _scanner_worker() -> int:
+        """Luồng nền liên tục gọi scan_once() giống vòng lặp monitor."""
+        barrier.wait()
+        total = 0
+        for _ in range(rounds):
+            total += len(blocker.scan_once())
+        return total
+
+    def _updater_worker() -> None:
+        """Luồng chính sách liên tục cập nhật và thêm mã băm cấm."""
+        barrier.wait()
+        for _ in range(rounds):
+            blocker.update_blocked_hashes([game_hash])
+            blocker.add_blocked_hash(extra_hash)
+
+    def _drainer_worker() -> int:
+        """Luồng đồng bộ liên tục đọc snapshot và rút bản ghi vi phạm."""
+        barrier.wait()
+        drained = 0
+        for _ in range(rounds):
+            _ = blocker.blocked_hashes
+            _ = blocker.violations
+            drained += len(blocker.drain_violations())
+        return drained
+
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        f_scan = executor.submit(_scanner_worker)
+        f_update = executor.submit(_updater_worker)
+        f_drain = executor.submit(_drainer_worker)
+        scanned_count = f_scan.result()
+        f_update.result()
+        drained_count = f_drain.result()
+
+    # Tổng bản ghi rút ra + còn lại phải khớp tuyệt đối với số lần phát hiện
+    remaining_count = len(blocker.drain_violations())
+    assert scanned_count == rounds
+    assert drained_count + remaining_count == scanned_count
