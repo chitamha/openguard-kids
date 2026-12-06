@@ -634,11 +634,13 @@ def test_generate_pdf_pcapng_parser_and_cli(
     assert out_pdf.is_file() and out_pdf.stat().st_size > 1000
 
     # Nhánh thiếu file pcapng + fallback font Helvetica (mô phỏng Linux CI)
-    monkeypatch.setattr(pdf_mod.os.path, "isfile", lambda _p: False)
     out_empty = tmp_path / "m1_fallback.pdf"
-    pdf_mod.build_pdf(str(out_empty), pcapng_path=tmp_path / "none.pcapng")
-    assert out_empty.is_file() and out_empty.stat().st_size > 1000
-    # Default pcapng_path
     out_def = tmp_path / "m1_def.pdf"
-    pdf_mod.build_pdf(str(out_def))
+    with monkeypatch.context() as mp:
+        mp.setattr(pdf_mod.os.path, "isfile", lambda _p: False)
+        pdf_mod.build_pdf(
+            str(out_empty), pcapng_path=tmp_path / "none.pcapng"
+        )
+        pdf_mod.build_pdf(str(out_def))
+    assert out_empty.is_file() and out_empty.stat().st_size > 1000
     assert out_def.is_file()

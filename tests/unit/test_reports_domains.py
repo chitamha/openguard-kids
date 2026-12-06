@@ -832,7 +832,11 @@ def test_tls_pinning_live_https_renewal_mitm_and_websocket(
 
     # 1. Leaf #1 khớp cả CA pin lẫn strict leaf pin (test Enroll + Heartbeat)
     with _run_https_server(leaf1_pem, leaf1_key) as base_url:
-        cfg_mgr = AgentConfigManager(tmp_path / "agent_cfg.json")
+        cfg_mgr = AgentConfigManager(
+            tmp_path / "agent_cfg.json",
+            protect_fn=lambda b: b,
+            unprotect_fn=lambda b: b,
+        )
         cfg_mgr.save(AgentConfig(server_url=base_url))
 
         enroll = EnrollClient(cfg_mgr, tls_config=strict_leaf1_cfg)
@@ -861,7 +865,11 @@ def test_tls_pinning_live_https_renewal_mitm_and_websocket(
 
     # 3. MITM chứng chỉ giả ký bởi Rogue CA -> EnrollClient từ chối ngay
     with _run_https_server(rogue_pem, rogue_key) as rogue_url:
-        cfg_mgr2 = AgentConfigManager(tmp_path / "agent_cfg2.json")
+        cfg_mgr2 = AgentConfigManager(
+            tmp_path / "agent_cfg2.json",
+            protect_fn=lambda b: b,
+            unprotect_fn=lambda b: b,
+        )
         enroll_rogue = EnrollClient(cfg_mgr2, tls_config=ca_pin_cfg)
         with pytest.raises(EnrollmentError) as exc_info:
             enroll_rogue.pair("12345678", server_url=rogue_url)
@@ -887,7 +895,11 @@ def test_tls_pinning_live_https_renewal_mitm_and_websocket(
         == leaf1_pin
     )
 
-    ws_cfg_mgr = AgentConfigManager(tmp_path / "ws_cfg.json")
+    ws_cfg_mgr = AgentConfigManager(
+        tmp_path / "ws_cfg.json",
+        protect_fn=lambda b: b,
+        unprotect_fn=lambda b: b,
+    )
     ws_cfg_mgr.save(
         AgentConfig(
             server_url="https://127.0.0.1:8443",
@@ -947,3 +959,19 @@ def test_generate_pdf_m1_to_m6_and_m4_latency_benchmark(
     allowed_stats = data["with_agent_allowed"]
     assert allowed_stats["p95_ms"] >= allowed_stats["p50_ms"]
     assert out_pdf.is_file() and out_pdf.read_bytes().startswith(b"%PDF-")
+
+    # Phủ nhánh đăng ký TTF trên cả Linux CI (không có C:\Windows\Fonts)
+    vera_dir = Path(reportlab.__file__).resolve().parent / "fonts"
+    f_reg, f_bold, f_mono = pdf_mod._register_fonts(
+        fonts_dir=str(vera_dir),
+        candidates=(
+            ("OGKPDFVera", "Vera.ttf"),
+            ("OGKPDFVeraBd", "VeraBd.ttf"),
+            ("OGKPDFVeraMono", "Vera.ttf"),
+        ),
+    )
+    assert (f_reg, f_bold, f_mono) == (
+        "OGKPDFVera",
+        "OGKPDFVeraBd",
+        "OGKPDFVeraMono",
+    )

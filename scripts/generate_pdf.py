@@ -192,14 +192,19 @@ def format_hex_dump(data: bytes, width: int = 16) -> str:
     return "\n".join(lines)
 
 
-def _register_fonts() -> tuple[str, str, str]:
-    """Đăng ký font Unicode Windows nếu có, fallback font chuẩn ReportLab."""
-    fonts_dir = r"C:\Windows\Fonts"
-    candidates = (
-        ("Arial", "arial.ttf"),
-        ("Arial-Bold", "arialbd.ttf"),
-        ("CourierNew", "cour.ttf"),
-    )
+_FontTriple = tuple[tuple[str, str], tuple[str, str], tuple[str, str]]
+_DEFAULT_FONT_FILES: _FontTriple = (
+    ("Arial", "arial.ttf"),
+    ("Arial-Bold", "arialbd.ttf"),
+    ("CourierNew", "cour.ttf"),
+)
+
+
+def _register_fonts(
+    fonts_dir: str = r"C:\Windows\Fonts",
+    candidates: _FontTriple = _DEFAULT_FONT_FILES,
+) -> tuple[str, str, str]:
+    """Đăng ký font Unicode TTF nếu có, fallback font chuẩn ReportLab."""
     if all(
         os.path.isfile(os.path.join(fonts_dir, fn)) for _, fn in candidates
     ):
@@ -207,7 +212,7 @@ def _register_fonts() -> tuple[str, str, str]:
             pdfmetrics.registerFont(
                 TTFont(font_name, os.path.join(fonts_dir, filename))
             )
-        return "Arial", "Arial-Bold", "CourierNew"
+        return candidates[0][0], candidates[1][0], candidates[2][0]
     return "Helvetica", "Helvetica-Bold", "Courier"
 
 

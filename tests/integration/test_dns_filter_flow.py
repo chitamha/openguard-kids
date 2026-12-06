@@ -260,7 +260,11 @@ def test_integration_dns_filter_50_blocked_20_edu_nt6_and_server_events(
                     timestamp=ev.timestamp,
                 )
 
-            cfg_mgr = AgentConfigManager(tmp_path / "agent_it3.json")
+            cfg_mgr = AgentConfigManager(
+                tmp_path / "agent_it3.json",
+                protect_fn=lambda b: b,
+                unprotect_fn=lambda b: b,
+            )
             cfg_mgr.save(
                 AgentConfig(
                     server_url="https://testserver",
