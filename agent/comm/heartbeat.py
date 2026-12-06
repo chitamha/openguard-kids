@@ -25,6 +25,10 @@ from typing import Any
 
 import requests
 
+from agent.comm.tls_pinning import (
+    TlsPinningConfig,
+    build_pinned_requests_session,
+)
 from agent.core.clock_guard import ClockCheckResult, ClockGuard
 from agent.core.config import AgentConfig, AgentConfigManager
 from agent.storage.local_cache import LocalCache
@@ -135,6 +139,7 @@ class HeartbeatClient:
         interval_sec: float = DEFAULT_HEARTBEAT_INTERVAL_SEC,
         timeout_sec: float = DEFAULT_HTTP_TIMEOUT_SEC,
         verify_tls: bool = True,
+        tls_config: TlsPinningConfig | None = None,
         require_hmac: bool = True,
         device_fingerprint: str | None = None,
         http_get: Callable[..., Any] | None = None,
@@ -156,13 +161,20 @@ class HeartbeatClient:
         )
         self._interval_sec = float(interval_sec)
         self._timeout_sec = float(timeout_sec)
-        self._verify_tls = bool(verify_tls)
+        self._tls_config = tls_config
+        self._verify_tls = (
+            tls_config.verify_tls
+            if tls_config is not None
+            else bool(verify_tls)
+        )
         self._require_hmac = bool(require_hmac)
         self._device_fingerprint = (
             device_fingerprint.strip().lower()
             if device_fingerprint
             else None
         )
+        self._custom_http_get = http_get is not None
+        self._custom_http_post = http_post is not None
         self._http_get = requests.get if http_get is None else http_get
         self._http_post = requests.post if http_post is None else http_post
         self._refresh_token_fn = refresh_token_fn
@@ -190,6 +202,52 @@ class HeartbeatClient:
             headers["X-Device-Fingerprint"] = self._device_fingerprint
         return headers
 
+    def _do_http(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        json_body: Mapping[str, Any] | None = None,
+    ) -> Any:
+        """Thực thi GET/POST hỗ trợ TLS pinning khi không inject mock."""
+        use_custom = (
+            self._custom_http_get
+            if method == "GET"
+            else self._custom_http_post
+        )
+        if (
+            not use_custom
+            and self._tls_config is not None
+            and self._tls_config.has_custom_tls
+        ):
+            with build_pinned_requests_session(self._tls_config) as sess:
+                if method == "GET":
+                    return sess.get(
+                        url, headers=headers, timeout=self._timeout_sec
+                    )
+                return sess.post(
+                    url,
+                    headers=headers,
+                    json=dict(json_body or {}),
+                    timeout=self._timeout_sec,
+                )
+        if method == "GET":
+            kwargs: dict[str, Any] = {
+                "timeout": self._timeout_sec,
+                "verify": self._verify_tls,
+            }
+            if headers is not None:
+                kwargs["headers"] = headers
+            return self._http_get(url, **kwargs)
+        return self._http_post(
+            url,
+            headers=headers,
+            json=dict(json_body or {}),
+            timeout=self._timeout_sec,
+            verify=self._verify_tls,
+        )
+
     def _request_with_refresh(
         self,
         method: str,
@@ -202,21 +260,9 @@ class HeartbeatClient:
         active_cfg = cfg
         for attempt in range(2):
             headers = self._auth_headers(active_cfg)
-            if method == "GET":
-                resp = self._http_get(
-                    url,
-                    headers=headers,
-                    timeout=self._timeout_sec,
-                    verify=self._verify_tls,
-                )
-            else:
-                resp = self._http_post(
-                    url,
-                    headers=headers,
-                    json=dict(json_body or {}),
-                    timeout=self._timeout_sec,
-                    verify=self._verify_tls,
-                )
+            resp = self._do_http(
+                method, url, headers=headers, json_body=json_body
+            )
             if (
                 int(resp.status_code) == 401
                 and attempt == 0
@@ -235,11 +281,7 @@ class HeartbeatClient:
         cfg = self._config_manager.load() if config is None else config
         url = f"{cfg.server_url}/health"
         try:
-            resp = self._http_get(
-                url,
-                timeout=self._timeout_sec,
-                verify=self._verify_tls,
-            )
+            resp = self._do_http("GET", url)
             if int(resp.status_code) != 200:
                 return False, None, f"Health HTTP {resp.status_code}"
             payload = resp.json()

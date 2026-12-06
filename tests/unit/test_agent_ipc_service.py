@@ -807,6 +807,7 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
     coord_bg.stop_background(timeout_sec=1.0)
 
     # WindowsServiceRunner & create_win32_service_class
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "programdata"))
     default_runner = WindowsServiceRunner()
     assert isinstance(default_runner.coordinator, AgentServiceCoordinator)
 

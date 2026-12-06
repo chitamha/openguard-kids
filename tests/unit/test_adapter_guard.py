@@ -306,10 +306,9 @@ def test_adapter_guard_snapback_sla_loop_and_background() -> None:
                 return _fake_proc(1, stderr="Access is denied.")
             dns_state["Wi-Fi"] = ["127.0.0.1"]
             return _fake_proc(0, "Ok.")
-        if cmd == ["ipconfig", "/flushdns"]:
-            flushed["count"] += 1
-            return _fake_proc(0, "Flushed")
-        return _fake_proc(0, "Ok.")
+        assert cmd == ["ipconfig", "/flushdns"]
+        flushed["count"] += 1
+        return _fake_proc(0, "Flushed")
 
     enforcer = WindowsNetworkEnforcer(runner=_runner, os_name="nt")
     ticks = iter([10.0, 10.12, 20.0, 20.05, 30.0, 36.0])

@@ -726,16 +726,16 @@ def test_ws_client_backoff_commands_ack_and_thread(
 
         async def recv(self) -> str:
             self._step += 1
-            if self._step == 1:
-                await asyncio.sleep(0.05)  # kích hoạt PING timeout
-                return json.dumps({"type": "PONG"})
             if self._step == 2:
                 return json.dumps(
                     {"action": "SYNC_POLICY", "command_id": "cs"}
                 )
-            stop_evt_box["evt"].set()
-            await asyncio.sleep(0.05)
-            return json.dumps({"type": "PONG"})
+            if self._step >= 3:
+                stop_evt_box["evt"].set()
+            pending: asyncio.Future[str] = (
+                asyncio.get_running_loop().create_future()
+            )
+            return await pending
 
         async def send(self, frame: str) -> None:
             sent_frames.append(frame)

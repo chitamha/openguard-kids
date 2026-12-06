@@ -1,0 +1,632 @@
+{% extends "base.html" %}
+
+{% block title %}Quản lý Tên miền &amp; NT6 — OpenGuard Kids{% endblock %}
+
+{% block nav %}
+<nav class="topbar-nav" aria-label="Điều hướng chính">
+    <a href="/dashboard" class="nav-link">Tổng quan</a>
+    <a href="/dashboard/reports" class="nav-link">Báo cáo</a>
+    <a href="/dashboard/domains" class="nav-link active" aria-current="page">Tên miền</a>
+</nav>
+{% endblock %}
+
+{% block header_actions %}
+<span id="parent-email-badge" class="pill pill-neutral hidden"></span>
+<button type="button" id="logout-btn" class="btn btn-outline btn-sm">Đăng xuất</button>
+{% endblock %}
+
+{% block content %}
+<div class="dashboard-shell">
+    <!-- Banner bảo vệ Whitelist tối thượng NT6 (111.vn) -->
+    <section class="card nt6-shield-card" aria-label="Bảo vệ Whitelist khẩn cấp NT6">
+        <div class="nt6-header">
+            <div>
+                <h2>Bảo vệ Whitelist Tối thượng — Nguyên tắc NT6</h2>
+                <p class="muted">
+                    7 tên miền cứu nạn &amp; bảo vệ trẻ em luôn được miễn chặn vĩnh viễn ở tầng DNS Proxy và API (cấm chặn, cấm gỡ whitelist, cấm xóa — trả HTTP <code>403 NT6_WHITELIST_PROTECTED</code>).
+                </p>
+            </div>
+            <span class="pill pill-safe">Bất biến • 7 miền</span>
+        </div>
+        <div id="nt6-chip-list" class="nt6-chip-list"></div>
+    </section>
+
+    <!-- SafeSearch toggle theo hồ sơ trẻ -->
+    <section class="card safesearch-card">
+        <div class="safesearch-row">
+            <div>
+                <h3>Cưỡng chế SafeSearch (Google / Bing / YouTube / DuckDuckGo)</h3>
+                <p id="safesearch-meta" class="muted">Chọn hồ sơ trẻ để bật/tắt SafeSearch (ký HMAC-SHA256).</p>
+            </div>
+            <div class="safesearch-controls">
+                <select id="ss-child-select" class="select-input" aria-label="Chọn hồ sơ trẻ cấu hình SafeSearch">
+                    <option value="">-- Đang tải hồ sơ --</option>
+                </select>
+                <label class="switch-label" for="ss-toggle-input">
+                    <input id="ss-toggle-input" type="checkbox" disabled>
+                    <span id="ss-toggle-text">SafeSearch: --</span>
+                </label>
+                <button type="button" id="btn-save-safesearch" class="btn btn-primary btn-sm" disabled>Lưu SafeSearch</button>
+            </div>
+        </div>
+    </section>
+
+    <!-- 6 nhóm danh mục tên miền chuẩn -->
+    <section class="card">
+        <div class="card-header">
+            <div>
+                <h3>6 Nhóm Danh mục Tên miền chuẩn (F2)</h3>
+                <small id="categories-total-meta" class="muted">Tổng số luật: --</small>
+            </div>
+            <div class="header-btn-group">
+                <button type="button" id="btn-seed-domains" class="btn btn-secondary btn-sm">
+                    Nạp bộ mẫu 210+ tên miền
+                </button>
+                <button type="button" id="btn-toggle-add-domain" class="btn btn-primary btn-sm">
+                    + Thêm tên miền
+                </button>
+            </div>
+        </div>
+        <div id="category-cards-grid" class="category-grid"></div>
+    </section>
+
+    <!-- Form thêm / sửa luật tên miền -->
+    <section id="domain-form-card" class="card hidden">
+        <div class="card-header">
+            <h3 id="domain-form-title">Thêm luật tên miền mới</h3>
+            <button type="button" id="btn-cancel-domain-form" class="btn btn-outline btn-xs">Đóng</button>
+        </div>
+        <form id="domain-rule-form" class="domain-form-grid">
+            <input type="hidden" id="editing-rule-id" value="">
+            <div class="form-group">
+                <label for="input-domain">Tên miền FQDN hoặc wildcard (NT2)</label>
+                <input id="input-domain" type="text" required maxlength="253" placeholder="vd: tiktok.com hoặc *.social.net">
+                <small class="muted">Không nhập <code>https://</code>, đường dẫn <code>/path</code> hay <code>?query</code>.</small>
+            </div>
+            <div class="form-group">
+                <label for="input-category">Nhóm danh mục</label>
+                <select id="input-category" class="select-input" required>
+                    <option value="education">Giáo dục &amp; Học tập (education)</option>
+                    <option value="kids_entertainment">Giải trí lành mạnh (kids_entertainment)</option>
+                    <option value="social_media">Mạng xã hội (social_media)</option>
+                    <option value="online_games">Trò chơi trực tuyến (online_games)</option>
+                    <option value="doh_bypass">DNS-over-HTTPS / Bypass (doh_bypass)</option>
+                    <option value="harmful_content">Nội dung độc hại (harmful_content)</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label for="input-mode">Trạng thái xử lý DNS</label>
+                <select id="input-mode" class="select-input">
+                    <option value="blocked">Chặn (DNS Sinkhole 0.0.0.0 / ::)</option>
+                    <option value="allow">Cho phép bình thường</option>
+                    <option value="whitelist">Ưu tiên Whitelist</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label for="input-notes">Ghi chú (tùy chọn)</label>
+                <input id="input-notes" type="text" maxlength="255" placeholder="Mô tả ngắn lý do thêm luật">
+            </div>
+            <div class="domain-form-actions">
+                <button type="submit" id="btn-submit-domain" class="btn btn-primary">Lưu luật tên miền</button>
+                <button type="button" id="btn-reset-domain-form" class="btn btn-outline">Hủy</button>
+            </div>
+        </form>
+    </section>
+
+    <!-- Bộ lọc & Bảng danh sách tên miền -->
+    <section class="card">
+        <div class="toolbar-row">
+            <input id="filter-search" type="search" class="select-input search-input" placeholder="Tìm theo tên miền (vd: tiktok, 111.vn)...">
+            <select id="filter-status" class="select-input" aria-label="Lọc theo trạng thái">
+                <option value="all">Mọi trạng thái</option>
+                <option value="blocked">Đang chặn (Sinkhole)</option>
+                <option value="whitelist">Whitelist ưu tiên</option>
+                <option value="allowed">Đang cho phép</option>
+            </select>
+            <button type="button" id="btn-clear-filters" class="btn btn-outline btn-sm">Xóa lọc</button>
+            <span id="rules-count-pill" class="pill pill-neutral tabular-nums">0 luật</span>
+        </div>
+
+        <div class="table-scroll">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Tên miền (FQDN)</th>
+                        <th>Nhóm danh mục</th>
+                        <th>Trạng thái</th>
+                        <th class="hide-mobile">Ghi chú</th>
+                        <th class="num">Thao tác</th>
+                    </tr>
+                </thead>
+                <tbody id="tbody-domain-rules"></tbody>
+            </table>
+        </div>
+    </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function initDomainsPage() {
+    'use strict';
+
+    const TOKEN_KEY = 'ogk_access_token';
+    const toastContainer = document.getElementById('toast-container');
+    const nt6ChipList = document.getElementById('nt6-chip-list');
+    const categoryGrid = document.getElementById('category-cards-grid');
+    const tbody = document.getElementById('tbody-domain-rules');
+    const formCard = document.getElementById('domain-form-card');
+    const ruleForm = document.getElementById('domain-rule-form');
+    const editingIdInput = document.getElementById('editing-rule-id');
+    const searchInput = document.getElementById('filter-search');
+    const statusFilter = document.getElementById('filter-status');
+    const ssChildSelect = document.getElementById('ss-child-select');
+    const ssToggle = document.getElementById('ss-toggle-input');
+    const ssToggleText = document.getElementById('ss-toggle-text');
+    const ssSaveBtn = document.getElementById('btn-save-safesearch');
+    const ssMeta = document.getElementById('safesearch-meta');
+
+    let selectedCategory = '';
+    let categoryLabels = {};
+    let searchTimer = null;
+
+    function showToast(message, variant) {
+        const el = document.createElement('div');
+        el.className = 'toast toast-' + (variant || 'info');
+        el.textContent = message;
+        toastContainer.appendChild(el);
+        setTimeout(() => el.remove(), 4500);
+    }
+
+    async function refreshSessionToken() {
+        try {
+            const res = await fetch('/api/v1/auth/refresh', {
+                method: 'POST',
+                credentials: 'include'
+            });
+            if (!res.ok) {
+                return false;
+            }
+            const data = await res.json();
+            if (data && data.access_token) {
+                sessionStorage.setItem(TOKEN_KEY, data.access_token);
+            }
+            return true;
+        } catch (_err) {
+            return false;
+        }
+    }
+
+    async function apiFetch(url, options, retried) {
+        const opts = Object.assign({ credentials: 'include' }, options || {});
+        const headers = Object.assign({}, opts.headers || {});
+        const token = sessionStorage.getItem(TOKEN_KEY);
+        if (token && !headers.Authorization) {
+            headers.Authorization = 'Bearer ' + token;
+        }
+        opts.headers = headers;
+
+        const res = await fetch(url, opts);
+        if (res.status === 401 && !retried) {
+            const refreshed = await refreshSessionToken();
+            if (refreshed) {
+                return apiFetch(url, options, true);
+            }
+            sessionStorage.removeItem(TOKEN_KEY);
+            window.location.replace('/dashboard/login');
+        }
+        return res;
+    }
+
+    async function extractErrorMessage(res, fallback) {
+        try {
+            const body = await res.json();
+            if (body && body.detail) {
+                if (typeof body.detail === 'string') {
+                    return body.detail;
+                }
+                if (body.detail.message) {
+                    return body.detail.message;
+                }
+                if (Array.isArray(body.detail) && body.detail[0] && body.detail[0].msg) {
+                    return body.detail[0].msg;
+                }
+            }
+        } catch (_err) {
+            // ignore parse error
+        }
+        return fallback + ' (HTTP ' + res.status + ')';
+    }
+
+    function updateSafeSearchLabel() {
+        ssToggleText.textContent = ssToggle.checked ? 'SafeSearch: ĐANG BẬT' : 'SafeSearch: ĐANG TẮT';
+    }
+
+    async function loadSafeSearchForChild() {
+        const childId = ssChildSelect.value;
+        if (!childId) {
+            ssToggle.disabled = true;
+            ssSaveBtn.disabled = true;
+            ssMeta.textContent = 'Chưa có hồ sơ trẻ. Tạo hồ sơ tại trang Tổng quan.';
+            return;
+        }
+        const res = await apiFetch('/api/v1/policy/' + encodeURIComponent(childId));
+        if (!res.ok) {
+            showToast('Không thể tải chính sách SafeSearch.', 'error');
+            return;
+        }
+        const policy = await res.json();
+        ssToggle.checked = Boolean(policy.safesearch_enforced);
+        ssToggle.disabled = false;
+        ssSaveBtn.disabled = false;
+        updateSafeSearchLabel();
+        ssMeta.textContent = 'Policy v' + policy.policy_version + ' | Ký HMAC-SHA256 hợp lệ';
+    }
+
+    async function saveSafeSearch() {
+        const childId = ssChildSelect.value;
+        if (!childId) {
+            return;
+        }
+        const res = await apiFetch('/api/v1/policy/' + encodeURIComponent(childId), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ safesearch_enforced: ssToggle.checked })
+        });
+        if (!res.ok) {
+            showToast(await extractErrorMessage(res, 'Lưu SafeSearch thất bại'), 'error');
+            return;
+        }
+        const updated = await res.json();
+        ssMeta.textContent = 'Policy v' + updated.policy_version + ' | Đã ký lại HMAC-SHA256';
+        showToast('Đã cập nhật SafeSearch thành công (ghi audit_logs NT5).', 'success');
+    }
+
+    async function loadCategories() {
+        const res = await apiFetch('/api/v1/domains/categories');
+        if (!res.ok) {
+            showToast('Không thể tải danh mục tên miền.', 'error');
+            return;
+        }
+        const data = await res.json();
+        document.getElementById('categories-total-meta').textContent =
+            'Tổng số luật đang lưu: ' + data.total_rules + ' tên miền';
+
+        nt6ChipList.textContent = '';
+        (data.permanent_nt6_whitelist || []).forEach((dom) => {
+            const chip = document.createElement('span');
+            chip.className = 'nt6-chip';
+            chip.textContent = '🛡 ' + dom;
+            nt6ChipList.appendChild(chip);
+        });
+
+        categoryGrid.textContent = '';
+        categoryLabels = {};
+
+        const allBtn = document.createElement('button');
+        allBtn.type = 'button';
+        allBtn.className = 'category-tile' + (selectedCategory === '' ? ' active' : '');
+        const allTitle = document.createElement('span');
+        allTitle.className = 'cat-title';
+        allTitle.textContent = 'Tất cả danh mục';
+        const allCount = document.createElement('strong');
+        allCount.className = 'cat-count tabular-nums';
+        allCount.textContent = String(data.total_rules);
+        allBtn.appendChild(allTitle);
+        allBtn.appendChild(allCount);
+        allBtn.addEventListener('click', () => {
+            selectedCategory = '';
+            loadCategories();
+            loadRules();
+        });
+        categoryGrid.appendChild(allBtn);
+
+        (data.categories || []).forEach((cat) => {
+            categoryLabels[cat.category] = cat.label;
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'category-tile' + (selectedCategory === cat.category ? ' active' : '');
+            if (cat.category === 'emergency_whitelist') {
+                btn.classList.add('cat-nt6');
+            }
+            const title = document.createElement('span');
+            title.className = 'cat-title';
+            title.textContent = cat.label;
+            const count = document.createElement('strong');
+            count.className = 'cat-count tabular-nums';
+            count.textContent = String(cat.count);
+            btn.appendChild(title);
+            btn.appendChild(count);
+            btn.addEventListener('click', () => {
+                selectedCategory = selectedCategory === cat.category ? '' : cat.category;
+                loadCategories();
+                loadRules();
+            });
+            categoryGrid.appendChild(btn);
+        });
+    }
+
+    async function loadRules() {
+        const params = new URLSearchParams();
+        params.set('limit', '500');
+        if (selectedCategory) {
+            params.set('category', selectedCategory);
+        }
+        const q = searchInput.value.trim();
+        if (q) {
+            params.set('search', q);
+        }
+        const st = statusFilter.value;
+        if (st === 'blocked') {
+            params.set('is_blocked', 'true');
+        } else if (st === 'whitelist') {
+            params.set('is_whitelist', 'true');
+        } else if (st === 'allowed') {
+            params.set('is_blocked', 'false');
+            params.set('is_whitelist', 'false');
+        }
+
+        const res = await apiFetch('/api/v1/domains?' + params.toString());
+        if (!res.ok) {
+            showToast('Không thể tải danh sách luật tên miền.', 'error');
+            return;
+        }
+        const rules = await res.json();
+        document.getElementById('rules-count-pill').textContent = rules.length + ' luật';
+        tbody.textContent = '';
+
+        if (!Array.isArray(rules) || rules.length === 0) {
+            const tr = document.createElement('tr');
+            const td = document.createElement('td');
+            td.colSpan = 5;
+            td.className = 'muted empty-cell';
+            td.textContent = 'Không tìm thấy luật tên miền phù hợp. Hãy thử nạp bộ mẫu 210+ tên miền.';
+            tr.appendChild(td);
+            tbody.appendChild(tr);
+            return;
+        }
+
+        rules.forEach((rule) => {
+            const tr = document.createElement('tr');
+            if (rule.is_nt6_protected) {
+                tr.className = 'row-nt6';
+            }
+
+            const tdDom = document.createElement('td');
+            const code = document.createElement('code');
+            code.textContent = rule.domain;
+            tdDom.appendChild(code);
+            if (rule.is_nt6_protected) {
+                const tag = document.createElement('span');
+                tag.className = 'pill pill-safe ml-xs';
+                tag.textContent = 'NT6';
+                tdDom.appendChild(tag);
+            }
+            tr.appendChild(tdDom);
+
+            const tdCat = document.createElement('td');
+            tdCat.textContent = categoryLabels[rule.category] || rule.category;
+            tr.appendChild(tdCat);
+
+            const tdStatus = document.createElement('td');
+            const pill = document.createElement('span');
+            if (rule.is_whitelist) {
+                pill.className = 'pill pill-safe';
+                pill.textContent = 'Whitelist';
+            } else if (rule.is_blocked) {
+                pill.className = 'pill pill-danger';
+                pill.textContent = 'Đang chặn';
+            } else {
+                pill.className = 'pill pill-neutral';
+                pill.textContent = 'Cho phép';
+            }
+            tdStatus.appendChild(pill);
+            tr.appendChild(tdStatus);
+
+            const tdNotes = document.createElement('td');
+            tdNotes.className = 'hide-mobile muted';
+            tdNotes.textContent = rule.notes || '—';
+            tr.appendChild(tdNotes);
+
+            const tdActions = document.createElement('td');
+            tdActions.className = 'num actions-cell';
+
+            if (rule.is_nt6_protected) {
+                const locked = document.createElement('span');
+                locked.className = 'muted lock-label';
+                locked.textContent = 'Khóa bảo vệ 111';
+                tdActions.appendChild(locked);
+            } else {
+                const toggleBtn = document.createElement('button');
+                toggleBtn.type = 'button';
+                toggleBtn.className = 'btn btn-outline btn-xs';
+                toggleBtn.textContent = rule.is_blocked ? 'Bỏ chặn' : 'Chặn';
+                toggleBtn.addEventListener('click', () => quickToggleBlock(rule));
+
+                const editBtn = document.createElement('button');
+                editBtn.type = 'button';
+                editBtn.className = 'btn btn-outline btn-xs';
+                editBtn.textContent = 'Sửa';
+                editBtn.addEventListener('click', () => openEditForm(rule));
+
+                const delBtn = document.createElement('button');
+                delBtn.type = 'button';
+                delBtn.className = 'btn btn-danger btn-xs';
+                delBtn.textContent = 'Xóa';
+                delBtn.addEventListener('click', () => deleteRule(rule));
+
+                tdActions.appendChild(toggleBtn);
+                tdActions.appendChild(editBtn);
+                tdActions.appendChild(delBtn);
+            }
+            tr.appendChild(tdActions);
+            tbody.appendChild(tr);
+        });
+    }
+
+    function openAddForm() {
+        editingIdInput.value = '';
+        document.getElementById('domain-form-title').textContent = 'Thêm luật tên miền mới';
+        document.getElementById('input-domain').value = '';
+        document.getElementById('input-category').value =
+            (selectedCategory && selectedCategory !== 'emergency_whitelist')
+                ? selectedCategory
+                : 'social_media';
+        document.getElementById('input-mode').value = 'blocked';
+        document.getElementById('input-notes').value = '';
+        formCard.classList.remove('hidden');
+        document.getElementById('input-domain').focus();
+    }
+
+    function openEditForm(rule) {
+        editingIdInput.value = String(rule.id);
+        document.getElementById('domain-form-title').textContent = 'Cập nhật luật: ' + rule.domain;
+        document.getElementById('input-domain').value = rule.domain;
+        document.getElementById('input-category').value = rule.category;
+        document.getElementById('input-mode').value = rule.is_whitelist
+            ? 'whitelist'
+            : (rule.is_blocked ? 'blocked' : 'allow');
+        document.getElementById('input-notes').value = rule.notes || '';
+        formCard.classList.remove('hidden');
+        document.getElementById('input-domain').focus();
+    }
+
+    function closeForm() {
+        formCard.classList.add('hidden');
+        editingIdInput.value = '';
+    }
+
+    async function quickToggleBlock(rule) {
+        const nextBlocked = !rule.is_blocked;
+        const res = await apiFetch('/api/v1/domains/' + rule.id, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ is_blocked: nextBlocked, is_whitelist: false })
+        });
+        if (!res.ok) {
+            showToast(await extractErrorMessage(res, 'Không thể đổi trạng thái'), 'error');
+            return;
+        }
+        showToast(
+            (nextBlocked ? 'Đã chặn ' : 'Đã bỏ chặn ') + rule.domain + '.',
+            'success'
+        );
+        await loadRules();
+    }
+
+    async function deleteRule(rule) {
+        if (!window.confirm('Xóa luật tên miền "' + rule.domain + '"?')) {
+            return;
+        }
+        const res = await apiFetch('/api/v1/domains/' + rule.id, { method: 'DELETE' });
+        if (!res.ok) {
+            showToast(await extractErrorMessage(res, 'Không thể xóa tên miền'), 'error');
+            return;
+        }
+        showToast('Đã xóa ' + rule.domain + '.', 'success');
+        await Promise.all([loadCategories(), loadRules()]);
+    }
+
+    ruleForm.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const rawDomain = document.getElementById('input-domain').value.trim();
+        if (rawDomain.includes('://') || rawDomain.includes('/') || rawDomain.includes('?')) {
+            showToast('Vi phạm NT2: Chỉ nhập FQDN thuần hoặc wildcard *.domain.com.', 'error');
+            return;
+        }
+        const mode = document.getElementById('input-mode').value;
+        const payload = {
+            domain: rawDomain,
+            category: document.getElementById('input-category').value,
+            is_blocked: mode === 'blocked',
+            is_whitelist: mode === 'whitelist',
+            notes: document.getElementById('input-notes').value.trim()
+        };
+        const editingId = editingIdInput.value;
+        const url = editingId ? '/api/v1/domains/' + encodeURIComponent(editingId) : '/api/v1/domains';
+        const method = editingId ? 'PUT' : 'POST';
+
+        const res = await apiFetch(url, {
+            method,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+            showToast(await extractErrorMessage(res, 'Lưu luật tên miền thất bại'), 'error');
+            return;
+        }
+        showToast(editingId ? 'Đã cập nhật luật tên miền.' : 'Đã thêm luật tên miền mới.', 'success');
+        closeForm();
+        await Promise.all([loadCategories(), loadRules()]);
+    });
+
+    document.getElementById('btn-seed-domains').addEventListener('click', async () => {
+        const res = await apiFetch('/api/v1/domains/seed', { method: 'POST' });
+        if (!res.ok) {
+            showToast(await extractErrorMessage(res, 'Nạp seed thất bại'), 'error');
+            return;
+        }
+        const data = await res.json();
+        showToast(
+            'Đã nạp mới ' + data.inserted + ' miền (bỏ qua ' + data.skipped + ' miền đã có). Tổng: ' + data.total_rules + '.',
+            'success'
+        );
+        await Promise.all([loadCategories(), loadRules()]);
+    });
+
+    document.getElementById('btn-toggle-add-domain').addEventListener('click', openAddForm);
+    document.getElementById('btn-cancel-domain-form').addEventListener('click', closeForm);
+    document.getElementById('btn-reset-domain-form').addEventListener('click', closeForm);
+    document.getElementById('btn-clear-filters').addEventListener('click', () => {
+        selectedCategory = '';
+        searchInput.value = '';
+        statusFilter.value = 'all';
+        loadCategories();
+        loadRules();
+    });
+
+    searchInput.addEventListener('input', () => {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(loadRules, 220);
+    });
+    statusFilter.addEventListener('change', loadRules);
+    ssChildSelect.addEventListener('change', loadSafeSearchForChild);
+    ssToggle.addEventListener('change', updateSafeSearchLabel);
+    ssSaveBtn.addEventListener('click', saveSafeSearch);
+
+    document.getElementById('logout-btn').addEventListener('click', async () => {
+        await apiFetch('/api/v1/auth/logout', { method: 'POST' });
+        sessionStorage.removeItem(TOKEN_KEY);
+        window.location.replace('/dashboard/login');
+    });
+
+    async function bootstrap() {
+        const meRes = await apiFetch('/api/v1/auth/me');
+        if (!meRes.ok) {
+            return;
+        }
+        const me = await meRes.json();
+        const emailBadge = document.getElementById('parent-email-badge');
+        emailBadge.textContent = me.email || '';
+        emailBadge.classList.remove('hidden');
+
+        const childRes = await apiFetch('/api/v1/policy/children');
+        ssChildSelect.textContent = '';
+        if (childRes.ok) {
+            const children = await childRes.json();
+            if (Array.isArray(children) && children.length > 0) {
+                children.forEach((child) => {
+                    const opt = document.createElement('option');
+                    opt.value = String(child.id);
+                    opt.textContent = child.name + ' (' + child.age + ' tuổi)';
+                    ssChildSelect.appendChild(opt);
+                });
+            }
+        }
+        await Promise.all([loadSafeSearchForChild(), loadCategories(), loadRules()]);
+    }
+
+    bootstrap();
+})();
+</script>
+{% endblock %}

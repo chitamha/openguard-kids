@@ -106,21 +106,22 @@ class TestSeedsComplianceNT2NT6:
     def test_test_domains_structure_and_counts(
         self, seed_data: dict[str, Any]
     ) -> None:
-        """Kiểm tra mảng phẳng test_domains: đúng 50 domain chia 5 nhóm."""
+        """Kiểm tra mảng phẳng test_domains: đúng 210 domain chia 6 nhóm."""
         td: list[dict[str, Any]] = seed_data.get("test_domains", [])
         assert isinstance(td, list), (
             "test_domains bắt buộc phải là mảng phẳng (list)"
         )
-        assert len(td) == 50, (
-            f"test_domains phải có đúng 50 miền, tìm thấy {len(td)}"
+        assert len(td) == 210, (
+            f"test_domains phải có đúng 210 miền, tìm thấy {len(td)}"
         )
 
         counts = Counter(entry["category"] for entry in td)
-        assert counts["education"] == 20
-        assert counts["kids_entertainment"] == 10
-        assert counts["social_media"] == 8
-        assert counts["online_games"] == 7
-        assert counts["doh_bypass"] == 5
+        assert counts["education"] == 45
+        assert counts["kids_entertainment"] == 30
+        assert counts["social_media"] == 35
+        assert counts["online_games"] == 35
+        assert counts["doh_bypass"] == 25
+        assert counts["harmful_content"] == 40
 
     def test_nt2_fqdn_only(self, seed_data: dict[str, Any]) -> None:
         """
@@ -190,14 +191,16 @@ class TestDNSProxyEngine:
         assert resp.rr[0].ttl == 60
 
     def test_sinkhole_response_aaaa_record(self, proxy: LocalDNSProxy) -> None:
-        """Kiểm tra DNS Sinkhole cho bản ghi IPv6 (AAAA): trả về NXDOMAIN."""
+        """Kiểm tra DNS Sinkhole cho bản ghi IPv6 (AAAA): trả về ::."""
         req = DNSRecord.question("tiktok.com", "AAAA")
         raw_resp = proxy.build_sinkhole(req)
         resp = DNSRecord.parse(raw_resp)
 
         assert resp.header.qr == 1
-        assert resp.header.rcode == RCODE.NXDOMAIN
-        assert len(resp.rr) == 0
+        assert resp.header.rcode == RCODE.NOERROR
+        assert len(resp.rr) == 1
+        assert str(resp.rr[0].rdata) == "::"
+        assert resp.rr[0].ttl == 60
 
     def test_safesearch_rewrite(self, proxy: LocalDNSProxy) -> None:
         """Kiểm tra Cưỡng chế SafeSearch CNAME Rewrite cho Google."""

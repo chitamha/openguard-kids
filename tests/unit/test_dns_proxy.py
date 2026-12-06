@@ -337,8 +337,9 @@ class TestDoHBlocker:
         raw_aaaa = blocker.handle_query(req_aaaa)
         assert raw_aaaa is not None
         resp_aaaa = DNSRecord.parse(raw_aaaa)
-        assert resp_aaaa.header.rcode == RCODE.NXDOMAIN
-        assert len(resp_aaaa.rr) == 0
+        assert resp_aaaa.header.rcode == RCODE.NOERROR
+        assert len(resp_aaaa.rr) == 1
+        assert str(resp_aaaa.rr[0].rdata) == "::"
 
         normal_req = DNSRecord.question("hcmus.edu.vn", "A")
         assert blocker.handle_query(normal_req) is None
@@ -649,7 +650,7 @@ class TestLocalDNSProxyUnit:
         assert str(doh_resp.rr[0].rdata) == "0.0.0.0"
         assert proxy.blocked_events[-1].reason == "doh_resolver"
 
-        # 3. Blacklist -> Sinkhole 0.0.0.0 (A) và NXDOMAIN (AAAA)
+        # 3. Blacklist -> Sinkhole 0.0.0.0 (A) và :: (AAAA)
         blocked_a = DNSRecord.parse(
             proxy.handle_packet(DNSRecord.question("m.tiktok.com", "A").pack())
         )
@@ -660,7 +661,8 @@ class TestLocalDNSProxyUnit:
                 DNSRecord.question("tiktok.com", "AAAA").pack()
             )
         )
-        assert blocked_aaaa.header.rcode == RCODE.NXDOMAIN
+        assert blocked_aaaa.header.rcode == RCODE.NOERROR
+        assert str(blocked_aaaa.rr[0].rdata) == "::"
 
         # 4. SafeSearch CNAME Rewrite (Bing / YouTube / DuckDuckGo)
         ss_resp = DNSRecord.parse(

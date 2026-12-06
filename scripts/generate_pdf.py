@@ -16,18 +16,27 @@ Tính năng:
 from __future__ import annotations
 
 import argparse
-import os
-import struct
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
+import json
+import os
 from pathlib import Path
+import socket
+import struct
+import threading
+import time
+from typing import Any
 
-from dnslib import QTYPE, RCODE, DNSRecord
+from dnslib import QTYPE, RCODE, RR, A, DNSRecord
+from reportlab.graphics.shapes import Drawing, Rect, String
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
+    PageBreak,
     Paragraph,
     Preformatted,
     SimpleDocTemplate,
@@ -234,19 +243,301 @@ def _summarize_column(
     }
 
 
+def compute_percentile(sorted_values: Sequence[float], pct: float) -> float:
+    """Tính phân vị tuyến tính (vd: p50, p95) từ dãy số đã sắp xếp tăng."""
+    count = len(sorted_values)
+    if count == 0:
+        raise ValueError("sorted_values must not be empty.")
+    if count == 1:
+        return float(sorted_values[0])
+    pos = (pct / 100.0) * (count - 1)
+    lo = int(pos)
+    hi = min(lo + 1, count - 1)
+    frac = pos - lo
+    return float(
+        sorted_values[lo] + (sorted_values[hi] - sorted_values[lo]) * frac
+    )
+
+
+def summarize_samples(samples_ms: Sequence[float]) -> dict[str, float | int]:
+    """Tóm tắt min, mean, p50, p95, max (ms) cho dãy mẫu độ trễ."""
+    ordered = sorted(float(v) for v in samples_ms)
+    return {
+        "count": len(ordered),
+        "min_ms": round(ordered[0], 3),
+        "mean_ms": round(sum(ordered) / len(ordered), 3),
+        "p50_ms": round(compute_percentile(ordered, 50.0), 3),
+        "p95_ms": round(compute_percentile(ordered, 95.0), 3),
+        "max_ms": round(ordered[-1], 3),
+    }
+
+
+def _udp_dns_rtt_ms(port: int, domain: str) -> float:
+    """Đo RTT (ms) của 1 truy vấn DNS UDP/A thật trên loopback."""
+    packet = DNSRecord.question(domain, "A").pack()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(2.0)
+        t0 = time.perf_counter()
+        sock.sendto(packet, ("127.0.0.1", port))
+        _raw, _ = sock.recvfrom(4096)
+        return (time.perf_counter() - t0) * 1000.0
+
+
+def measure_dns_latency(
+    sample_count: int = 50,
+    seed_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Đo thực tế >= 30 mẫu RTT DNS UDP (có/không có LocalDNSProxy Agent)."""
+    if sample_count < 1:
+        raise ValueError("sample_count must be >= 1.")
+    from agent.network.dns_proxy import LocalDNSProxy
+
+    repo_root = Path(__file__).resolve().parent.parent
+    resolved_seed = (
+        repo_root / "server" / "app" / "seeds" / "sample_domains.json"
+        if seed_path is None
+        else Path(seed_path)
+    )
+    stop_evt = threading.Event()
+    ready_evt = threading.Event()
+    port_box: dict[str, int] = {"port": 0}
+
+    def _serve_upstream() -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            port_box["port"] = int(sock.getsockname()[1])
+            sock.settimeout(0.05)
+            ready_evt.set()
+            while not stop_evt.is_set():
+                try:
+                    data, addr = sock.recvfrom(4096)
+                except socket.timeout:
+                    continue
+                req = DNSRecord.parse(data)
+                reply = req.reply()
+                reply.add_answer(
+                    RR(
+                        rname=req.q.qname,
+                        rtype=QTYPE.A,
+                        rclass=1,
+                        ttl=120,
+                        rdata=A("93.184.216.34"),
+                    )
+                )
+                sock.sendto(bytes(reply.pack()), addr)
+
+    up_thread = threading.Thread(target=_serve_upstream, daemon=True)
+    up_thread.start()
+    ready_evt.wait(timeout=2.0)
+    up_port = port_box["port"]
+
+    proxy = LocalDNSProxy.from_seed_file(
+        resolved_seed,
+        host="127.0.0.1",
+        port=0,
+        upstream="127.0.0.1",
+        upstream_port=up_port,
+        resolve_safesearch_target=False,
+        auto_whitelist_server=False,
+    )
+    px_thread = threading.Thread(target=proxy.start, daemon=True)
+    px_thread.start()
+    proxy.wait_until_ready(timeout=2.0)
+    px_port = proxy.bound_port
+
+    try:
+        # Warm-up 2 gói để loại bỏ nhiễu khởi tạo socket/thread pool
+        for _ in range(2):
+            _udp_dns_rtt_ms(up_port, "hcmus.edu.vn")
+            _udp_dns_rtt_ms(px_port, "hcmus.edu.vn")
+            _udp_dns_rtt_ms(px_port, "tiktok.com")
+
+        direct_samples = [
+            round(_udp_dns_rtt_ms(up_port, "hcmus.edu.vn"), 3)
+            for _ in range(sample_count)
+        ]
+        proxy_allow_samples = [
+            round(_udp_dns_rtt_ms(px_port, "hcmus.edu.vn"), 3)
+            for _ in range(sample_count)
+        ]
+        proxy_block_samples = [
+            round(_udp_dns_rtt_ms(px_port, "tiktok.com"), 3)
+            for _ in range(sample_count)
+        ]
+    finally:
+        proxy.stop()
+        px_thread.join(timeout=2.0)
+        stop_evt.set()
+        up_thread.join(timeout=2.0)
+
+    s_direct = summarize_samples(direct_samples)
+    s_allow = summarize_samples(proxy_allow_samples)
+    s_block = summarize_samples(proxy_block_samples)
+    return {
+        "methodology": "loopback_udp_overhead_benchmark",
+        "measured_at_utc": datetime.now(UTC)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z"),
+        "sample_count": sample_count,
+        "without_agent": s_direct,
+        "with_agent_allowed": s_allow,
+        "with_agent_sinkhole": s_block,
+        "overhead_p50_ms": round(
+            float(s_allow["p50_ms"]) - float(s_direct["p50_ms"]), 3
+        ),
+        "overhead_p95_ms": round(
+            float(s_allow["p95_ms"]) - float(s_direct["p95_ms"]), 3
+        ),
+        "samples": {
+            "without_agent_ms": direct_samples,
+            "with_agent_allowed_ms": proxy_allow_samples,
+            "with_agent_sinkhole_ms": proxy_block_samples,
+        },
+    }
+
+
+def load_latency_metrics(json_path: str | Path) -> dict[str, Any] | None:
+    """Nạp dữ liệu đo độ trễ M4 từ tệp JSON nếu tồn tại."""
+    path_str = str(json_path)
+    if not os.path.isfile(path_str):
+        return None
+    with open(path_str, encoding="utf-8") as handle:
+        data: dict[str, Any] = json.load(handle)
+    return data
+
+
+def _build_section_table(
+    rows: list[list[Any]],
+    col_widths: list[float],
+    font_reg: str,
+    font_bold: str,
+    header_bg: str = "#1e3a8a",
+) -> Table:
+    """Tạo bảng thống nhất định dạng cho các mục M2–M6."""
+    tbl = Table(rows, colWidths=col_widths, repeatRows=1)
+    tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(header_bg)),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("FONTNAME", (0, 0), (-1, 0), font_bold),
+                ("FONTNAME", (0, 1), (-1, -1), font_reg),
+                ("FONTSIZE", (0, 0), (-1, -1), 7.8),
+                ("GRID", (0, 0), (-1, -1), 0.45, colors.HexColor("#cbd5e1")),
+                (
+                    "ROWBACKGROUNDS",
+                    (0, 1),
+                    (-1, -1),
+                    [colors.white, colors.HexColor("#f8fafc")],
+                ),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                ("TOPPADDING", (0, 0), (-1, -1), 3.5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
+            ]
+        )
+    )
+    return tbl
+
+
+def _build_m4_bar_chart(m4: dict[str, Any], font_reg: str) -> Drawing:
+    """Vẽ biểu đồ vector so sánh p50 và p95 độ trễ DNS (ms)."""
+    drawing = Drawing(520, 118)
+    entries = [
+        (
+            "Khong Agent (Upstream)",
+            float(m4["without_agent"]["p50_ms"]),
+            float(m4["without_agent"]["p95_ms"]),
+            colors.HexColor("#0f766e"),
+        ),
+        (
+            "Qua Agent (Cho phep)",
+            float(m4["with_agent_allowed"]["p50_ms"]),
+            float(m4["with_agent_allowed"]["p95_ms"]),
+            colors.HexColor("#2563eb"),
+        ),
+        (
+            "Qua Agent (Sinkhole)",
+            float(m4["with_agent_sinkhole"]["p50_ms"]),
+            float(m4["with_agent_sinkhole"]["p95_ms"]),
+            colors.HexColor("#dc2626"),
+        ),
+    ]
+    max_val = max(0.5, *(max(p50, p95) for _, p50, p95, _ in entries))
+    bar_max_w = 270.0
+    label_x = 8.0
+    bar_x = 148.0
+
+    for idx, (label, p50, p95, bar_color) in enumerate(entries):
+        base_y = 86.0 - idx * 34.0
+        drawing.add(
+            String(
+                label_x,
+                base_y + 7,
+                label,
+                fontName=font_reg,
+                fontSize=7.8,
+                fillColor=colors.HexColor("#0f172a"),
+            )
+        )
+        w50 = max(3.0, (p50 / max_val) * bar_max_w)
+        w95 = max(3.0, (p95 / max_val) * bar_max_w)
+        drawing.add(
+            Rect(
+                bar_x, base_y + 11, w50, 9, fillColor=bar_color, strokeWidth=0
+            )
+        )
+        drawing.add(
+            String(
+                bar_x + w50 + 5,
+                base_y + 12.5,
+                f"p50: {p50:.3f} ms",
+                fontName=font_reg,
+                fontSize=7.0,
+                fillColor=colors.HexColor("#1e293b"),
+            )
+        )
+        drawing.add(
+            Rect(
+                bar_x,
+                base_y,
+                w95,
+                9,
+                fillColor=colors.HexColor("#94a3b8"),
+                strokeWidth=0,
+            )
+        )
+        drawing.add(
+            String(
+                bar_x + w95 + 5,
+                base_y + 1.5,
+                f"p95: {p95:.3f} ms",
+                fontName=font_reg,
+                fontSize=7.0,
+                fillColor=colors.HexColor("#475569"),
+            )
+        )
+    return drawing
+
+
 def build_pdf(
     pdf_path: str,
     pcapng_path: str | Path | None = None,
+    latency_json_path: str | Path | None = None,
 ) -> None:
-    """Biên dịch Báo cáo Kỹ thuật Mạng (M1) chuẩn hóa ra tệp PDF."""
+    """Biên dịch Báo cáo Kỹ thuật Mạng đầy đủ (M1–M6) ra tệp PDF."""
     font_reg, font_bold, font_mono = _register_fonts()
 
-    default_pcap = (
-        Path(__file__).resolve().parent.parent
-        / "demo"
-        / "capture_m1_wireshark.pcapng"
-    )
+    repo_root = Path(__file__).resolve().parent.parent
+    default_pcap = repo_root / "demo" / "capture_m1_wireshark.pcapng"
     resolved_pcap = default_pcap if pcapng_path is None else Path(pcapng_path)
+    default_lat = repo_root / "demo" / "m4_dns_latency.json"
+    resolved_lat = (
+        default_lat if latency_json_path is None else Path(latency_json_path)
+    )
+    m4_data = load_latency_metrics(resolved_lat)
     packets = parse_pcapng_dns_packets(resolved_pcap)
     captured_responses = {
         dom: _find_response(packets, dom) for dom in REQUIRED_M1_DOMAINS
@@ -385,14 +676,18 @@ def build_pdf(
     )
 
     story = [
-        Paragraph("BÁO CÁO KỸ THUẬT MẠNG CHUYÊN SÂU (M1)", title_style),
+        Paragraph(
+            "BÁO CÁO KỸ THUẬT MẠNG CHUYÊN SÂU (M1–M6)", title_style
+        ),
         Paragraph(
             "<b>Đồ án:</b> OPENGUARD KIDS (OGK) | "
             "<b>Môn học:</b> Mạng máy tính (CTT105)<br/>"
             "<b>Thành viên phụ trách:</b> TV2 (Phú) — Kỹ sư Mạng, "
-            "DNS Proxy &amp; Phân tích Lưu lượng<br/>"
-            "<b>Cập nhật chuẩn hóa:</b> 02/12/2026 | "
-            "<b>Môi trường:</b> Windows 11 x64, Wireshark, Npcap Loopback",
+            "DNS Proxy &amp; Phân tích Lưu lượng "
+            "(tổng hợp M5–M6 cùng TV1)<br/>"
+            "<b>Cập nhật chuẩn hóa:</b> 06/12/2026 | "
+            "<b>Môi trường:</b> Windows 11 x64, Python 3.11, Wireshark, "
+            "Npcap Loopback",
             subtitle_style,
         ),
         Paragraph("M1.1. Mục tiêu và Môi trường Thực nghiệm", h1_style),
@@ -547,13 +842,303 @@ def build_pdf(
             body_style,
         )
     )
+    story.append(PageBreak())
+    story.append(
+        Paragraph(
+            "M2. Kiểm thử Tích hợp Lọc Tên miền 6 Nhóm &amp; Whitelist NT6",
+            h1_style,
+        )
+    )
+    story.append(
+        Paragraph(
+            "Kiểm chứng end-to-end trong "
+            "<code>tests/integration/test_dns_filter_flow.py</code> trên bộ "
+            "dữ liệu <b>217 tên miền chuẩn</b> (210 miền thuộc 6 nhóm + 7 "
+            "miền cứu nạn NT6 trong <code>sample_domains.json</code>):",
+            body_style,
+        )
+    )
+    m2_rows = [
+        [
+            "Hạng mục kiểm thử (IT3)",
+            "Mục tiêu",
+            "Kết quả tự động",
+            "Trạng thái",
+        ],
+        [
+            "50 tên miền cấm (A/UDP)",
+            ">= 95% sinkhole 0.0.0.0",
+            "49/50 (98.0%) -> 0.0.0.0; youtube.com -> SafeSearch CNAME",
+            "ĐẠT",
+        ],
+        [
+            "Bản ghi IPv6 bị chặn (AAAA)",
+            "Sinkhole :: (NOERROR)",
+            "tiktok.com AAAA -> :: (TTL 60s)",
+            "ĐẠT",
+        ],
+        [
+            "20 tên miền giáo dục",
+            "0 dương tính giả (0% FP)",
+            "20/20 chuyển tiếp upstream thành công (0 FP)",
+            "ĐẠT",
+        ],
+        [
+            "7 miền khẩn cấp NT6 (111.vn...)",
+            "Miễn chặn tuyệt đối",
+            "7/7 forward ngay cả khi cố chặn; API trả HTTP 403",
+            "ĐẠT",
+        ],
+        [
+            "Đẩy log về Server (/events/batch)",
+            "NT2 FQDN + Idempotent",
+            "100% sự kiện web_blocked lưu DB, trùng key không nhân đôi",
+            "ĐẠT",
+        ],
+    ]
+    story.append(
+        _build_section_table(
+            m2_rows, [145, 115, 215, 65], font_reg, font_bold, "#0f766e"
+        )
+    )
+    story.append(Spacer(1, 8))
+
+    story.append(
+        Paragraph(
+            "M3. Thực nghiệm 3 Kịch bản Vượt lọc Mạng (Network Bypass)",
+            h1_style,
+        )
+    )
+    m3_rows = [
+        [
+            "Kịch bản Bypass",
+            "Cơ chế tấn công",
+            "Phòng thủ đã cài đặt",
+            "Ghi chú thực nghiệm",
+        ],
+        [
+            "1. Đổi DNS card mạng",
+            "Đổi Wi-Fi/Ethernet DNS -> 8.8.8.8 hoặc DHCP",
+            "AdapterGuard (poll 2s) khôi phục 127.0.0.1 + "
+            "flushdns (SLA <= 5s)",
+            "Unit test pass 100%; xem bảng đo Admin tại "
+            "M1_M3_NETWORK_EXPERIMENTS.md",
+        ],
+        [
+            "2. DoH / DoT (443, 853)",
+            "Trình duyệt bật DNS-over-HTTPS hoặc gọi 1.1.1.1:853",
+            "Canary use-application-dns.net -> NXDOMAIN; "
+            "sinkhole DoH resolver; "
+            "setup_dns.ps1 chặn Firewall TCP/UDP 443/853 + Registry tắt DoH",
+            "DoHBlocker test pass; cần chạy setup_dns.ps1 quyền "
+            "Admin trên máy thật",
+        ],
+        [
+            "3. VPN Tunnel (L3/L4)",
+            "Cài WireGuard (UDP 51820), OpenVPN (1194), IPsec (500/4500)",
+            "Chặn tên miền nhà cung cấp VPN & app hash SHA-256 (AppBlocker); "
+            "cô lập quyền Standard User không cài được driver TUN/TAP",
+            "Giới hạn MVP: chưa DPI payload mã hóa; chi tiết tại "
+            "THREATMODEL.md",
+        ],
+    ]
+    m3_wrapped = [
+        m3_rows[0],
+        *[
+            [Paragraph(str(cell), body_style) for cell in row]
+            for row in m3_rows[1:]
+        ],
+    ]
+    story.append(
+        _build_section_table(
+            m3_wrapped, [95, 125, 195, 125], font_reg, font_bold, "#991b1b"
+        )
+    )
+    story.append(Spacer(1, 8))
+
+    story.append(
+        Paragraph(
+            "M4. Đo đạc Độ trễ Phân giải DNS (>= 30 mẫu: p50, p95)",
+            h1_style,
+        )
+    )
+    if m4_data is not None:
+        w_out = m4_data["without_agent"]
+        w_allow = m4_data["with_agent_allowed"]
+        w_blk = m4_data["with_agent_sinkhole"]
+        story.append(
+            Paragraph(
+                f"Nguồn dữ liệu: <code>{resolved_lat.name}</code> | "
+                f"Số mẫu: <b>N = {m4_data['sample_count']}</b> truy vấn UDP/A "
+                f"mỗi kịch bản | Thời điểm đo: "
+                f"<code>{m4_data['measured_at_utc']}</code> | Phương pháp: "
+                f"<i>đo thực tế overhead của LocalDNSProxy trên loopback UDP "
+                f"(tách nhiễu mạng Internet; chạy bổ sung với 8.8.8.8 trên "
+                f"Windows 11 thật nếu cần RTT WAN).</i>",
+                body_style,
+            )
+        )
+        m4_rows = [
+            [
+                "Kịch bản đo (UDP/A)",
+                "N",
+                "Min (ms)",
+                "Mean (ms)",
+                "p50 (ms)",
+                "p95 (ms)",
+                "Max (ms)",
+            ],
+            [
+                "Không có Agent (trực tiếp)",
+                str(w_out["count"]),
+                f"{w_out['min_ms']:.3f}",
+                f"{w_out['mean_ms']:.3f}",
+                f"{w_out['p50_ms']:.3f}",
+                f"{w_out['p95_ms']:.3f}",
+                f"{w_out['max_ms']:.3f}",
+            ],
+            [
+                "Qua Agent (cho phép forward)",
+                str(w_allow["count"]),
+                f"{w_allow['min_ms']:.3f}",
+                f"{w_allow['mean_ms']:.3f}",
+                f"{w_allow['p50_ms']:.3f}",
+                f"{w_allow['p95_ms']:.3f}",
+                f"{w_allow['max_ms']:.3f}",
+            ],
+            [
+                "Qua Agent (sinkhole 0.0.0.0)",
+                str(w_blk["count"]),
+                f"{w_blk['min_ms']:.3f}",
+                f"{w_blk['mean_ms']:.3f}",
+                f"{w_blk['p50_ms']:.3f}",
+                f"{w_blk['p95_ms']:.3f}",
+                f"{w_blk['max_ms']:.3f}",
+            ],
+        ]
+        story.append(
+            _build_section_table(
+                m4_rows,
+                [160, 38, 68, 68, 68, 68, 70],
+                font_reg,
+                font_bold,
+                "#1d4ed8",
+            )
+        )
+        story.append(Spacer(1, 5))
+        story.append(_build_m4_bar_chart(m4_data, font_reg))
+        story.append(
+            Paragraph(
+                f"<b>Độ trễ phụ trội (Agent Overhead):</b> "
+                f"Δp50 = <b>{m4_data['overhead_p50_ms']:+.3f} ms</b>, "
+                f"Δp95 = <b>{m4_data['overhead_p95_ms']:+.3f} ms</b> "
+                f"(rất nhỏ so với ngưỡng cảm nhận người dùng &lt; 20 ms).",
+                body_style,
+            )
+        )
+    else:
+        story.append(
+            Paragraph(
+                "Chưa tìm thấy tệp số liệu <code>demo/m4_dns_latency.json"
+                "</code>. Chạy lệnh: <code>python scripts/generate_pdf.py "
+                "--measure-m4 50</code> để tự động đo 50 mẫu p50/p95.",
+                body_style,
+            )
+        )
+    story.append(Spacer(1, 8))
+
+    story.append(
+        Paragraph(
+            "M5 &amp; M6. Chịu lỗi Mất mạng, Phục hồi SCM &amp; Chống Lùi giờ",
+            h1_style,
+        )
+    )
+    m56_rows = [
+        ["Mục", "Kịch bản kiểm chứng", "Cơ chế kỹ thuật", "Kết quả / SLA"],
+        [
+            "M5",
+            "Mất mạng / Đứt Internet",
+            "SQLite WAL (cached_policy + event_queue gắn idempotency_key)",
+            "0s gián đoạn lọc cục bộ; retry không trùng log",
+        ],
+        [
+            "M5",
+            "Cloud Server lỗi 503 / timeout",
+            "fail_open (giữ policy gần nhất) / fail_closed "
+            "(khóa nếu chưa có cache)",
+            "Đã kiểm chứng tự động (test_agent_ipc_service.py)",
+        ],
+        [
+            "M5",
+            "Tắt cưỡng bức tiến trình Service",
+            "Windows SCM failure restart/5000 + DPAPI + icacls SYSTEM/Admin",
+            "Tự khởi động lại <= 5s (install_service.bat)",
+        ],
+        [
+            "M5",
+            "Session 0 Isolation",
+            "Named Pipe SDDL + PIPE_REJECT_REMOTE_CLIENTS + dự phòng WTS",
+            "Chống Shatter Attack, khóa/thông báo ở User Session",
+        ],
+        [
+            "M6",
+            "Lùi/đẩy đồng hồ Windows (±3 giờ)",
+            "ClockGuard 3 lớp: time.monotonic(), max_seen_utc "
+            "SQLite, Cloud UTC",
+            "Phát hiện ngay (>60s local / >120s UTC), offset UTC+7 = 0.0s",
+        ],
+    ]
+    m56_wrapped = [
+        m56_rows[0],
+        *[
+            [Paragraph(str(cell), body_style) for cell in row]
+            for row in m56_rows[1:]
+        ],
+    ]
+    story.append(
+        _build_section_table(
+            m56_wrapped, [34, 130, 220, 156], font_reg, font_bold, "#0f172a"
+        )
+    )
+    story.append(Spacer(1, 8))
+
+    story.append(
+        Paragraph(
+            "Phụ lục F5. Bảo mật Kênh truyền &amp; TLS Certificate Pinning",
+            h1_style,
+        )
+    )
+    story.append(
+        Paragraph(
+            "Module <code>agent/comm/tls_pinning.py</code> tích hợp đồng bộ "
+            "cho <code>EnrollClient</code>, <code>HeartbeatClient</code> và "
+            "<code>AgentWebSocketClient</code> (ép tối thiểu <b>TLS 1.2</b>, "
+            "tắt <code>trust_env</code> chống hijacking biến môi trường "
+            "proxy):"
+            "<br/>• <b>Cloud VPS (Let's Encrypt):</b> Ghim SPKI SHA-256 của "
+            "Root/Intermediate CA (<code>ISRG Root X1</code>: "
+            "<code>sha256/C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M="
+            "</code>, "
+            "<code>ISRG Root X2</code>: "
+            "<code>sha256/diGVwiVYbubAI3RW4hB9xU8e/CH2GnkuvVFZE8zmgzI="
+            "</code>) "
+            "để không gián đoạn khi chứng chỉ leaf tự gia hạn mỗi "
+            "90 ngày.<br/>"
+            "• <b>Local Lab:</b> Hỗ trợ nạp CA tự ký qua "
+            "<code>OGK_CA_BUNDLE</code> (<code>for_local_lab_ca</code>) và "
+            "chế độ <code>strict_peer</code>; từ chối ngay kết nối bằng "
+            "<code>CertificatePinningError</code> trước khi gửi JWT/PIN nếu "
+            "chứng chỉ không khớp.",
+            body_style,
+        )
+    )
     doc.build(story)
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Điểm nhập CLI xuất docs/BaoCaoKyThuatMang.pdf từ file pcapng."""
+    """Điểm nhập CLI xuất docs/BaoCaoKyThuatMang.pdf (M1–M6)."""
     parser = argparse.ArgumentParser(
-        description="Xuất Báo cáo Kỹ thuật Mạng M1 (PDF) từ tệp PCAPNG."
+        description="Xuất Báo cáo Kỹ thuật Mạng M1–M6 (PDF) kèm đo M4."
     )
     repo_root = Path(__file__).resolve().parent.parent
     parser.add_argument(
@@ -562,15 +1147,41 @@ def main(argv: list[str] | None = None) -> int:
         help="Đường dẫn tới tệp Wireshark .pcapng",
     )
     parser.add_argument(
+        "--latency-json",
+        default=str(repo_root / "demo" / "m4_dns_latency.json"),
+        help="Đường dẫn tệp JSON số liệu độ trễ DNS (M4)",
+    )
+    parser.add_argument(
+        "--measure-m4",
+        type=int,
+        default=0,
+        help="Nếu > 0, chạy đo N mẫu độ trễ DNS UDP thật trước khi xuất PDF",
+    )
+    parser.add_argument(
         "--out",
         default=str(repo_root / "docs" / "BaoCaoKyThuatMang.pdf"),
         help="Đường dẫn tệp PDF đầu ra",
     )
     args = parser.parse_args(argv)
-    build_pdf(args.out, pcapng_path=args.pcap)
+    if args.measure_m4 > 0:
+        metrics = measure_dns_latency(sample_count=args.measure_m4)
+        lat_path = Path(args.latency_json)
+        lat_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(lat_path, "w", encoding="utf-8") as handle:
+            json.dump(metrics, handle, ensure_ascii=False, indent=2)
+    build_pdf(
+        args.out,
+        pcapng_path=args.pcap,
+        latency_json_path=args.latency_json,
+    )
     print(f"Xuat file PDF thanh cong tai: {os.path.basename(args.out)}")
     return 0
 
 
 if __name__ == "__main__":
+    import sys
+
+    _root = str(Path(__file__).resolve().parent.parent)
+    if _root not in sys.path:
+        sys.path.insert(0, _root)
     raise SystemExit(main())

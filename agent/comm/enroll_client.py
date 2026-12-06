@@ -25,6 +25,10 @@ from typing import Any
 
 import requests
 
+from agent.comm.tls_pinning import (
+    TlsPinningConfig,
+    build_pinned_requests_session,
+)
 from agent.core.config import (
     AgentConfig,
     AgentConfigManager,
@@ -149,6 +153,7 @@ class EnrollClient:
         http_post: Callable[..., Any] | None = None,
         timeout_sec: float = DEFAULT_REQUEST_TIMEOUT_SEC,
         verify_tls: bool = True,
+        tls_config: TlsPinningConfig | None = None,
         fingerprint_fn: Callable[[], str] = compute_device_fingerprint,
         hostname_fn: Callable[[], str] = socket.gethostname,
         os_version_fn: Callable[[], str] = default_os_version,
@@ -159,9 +164,15 @@ class EnrollClient:
         self._config_manager = (
             AgentConfigManager() if config_manager is None else config_manager
         )
+        self._custom_http_post = http_post is not None
         self._http_post = requests.post if http_post is None else http_post
         self._timeout_sec = float(timeout_sec)
-        self._verify_tls = bool(verify_tls)
+        self._tls_config = tls_config
+        self._verify_tls = (
+            tls_config.verify_tls
+            if tls_config is not None
+            else bool(verify_tls)
+        )
         self._fingerprint_fn = fingerprint_fn
         self._hostname_fn = hostname_fn
         self._os_version_fn = os_version_fn
@@ -173,12 +184,24 @@ class EnrollClient:
     ) -> dict[str, Any]:
         """Gửi POST JSON an toàn tới Cloud VPS / Local Server."""
         try:
-            resp = self._http_post(
-                url,
-                json=dict(payload),
-                timeout=self._timeout_sec,
-                verify=self._verify_tls,
-            )
+            if (
+                not self._custom_http_post
+                and self._tls_config is not None
+                and self._tls_config.has_custom_tls
+            ):
+                with build_pinned_requests_session(self._tls_config) as sess:
+                    resp = sess.post(
+                        url,
+                        json=dict(payload),
+                        timeout=self._timeout_sec,
+                    )
+            else:
+                resp = self._http_post(
+                    url,
+                    json=dict(payload),
+                    timeout=self._timeout_sec,
+                    verify=self._verify_tls,
+                )
         except (requests.RequestException, OSError) as exc:
             raise EnrollmentError(
                 f"Cannot reach server ({url}): {exc}",

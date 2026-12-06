@@ -1,0 +1,472 @@
+{% extends "base.html" %}
+
+{% block title %}Báo cáo &amp; Biểu đồ — OpenGuard Kids{% endblock %}
+
+{% block nav %}
+<nav class="topbar-nav" aria-label="Điều hướng chính">
+    <a href="/dashboard" class="nav-link">Tổng quan</a>
+    <a href="/dashboard/reports" class="nav-link active" aria-current="page">Báo cáo</a>
+    <a href="/dashboard/domains" class="nav-link">Tên miền</a>
+</nav>
+{% endblock %}
+
+{% block header_actions %}
+<span id="parent-email-badge" class="pill pill-neutral hidden"></span>
+<button type="button" id="logout-btn" class="btn btn-outline btn-sm">Đăng xuất</button>
+{% endblock %}
+
+{% block content %}
+<div class="dashboard-shell">
+    <!-- Thanh lọc hồ sơ, chu kỳ & nút xuất báo cáo -->
+    <section class="card child-bar-card">
+        <div class="child-bar-top">
+            <div>
+                <h2>Báo cáo Thống kê Hoạt động (F3)</h2>
+                <p class="muted">
+                    Tổng hợp thời lượng theo ngày/tuần, Top 10 ứng dụng, Top 10 tên miền và lượt chặn chuẩn NT2.
+                </p>
+            </div>
+            <div class="report-controls">
+                <select id="report-child-select" class="select-input" aria-label="Chọn hồ sơ trẻ">
+                    <option value="">-- Đang tải hồ sơ --</option>
+                </select>
+                <div class="segmented-group" role="group" aria-label="Khoảng thời gian">
+                    <button type="button" class="seg-btn" data-days="1" data-period="day">1 ngày</button>
+                    <button type="button" class="seg-btn active" data-days="" data-period="week">7 ngày</button>
+                    <button type="button" class="seg-btn" data-days="30" data-period="week">30 ngày</button>
+                </div>
+                <input id="report-date-input" type="date" class="select-input date-input" aria-label="Ngày mốc UTC">
+                <button type="button" id="btn-refresh-report" class="btn btn-outline">Làm mới</button>
+                <button type="button" id="btn-export-csv" class="btn btn-secondary">Xuất CSV</button>
+                <button type="button" id="btn-export-pdf" class="btn btn-primary">Xuất PDF</button>
+            </div>
+        </div>
+        <div class="nt2-strip">
+            <strong>Minh bạch NT2:</strong>
+            <span>Chỉ tổng hợp tên tệp thực thi &amp; tên miền FQDN thuần — không lưu URL chi tiết, tiêu đề cửa sổ, phím gõ hay ảnh chụp màn hình.</span>
+            <span id="report-range-badge" class="pill pill-info">--</span>
+        </div>
+    </section>
+
+    <div id="reports-empty-state" class="card empty-state hidden">
+        <h3>Chưa có hồ sơ trẻ em nào</h3>
+        <p class="muted">
+            Hãy quay lại <a href="/dashboard">Bảng điều khiển</a> để tạo hồ sơ con và ghép đôi Windows Agent trước khi xem báo cáo.
+        </p>
+    </div>
+
+    <div id="reports-workspace" class="reports-workspace hidden">
+        <!-- 4 KPI chính -->
+        <section class="kpi-grid" aria-label="Chỉ số tổng quan">
+            <article class="card kpi-card">
+                <span class="kpi-label">Tổng thời lượng</span>
+                <strong id="kpi-total-minutes" class="kpi-value tabular-nums">0 phút</strong>
+                <small id="kpi-limit-meta" class="muted">Hạn mức: --</small>
+            </article>
+            <article class="card kpi-card">
+                <span class="kpi-label">Trung bình / ngày</span>
+                <strong id="kpi-avg-minutes" class="kpi-value tabular-nums">0 phút</strong>
+                <small id="kpi-days-meta" class="muted">Chu kỳ: 7 ngày</small>
+            </article>
+            <article class="card kpi-card kpi-danger">
+                <span class="kpi-label">Tổng lượt bị chặn</span>
+                <strong id="kpi-total-blocked" class="kpi-value tabular-nums">0</strong>
+                <small id="kpi-blocked-split" class="muted">Web: 0 | Ứng dụng: 0</small>
+            </article>
+            <article class="card kpi-card kpi-teal">
+                <span class="kpi-label">Tổng sự kiện NT2</span>
+                <strong id="kpi-total-events" class="kpi-value tabular-nums">0</strong>
+                <small class="muted">Tự xóa sau {{ retention_days | default(90) }} ngày</small>
+            </article>
+        </section>
+
+        <!-- Lưới biểu đồ Chart.js responsive -->
+        <section class="charts-grid">
+            <article class="card chart-card chart-card-wide">
+                <div class="card-header">
+                    <div>
+                        <h3>Thời lượng sử dụng &amp; Lượt chặn theo ngày</h3>
+                        <small class="muted">Đường nét đứt thể hiện hạn mức ngày thường (UTC).</small>
+                    </div>
+                </div>
+                <div class="chart-stage chart-stage-tall">
+                    <canvas id="chart-daily-usage" aria-label="Biểu đồ thời lượng theo ngày"></canvas>
+                </div>
+            </article>
+
+            <article class="card chart-card">
+                <div class="card-header">
+                    <div>
+                        <h3>Tỉ lệ lượt chặn</h3>
+                        <small class="muted">DNS Sinkhole (Web) vs SHA-256 (App)</small>
+                    </div>
+                </div>
+                <div class="chart-stage chart-stage-tall">
+                    <canvas id="chart-blocked-breakdown" aria-label="Biểu đồ tỉ lệ lượt chặn"></canvas>
+                </div>
+            </article>
+
+            <article class="card chart-card">
+                <div class="card-header">
+                    <div>
+                        <h3>Top 10 Ứng dụng sử dụng nhiều</h3>
+                        <small class="muted">Theo tổng thời lượng hoạt động (phút)</small>
+                    </div>
+                </div>
+                <div class="chart-stage">
+                    <canvas id="chart-top-apps" aria-label="Biểu đồ Top 10 ứng dụng"></canvas>
+                </div>
+            </article>
+
+            <article class="card chart-card">
+                <div class="card-header">
+                    <div>
+                        <h3>Top 10 Tên miền ghi nhận</h3>
+                        <small class="muted">FQDN thuần (chuẩn NT2)</small>
+                    </div>
+                </div>
+                <div class="chart-stage">
+                    <canvas id="chart-top-domains" aria-label="Biểu đồ Top 10 tên miền"></canvas>
+                </div>
+            </article>
+        </section>
+
+        <!-- Bảng chi tiết Top 10 -->
+        <section class="tables-grid">
+            <article class="card">
+                <div class="card-header">
+                    <h3>Chi tiết Top 10 Ứng dụng</h3>
+                </div>
+                <div class="table-scroll">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>Tên tệp thực thi</th>
+                                <th class="num">Phút</th>
+                                <th class="num">Sự kiện</th>
+                                <th class="num">Bị chặn</th>
+                            </tr>
+                        </thead>
+                        <tbody id="tbody-top-apps"></tbody>
+                    </table>
+                </div>
+            </article>
+
+            <article class="card">
+                <div class="card-header">
+                    <h3>Chi tiết Top 10 Tên miền</h3>
+                </div>
+                <div class="table-scroll">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>FQDN</th>
+                                <th class="num">Phút</th>
+                                <th class="num">Sự kiện</th>
+                                <th class="num">Bị chặn</th>
+                            </tr>
+                        </thead>
+                        <tbody id="tbody-top-domains"></tbody>
+                    </table>
+                </div>
+            </article>
+
+            <article class="card table-card-full">
+                <div class="card-header">
+                    <h3>Top 10 Tên miền bị chặn (DNS Sinkhole 0.0.0.0 / ::)</h3>
+                </div>
+                <div class="table-scroll">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>Tên miền bị chặn</th>
+                                <th class="num">Số lượt chặn</th>
+                                <th class="num">Tổng sự kiện</th>
+                            </tr>
+                        </thead>
+                        <tbody id="tbody-top-blocked"></tbody>
+                    </table>
+                </div>
+            </article>
+        </section>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" crossorigin="anonymous"></script>
+<script src="/dashboard/static/js/charts.js"></script>
+<script>
+(function initReportsPage() {
+    'use strict';
+
+    const TOKEN_KEY = 'ogk_access_token';
+    const toastContainer = document.getElementById('toast-container');
+    const childSelect = document.getElementById('report-child-select');
+    const dateInput = document.getElementById('report-date-input');
+    const emptyState = document.getElementById('reports-empty-state');
+    const workspace = document.getElementById('reports-workspace');
+    const rangeBadge = document.getElementById('report-range-badge');
+
+    let currentPeriod = 'week';
+    let currentDays = '';
+
+    function showToast(message, variant) {
+        const el = document.createElement('div');
+        el.className = 'toast toast-' + (variant || 'info');
+        el.textContent = message;
+        toastContainer.appendChild(el);
+        setTimeout(() => el.remove(), 4200);
+    }
+
+    async function refreshSessionToken() {
+        try {
+            const res = await fetch('/api/v1/auth/refresh', {
+                method: 'POST',
+                credentials: 'include'
+            });
+            if (!res.ok) {
+                return false;
+            }
+            const data = await res.json();
+            if (data && data.access_token) {
+                sessionStorage.setItem(TOKEN_KEY, data.access_token);
+            }
+            return true;
+        } catch (_err) {
+            return false;
+        }
+    }
+
+    async function apiFetch(url, options, retried) {
+        const opts = Object.assign({ credentials: 'include' }, options || {});
+        const headers = Object.assign({}, opts.headers || {});
+        const token = sessionStorage.getItem(TOKEN_KEY);
+        if (token && !headers.Authorization) {
+            headers.Authorization = 'Bearer ' + token;
+        }
+        opts.headers = headers;
+
+        const res = await fetch(url, opts);
+        if (res.status === 401 && !retried) {
+            const refreshed = await refreshSessionToken();
+            if (refreshed) {
+                return apiFetch(url, options, true);
+            }
+            sessionStorage.removeItem(TOKEN_KEY);
+            window.location.replace('/dashboard/login');
+        }
+        return res;
+    }
+
+    function formatMinutes(minVal) {
+        const m = Number(minVal) || 0;
+        if (m >= 60) {
+            const hours = Math.floor(m / 60);
+            const rem = Math.round(m % 60);
+            return hours + 'g ' + rem + 'p (' + m.toFixed(1) + 'p)';
+        }
+        return m.toFixed(1) + ' phút';
+    }
+
+    function buildQueryString() {
+        const params = new URLSearchParams();
+        params.set('period', currentPeriod);
+        if (currentDays) {
+            params.set('days', currentDays);
+        }
+        if (dateInput.value) {
+            params.set('target_date', dateInput.value);
+        }
+        return params.toString();
+    }
+
+    function fillTable(tbody, items, mode) {
+        tbody.textContent = '';
+        const list = Array.isArray(items) ? items : [];
+        const colSpan = mode === 'blocked' ? 4 : 5;
+        if (list.length === 0) {
+            const tr = document.createElement('tr');
+            const td = document.createElement('td');
+            td.colSpan = colSpan;
+            td.className = 'muted empty-cell';
+            td.textContent = 'Chưa có dữ liệu trong khoảng thời gian này.';
+            tr.appendChild(td);
+            tbody.appendChild(tr);
+            return;
+        }
+        list.forEach((item, idx) => {
+            const tr = document.createElement('tr');
+            const tdIdx = document.createElement('td');
+            tdIdx.className = 'tabular-nums muted';
+            tdIdx.textContent = String(idx + 1);
+            tr.appendChild(tdIdx);
+
+            const tdSub = document.createElement('td');
+            const code = document.createElement('code');
+            code.textContent = item.subject;
+            tdSub.appendChild(code);
+            tr.appendChild(tdSub);
+
+            if (mode === 'blocked') {
+                const tdBlk = document.createElement('td');
+                tdBlk.className = 'num tabular-nums';
+                const pill = document.createElement('span');
+                pill.className = 'pill pill-danger';
+                pill.textContent = String(item.blocked_count);
+                tdBlk.appendChild(pill);
+                tr.appendChild(tdBlk);
+
+                const tdEvt = document.createElement('td');
+                tdEvt.className = 'num tabular-nums';
+                tdEvt.textContent = String(item.event_count);
+                tr.appendChild(tdEvt);
+            } else {
+                const tdMin = document.createElement('td');
+                tdMin.className = 'num tabular-nums';
+                tdMin.textContent = (Number(item.total_minutes) || 0).toFixed(2);
+                tr.appendChild(tdMin);
+
+                const tdEvt = document.createElement('td');
+                tdEvt.className = 'num tabular-nums';
+                tdEvt.textContent = String(item.event_count);
+                tr.appendChild(tdEvt);
+
+                const tdBlk = document.createElement('td');
+                tdBlk.className = 'num tabular-nums';
+                tdBlk.textContent = String(item.blocked_count);
+                tr.appendChild(tdBlk);
+            }
+            tbody.appendChild(tr);
+        });
+    }
+
+    async function loadReport() {
+        const childId = childSelect.value;
+        if (!childId) {
+            return;
+        }
+        try {
+            const url = '/api/v1/reports/children/' + encodeURIComponent(childId) + '?' + buildQueryString();
+            const res = await apiFetch(url);
+            if (!res.ok) {
+                showToast('Không thể tải báo cáo (HTTP ' + res.status + ').', 'error');
+                return;
+            }
+            const report = await res.json();
+            document.getElementById('kpi-total-minutes').textContent = formatMinutes(report.total_active_minutes);
+            document.getElementById('kpi-avg-minutes').textContent = formatMinutes(report.avg_daily_active_minutes);
+            document.getElementById('kpi-total-blocked').textContent = String(report.total_blocked);
+            document.getElementById('kpi-blocked-split').textContent =
+                'Web: ' + report.web_blocked_count + ' | Ứng dụng: ' + report.app_blocked_count;
+            document.getElementById('kpi-total-events').textContent = String(report.total_events);
+            document.getElementById('kpi-limit-meta').textContent =
+                'Hạn mức: ' + report.daily_limit_minutes + 'p/ngày | Cuối tuần: ' + report.weekend_limit_minutes + 'p';
+            document.getElementById('kpi-days-meta').textContent = 'Chu kỳ: ' + report.days + ' ngày';
+            rangeBadge.textContent = report.start_date + ' → ' + report.end_date;
+
+            window.OpenGuardCharts.renderAll(report, {
+                dailyCanvas: document.getElementById('chart-daily-usage'),
+                topAppsCanvas: document.getElementById('chart-top-apps'),
+                topDomainsCanvas: document.getElementById('chart-top-domains'),
+                blockedCanvas: document.getElementById('chart-blocked-breakdown')
+            });
+
+            fillTable(document.getElementById('tbody-top-apps'), report.top_apps, 'usage');
+            fillTable(document.getElementById('tbody-top-domains'), report.top_domains, 'usage');
+            fillTable(document.getElementById('tbody-top-blocked'), report.top_blocked_domains, 'blocked');
+        } catch (_err) {
+            showToast('Lỗi kết nối khi tải báo cáo.', 'error');
+        }
+    }
+
+    async function downloadExport(format) {
+        const childId = childSelect.value;
+        if (!childId) {
+            showToast('Vui lòng chọn hồ sơ trẻ trước khi xuất báo cáo.', 'error');
+            return;
+        }
+        try {
+            const url = '/api/v1/export/children/' + encodeURIComponent(childId) + '/' + format + '?' + buildQueryString();
+            const res = await apiFetch(url);
+            if (!res.ok) {
+                showToast('Xuất ' + format.toUpperCase() + ' thất bại (HTTP ' + res.status + ').', 'error');
+                return;
+            }
+            const blob = await res.blob();
+            const dlUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = dlUrl;
+            a.download = 'ogk_report_child_' + childId + '.' + format;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(dlUrl), 1000);
+            showToast('Đã xuất báo cáo ' + format.toUpperCase() + ' thành công.', 'success');
+        } catch (_err) {
+            showToast('Không thể tải tệp báo cáo ' + format.toUpperCase() + '.', 'error');
+        }
+    }
+
+    async function bootstrap() {
+        const meRes = await apiFetch('/api/v1/auth/me');
+        if (!meRes.ok) {
+            return;
+        }
+        const me = await meRes.json();
+        const emailBadge = document.getElementById('parent-email-badge');
+        emailBadge.textContent = me.email || '';
+        emailBadge.classList.remove('hidden');
+
+        const childRes = await apiFetch('/api/v1/policy/children');
+        if (!childRes.ok) {
+            showToast('Không thể tải danh sách hồ sơ trẻ.', 'error');
+            return;
+        }
+        const children = await childRes.json();
+        childSelect.textContent = '';
+        if (!Array.isArray(children) || children.length === 0) {
+            emptyState.classList.remove('hidden');
+            workspace.classList.add('hidden');
+            return;
+        }
+        children.forEach((child) => {
+            const opt = document.createElement('option');
+            opt.value = String(child.id);
+            opt.textContent = child.name + ' (' + child.age + ' tuổi)';
+            childSelect.appendChild(opt);
+        });
+        emptyState.classList.add('hidden');
+        workspace.classList.remove('hidden');
+        await loadReport();
+    }
+
+    document.querySelectorAll('.seg-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('active'));
+            btn.classList.add('active');
+            currentPeriod = btn.getAttribute('data-period') || 'week';
+            currentDays = btn.getAttribute('data-days') || '';
+            loadReport();
+        });
+    });
+
+    childSelect.addEventListener('change', loadReport);
+    dateInput.addEventListener('change', loadReport);
+    document.getElementById('btn-refresh-report').addEventListener('click', loadReport);
+    document.getElementById('btn-export-csv').addEventListener('click', () => downloadExport('csv'));
+    document.getElementById('btn-export-pdf').addEventListener('click', () => downloadExport('pdf'));
+
+    document.getElementById('logout-btn').addEventListener('click', async () => {
+        await apiFetch('/api/v1/auth/logout', { method: 'POST' });
+        sessionStorage.removeItem(TOKEN_KEY);
+        window.location.replace('/dashboard/login');
+    });
+
+    bootstrap();
+})();
+</script>
+{% endblock %}

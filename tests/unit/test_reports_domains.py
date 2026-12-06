@@ -1,0 +1,949 @@
+"""
+Unit Tests cho API Reports, Export (CSV/PDF), Domains, Dashboard UI
+và TLS Certificate Pinning (TV2 - Phú - F2, F3, F5, NT2, NT5, NT6).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from collections.abc import Iterator
+import contextlib
+from datetime import UTC, datetime, timedelta
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
+import json
+from pathlib import Path
+import ssl
+import threading
+from types import SimpleNamespace
+from typing import Any
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+import pytest
+import reportlab
+import requests
+from sqlalchemy import create_engine, event as sa_event
+from sqlalchemy.orm import Session, sessionmaker
+
+from agent.comm import (
+    LETS_ENCRYPT_ISRG_ROOT_X1_SPKI,
+    LETS_ENCRYPT_ISRG_ROOT_X2_SPKI,
+    LETS_ENCRYPT_ROOT_SPKI_PINS,
+    AgentWebSocketClient,
+    CertificatePinningError,
+    EnrollClient,
+    EnrollmentError,
+    HeartbeatClient,
+    TlsPinningConfig,
+    build_pinned_requests_session,
+    build_ssl_context,
+    compute_spki_sha256_pin,
+    extract_spki_der_from_cert_der,
+    normalize_spki_pin,
+    pem_bundle_to_der_certs,
+    verify_ca_bundle_pins,
+    verify_peer_spki_pins,
+    verify_websocket_tls_pin,
+)
+from agent.comm.tls_pinning import extract_peer_chain_der
+from agent.core.config import AgentConfig, AgentConfigManager
+from agent.storage.local_cache import LocalCache
+from server.app.api.v1.auth import login_rate_limiter
+from server.app.api.v1.export import (
+    register_report_fonts,
+    render_report_pdf,
+    sanitize_csv_cell,
+)
+from server.app.api.v1.reports import (
+    _resolve_authorized_child,
+    build_child_report,
+)
+from server.app.db.base import Base
+from server.app.db.session import get_db, set_sqlite_pragma
+from server.app.main import app
+from server.app.models.audit_log import AuditLog
+from server.app.models.child import Child
+from server.app.models.device import Device
+from server.app.models.event import Event
+
+
+def _register_and_login(
+    client: TestClient, email: str, full_name: str
+) -> dict[str, str]:
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "password": "StrongPassword123!",
+            "full_name": full_name,
+        },
+    )
+    assert reg.status_code == 201
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": "StrongPassword123!"},
+    )
+    assert login.status_code == 200
+    token = login.json()["access_token"]
+    client.cookies.clear()
+    return {
+        "Authorization": f"Bearer {token}",
+        "X-Forwarded-For": "203.0.113.55",
+    }
+
+
+@pytest.fixture
+def reports_env(
+    tmp_path: Path,
+) -> Iterator[
+    tuple[
+        TestClient,
+        sessionmaker[Session],
+        dict[str, str],
+        dict[str, str],
+    ]
+]:
+    """Khởi tạo SQLite WAL cô lập cùng 2 phụ huynh để kiểm thử IDOR."""
+    db_file = tmp_path / "reports_test.db"
+    engine = create_engine(
+        f"sqlite:///{db_file}", connect_args={"check_same_thread": False}
+    )
+    sa_event.listen(engine, "connect", set_sqlite_pragma)
+    Base.metadata.create_all(bind=engine)
+    session_factory = sessionmaker(
+        autocommit=False, autoflush=False, bind=engine
+    )
+
+    def _override_db() -> Iterator[Session]:
+        with session_factory() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = _override_db
+    login_rate_limiter.clear()
+    try:
+        with TestClient(app, base_url="https://testserver") as client:
+            h1 = _register_and_login(client, "p1_rep@ogk.vn", "Parent One")
+            h2 = _register_and_login(client, "p2_rep@ogk.vn", "Parent Two")
+            yield client, session_factory, h1, h2
+    finally:
+        login_rate_limiter.clear()
+        app.dependency_overrides.pop(get_db, None)
+        engine.dispose()
+
+
+def _create_child_and_device(
+    client: TestClient,
+    headers: dict[str, str],
+    name: str,
+    age: int,
+    fingerprint: str,
+) -> tuple[int, str, dict[str, str]]:
+    r_child = client.post(
+        "/api/v1/policy/children",
+        json={"name": name, "age": age},
+        headers=headers,
+    )
+    assert r_child.status_code == 201
+    child_id = int(r_child.json()["id"])
+
+    r_pin = client.post(
+        "/api/v1/enroll/pin",
+        json={"child_id": child_id, "device_name": f"PC-{name}"},
+        headers=headers,
+    )
+    assert r_pin.status_code == 200
+    pin_code = r_pin.json()["pin_code"]
+
+    r_pair = client.post(
+        "/api/v1/enroll/pair",
+        json={
+            "pin_code": pin_code,
+            "device_fingerprint": fingerprint,
+            "hostname": f"HOST-{child_id}",
+            "os_version": "Windows 11",
+        },
+    )
+    assert r_pair.status_code == 200
+    pair_body = r_pair.json()
+    dev_headers = {
+        "Authorization": f"Bearer {pair_body['access_token']}",
+        "X-Device-Fingerprint": fingerprint,
+    }
+    return child_id, str(pair_body["device_id"]), dev_headers
+
+
+def test_reports_daily_weekly_top10_idor_and_device_access(
+    reports_env: tuple[
+        TestClient,
+        sessionmaker[Session],
+        dict[str, str],
+        dict[str, str],
+    ],
+) -> None:
+    """Kiểm thử API /reports (ngày/tuần/tùy chọn, Top 10, NT5, chống IDOR)."""
+    client, session_factory, h1, h2 = reports_env
+    child1_id, dev1_id, dev1_headers = _create_child_and_device(
+        client, h1, "Bé An", 11, "a" * 64
+    )
+    child2_id, _dev2_id, _dev2_headers = _create_child_and_device(
+        client, h2, "Bé Bình", 13, "b" * 64
+    )
+
+    # Cập nhật hạn mức chính sách cho child1
+    r_pol = client.put(
+        f"/api/v1/policy/{child1_id}",
+        json={
+            "daily_limit_minutes": 90,
+            "weekend_limit_minutes": 150,
+            "safesearch_enforced": True,
+        },
+        headers=h1,
+    )
+    assert r_pol.status_code == 200
+
+    anchor = datetime(2026, 12, 6, 10, 0, 0)
+    with session_factory() as db:
+        # 12 ứng dụng khác nhau để kiểm tra cắt đúng Top 10
+        for idx in range(1, 13):
+            db.add(
+                Event(
+                    device_id=dev1_id,
+                    child_id=child1_id,
+                    event_type="app_usage" if idx % 2 else "app_active",
+                    subject=f"app{idx:02d}.exe",
+                    duration_sec=idx * 60,
+                    timestamp=anchor - timedelta(days=idx % 4),
+                )
+            )
+        # 2 sự kiện app_blocked
+        db.add(
+            Event(
+                device_id=dev1_id,
+                child_id=child1_id,
+                event_type="app_blocked",
+                subject="game_x.exe",
+                duration_sec=0,
+                timestamp=anchor,
+            )
+        )
+        # 12 tên miền web_usage + web_blocked
+        for idx in range(1, 13):
+            db.add(
+                Event(
+                    device_id=dev1_id,
+                    child_id=child1_id,
+                    event_type="web_usage",
+                    subject=f"site{idx:02d}.edu.vn",
+                    duration_sec=idx * 30,
+                    timestamp=anchor - timedelta(days=idx % 3),
+                )
+            )
+        for dom, hits in (
+            ("tiktok.com", 5),
+            ("facebook.com", 3),
+            ("roblox.com", 1),
+        ):
+            for _ in range(hits):
+                db.add(
+                    Event(
+                        device_id=dev1_id,
+                        child_id=child1_id,
+                        event_type="web_blocked",
+                        subject=dom,
+                        duration_sec=0,
+                        timestamp=anchor,
+                    )
+                )
+        # Sự kiện ngoài khung 7 ngày (không được tính vào weekly)
+        db.add(
+            Event(
+                device_id=dev1_id,
+                child_id=child1_id,
+                event_type="app_usage",
+                subject="old_app.exe",
+                duration_sec=9999,
+                timestamp=anchor - timedelta(days=20),
+            )
+        )
+        # Sự kiện lạ trong DB (nhánh bảo vệ etype không thuộc nhóm nào)
+        db.add(
+            Event(
+                device_id=dev1_id,
+                child_id=child1_id,
+                event_type="heartbeat_ping",
+                subject="agent.exe",
+                duration_sec=0,
+                timestamp=anchor,
+            )
+        )
+        db.commit()
+
+    # Chưa đăng nhập -> 401
+    assert (
+        client.get(f"/api/v1/reports/children/{child1_id}").status_code == 401
+    )
+
+    # Báo cáo tuần (7 ngày)
+    r_week = client.get(
+        f"/api/v1/reports/children/{child1_id}/weekly?target_date=2026-12-06",
+        headers=h1,
+    )
+    assert r_week.status_code == 200
+    weekly = r_week.json()
+    assert weekly["period"] == "week"
+    assert weekly["days"] == 7
+    assert weekly["start_date"] == "2026-11-30"
+    assert weekly["end_date"] == "2026-12-06"
+    assert len(weekly["daily_usage"]) == 7
+    assert weekly["daily_limit_minutes"] == 90
+    assert weekly["weekend_limit_minutes"] == 150
+    assert len(weekly["top_apps"]) == 10
+    assert weekly["top_apps"][0]["subject"] == "app12.exe"
+    assert weekly["top_apps"][0]["total_minutes"] == 12.0
+    assert len(weekly["top_domains"]) == 10
+    assert weekly["top_domains"][0]["subject"] == "site12.edu.vn"
+    assert weekly["web_blocked_count"] == 9
+    assert weekly["app_blocked_count"] == 1
+    assert weekly["total_blocked"] == 10
+    assert weekly["top_blocked_domains"][0]["subject"] == "tiktok.com"
+    assert weekly["top_blocked_domains"][0]["blocked_count"] == 5
+    assert weekly["nt2_compliant"] is True
+
+    # Báo cáo ngày (1 ngày) & tùy chọn days=3
+    r_day = client.get(
+        f"/api/v1/reports/children/{child1_id}/daily?target_date=2026-12-06",
+        headers=h1,
+    )
+    assert r_day.status_code == 200
+    assert r_day.json()["period"] == "day"
+    assert len(r_day.json()["daily_usage"]) == 1
+
+    r_custom = client.get(
+        f"/api/v1/reports/children/{child1_id}"
+        "?days=3&target_date=2026-12-06&top_n=5",
+        headers=h1,
+    )
+    assert r_custom.status_code == 200
+    assert r_custom.json()["period"] == "custom"
+    assert len(r_custom.json()["daily_usage"]) == 3
+    assert len(r_custom.json()["top_apps"]) == 5
+
+    # Chống IDOR: phụ huynh 2 không xem được child1
+    assert (
+        client.get(
+            f"/api/v1/reports/children/{child1_id}", headers=h2
+        ).status_code
+        == 403
+    )
+
+    # NT5: Thiết bị của chính child1 được xem báo cáo của mình, cấm xem child2
+    assert (
+        client.get(
+            f"/api/v1/reports/children/{child1_id}", headers=dev1_headers
+        ).status_code
+        == 200
+    )
+    assert (
+        client.get(
+            f"/api/v1/reports/children/{child2_id}", headers=dev1_headers
+        ).status_code
+        == 403
+    )
+
+    # Nhánh device trỏ tới child_id đã bị xóa (404)
+    with session_factory() as db:
+        ghost_dev = Device(
+            device_id="dev_ghost",
+            child_id=999999,
+            fingerprint_hash="f" * 64,
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            _resolve_authorized_child(db, 999999, (None, ghost_dev))
+        assert exc_info.value.status_code == 404
+
+
+def test_export_csv_pdf_sanitization_fonts_audit_and_ui_routes(
+    reports_env: tuple[
+        TestClient,
+        sessionmaker[Session],
+        dict[str, str],
+        dict[str, str],
+    ],
+) -> None:
+    """Kiểm thử xuất CSV/PDF (chống Formula/XML injection), font & HTML UI."""
+    client, session_factory, h1, h2 = reports_env
+    assert sanitize_csv_cell("normal.exe") == "normal.exe"
+    assert sanitize_csv_cell("") == ""
+    for dangerous in ("=CMD()", "+1+1", "-2", "@SUM(A1)", "\tabc", "\rxyz"):
+        assert sanitize_csv_cell(dangerous) == f"'{dangerous}"
+
+    child_id, dev_id, _ = _create_child_and_device(
+        client, h1, "=Bé <An> & Em", 10, "c" * 64
+    )
+    empty_child_id, _, _ = _create_child_and_device(
+        client, h1, "Bé Trống", 8, "d" * 64
+    )
+
+    with session_factory() as db:
+        db.add(
+            Event(
+                device_id=dev_id,
+                child_id=child_id,
+                event_type="app_usage",
+                subject="code.exe",
+                duration_sec=1800,
+                timestamp=datetime(2026, 12, 6, 9, 0, 0),
+            )
+        )
+        db.add(
+            Event(
+                device_id=dev_id,
+                child_id=child_id,
+                event_type="web_blocked",
+                subject="tiktok.com",
+                duration_sec=0,
+                timestamp=datetime(2026, 12, 6, 9, 15, 0),
+            )
+        )
+        db.commit()
+
+    # Xuất CSV
+    r_csv = client.get(
+        f"/api/v1/export/children/{child_id}/csv?target_date=2026-12-06",
+        headers=h1,
+    )
+    assert r_csv.status_code == 200
+    assert r_csv.headers["content-type"].startswith("text/csv")
+    assert r_csv.headers["x-content-type-options"] == "nosniff"
+    assert (
+        f"ogk_report_child_{child_id}_"
+        in r_csv.headers["content-disposition"]
+    )
+    assert r_csv.content.startswith(b"\xef\xbb\xbf")
+    csv_text = r_csv.content.decode("utf-8-sig")
+    assert "'=Bé <An> & Em" in csv_text
+    assert "TOP_APPS" in csv_text and "code.exe" in csv_text
+    assert "TOP_BLOCKED_DOMAINS" in csv_text and "tiktok.com" in csv_text
+
+    # Xuất PDF có dữ liệu & ký tự XML đặc biệt (<, >, &)
+    r_pdf = client.get(
+        f"/api/v1/export/children/{child_id}/pdf?target_date=2026-12-06",
+        headers=h1,
+    )
+    assert r_pdf.status_code == 200
+    assert r_pdf.headers["content-type"] == "application/pdf"
+    assert r_pdf.content.startswith(b"%PDF-")
+    assert len(r_pdf.content) > 800
+
+    # Xuất PDF hồ sơ rỗng + fallback font Helvetica + TTF ReportLab Vera
+    r_pdf_empty = client.get(
+        f"/api/v1/export/children/{empty_child_id}/pdf?target_date=2026-12-06",
+        headers=h1,
+    )
+    assert r_pdf_empty.status_code == 200
+    assert r_pdf_empty.content.startswith(b"%PDF-")
+
+    with session_factory() as db:
+        child_obj = db.query(Child).filter(Child.id == child_id).first()
+        assert child_obj is not None
+        report_obj = build_child_report(
+            db, child_obj, target_date=datetime(2026, 12, 6).date()
+        )
+    pdf_fallback = render_report_pdf(report_obj, font_candidates=())
+    assert pdf_fallback.startswith(b"%PDF-")
+
+    vera_dir = Path(reportlab.__file__).resolve().parent / "fonts"
+    vera_reg = str(vera_dir / "Vera.ttf")
+    vera_bd = str(vera_dir / "VeraBd.ttf")
+    fam1, bold1, ok1 = register_report_fonts(
+        [("OGKUnitTestVera", vera_reg, vera_bd)]
+    )
+    fam2, bold2, ok2 = register_report_fonts(
+        [("OGKUnitTestVera", vera_reg, vera_bd)]
+    )
+    assert (fam1, bold1, ok1) == (
+        "OGKUnitTestVera",
+        "OGKUnitTestVera-Bold",
+        True,
+    )
+    assert (fam2, bold2, ok2) == (fam1, bold1, True)
+
+    # IDOR trên export
+    assert (
+        client.get(
+            f"/api/v1/export/children/{child_id}/csv", headers=h2
+        ).status_code
+        == 403
+    )
+    assert (
+        client.get(
+            f"/api/v1/export/children/{child_id}/pdf", headers=h2
+        ).status_code
+        == 403
+    )
+
+    # Kiểm tra ghi audit_logs NT5
+    with session_factory() as db:
+        actions = {row.action for row in db.query(AuditLog).all()}
+        assert {"EXPORT_REPORT_CSV", "EXPORT_REPORT_PDF"} <= actions
+
+    # Kiểm tra 2 trang Web UI + file charts.js & API domains kết hợp SafeSearch
+    rep_html = client.get("/dashboard/reports")
+    assert rep_html.status_code == 200
+    assert "chart-daily-usage" in rep_html.text
+    assert "/dashboard/static/js/charts.js" in rep_html.text
+    assert "btn-export-pdf" in rep_html.text
+
+    dom_html = client.get("/dashboard/domains")
+    assert dom_html.status_code == 200
+    assert "nt6-chip-list" in dom_html.text
+    assert "ss-toggle-input" in dom_html.text
+    assert "category-cards-grid" in dom_html.text
+
+    js_res = client.get("/dashboard/static/js/charts.js")
+    assert js_res.status_code == 200
+    assert "OpenGuardCharts" in js_res.text
+
+    # Xác nhận API domains + bảo vệ NT6 111.vn + SafeSearch toggle
+    r_seed = client.post("/api/v1/domains/seed", headers=h1)
+    assert r_seed.status_code == 200
+    assert r_seed.json()["total_rules"] == 217
+    r_nt6 = client.post(
+        "/api/v1/domains",
+        json={
+            "domain": "111.vn",
+            "category": "social_media",
+            "is_blocked": True,
+            "is_whitelist": False,
+        },
+        headers=h1,
+    )
+    assert r_nt6.status_code == 403
+    r_ss = client.put(
+        f"/api/v1/policy/{child_id}",
+        json={"safesearch_enforced": False},
+        headers=h1,
+    )
+    assert r_ss.status_code == 200
+    assert r_ss.json()["safesearch_enforced"] is False
+
+
+def _gen_ca_and_leaf(
+    tmp_path: Path, prefix: str
+) -> tuple[
+    Path, Path, Path, bytes, bytes, rsa.RSAPrivateKey, x509.Certificate
+]:
+    """Sinh cặp Root CA tự ký & Leaf cert hợp lệ cho 127.0.0.1."""
+    now = datetime.now(UTC)
+    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ca_name = x509.Name(
+        [x509.NameAttribute(NameOID.COMMON_NAME, f"OGK-{prefix}-CA")]
+    )
+    ca_cert = (
+        x509.CertificateBuilder()
+        .subject_name(ca_name)
+        .issuer_name(ca_name)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=30))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), True)
+        .sign(ca_key, hashes.SHA256())
+    )
+    leaf_cert, leaf_key = _sign_leaf(ca_key, ca_cert, f"leaf-{prefix}")
+
+    ca_pem = tmp_path / f"{prefix}_ca.pem"
+    leaf_pem = tmp_path / f"{prefix}_leaf.pem"
+    key_pem = tmp_path / f"{prefix}_leaf.key"
+    ca_pem.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
+    leaf_pem.write_bytes(leaf_cert.public_bytes(serialization.Encoding.PEM))
+    key_pem.write_bytes(
+        leaf_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            serialization.NoEncryption(),
+        )
+    )
+    return (
+        ca_pem,
+        leaf_pem,
+        key_pem,
+        ca_cert.public_bytes(serialization.Encoding.DER),
+        leaf_cert.public_bytes(serialization.Encoding.DER),
+        ca_key,
+        ca_cert,
+    )
+
+
+def _sign_leaf(
+    ca_key: rsa.RSAPrivateKey,
+    ca_cert: x509.Certificate,
+    cn: str,
+) -> tuple[x509.Certificate, rsa.RSAPrivateKey]:
+    now = datetime.now(UTC)
+    leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+    san = x509.SubjectAlternativeName(
+        [
+            x509.IPAddress(ipaddress.IPv4Address("127.0.0.1")),
+            x509.DNSName("localhost"),
+        ]
+    )
+    leaf_cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(ca_cert.subject)
+        .public_key(leaf_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=15))
+        .add_extension(san, critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+    return leaf_cert, leaf_key
+
+
+def _expected_crypto_pin(cert_der: bytes) -> str:
+    cert = x509.load_der_x509_certificate(cert_der)
+    spki = cert.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    return "sha256/" + base64.b64encode(hashlib.sha256(spki).digest()).decode()
+
+
+@contextlib.contextmanager
+def _run_https_server(cert_file: Path, key_file: Path) -> Iterator[str]:
+    """Khởi chạy HTTPS server cục bộ nhỏ gọn phục vụ test TLS pinning."""
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            body = json.dumps(
+                {
+                    "status": "healthy",
+                    "timestamp": datetime.now(UTC).isoformat(),
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            if self.path.endswith("/enroll/pair"):
+                payload: dict[str, Any] = {
+                    "device_id": "dev_tls_01",
+                    "child_id": 1,
+                    "access_token": "tok_a",
+                    "refresh_token": "tok_r",
+                    "policy_version": 1,
+                    "hmac_secret": "s" * 64,
+                }
+            else:
+                payload = {
+                    "status": "ok",
+                    "accepted_count": 1,
+                    "deduplicated": False,
+                }
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return None
+
+    srv_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    srv_ctx.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
+    with ThreadingHTTPServer(("127.0.0.1", 0), _Handler) as httpd:
+        httpd.socket = srv_ctx.wrap_socket(httpd.socket, server_side=True)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"https://127.0.0.1:{port}"
+        finally:
+            httpd.shutdown()
+            thread.join(timeout=2.0)
+
+
+def test_tls_pinning_asn1_helpers_and_configs(tmp_path: Path) -> None:
+    """Kiểm thử parser ASN.1 DER thuần stdlib, normalize pin & presets."""
+    ca_pem, _, _, ca_der, leaf_der, _, _ = _gen_ca_and_leaf(tmp_path, "u")
+
+    # Đối chiếu bit-for-bit với cryptography.x509
+    assert compute_spki_sha256_pin(ca_der) == _expected_crypto_pin(ca_der)
+    assert compute_spki_sha256_pin(leaf_der) == _expected_crypto_pin(leaf_der)
+
+    # Kiểm tra giả lập X.509 v1 (không có trường version [0] 0xA0)
+    spki_tlv = bytes([0x30, 0x03, 0x05, 0x00, 0x00])
+    five_nulls = bytes([0x05, 0x00]) * 5
+    tbs_body = five_nulls + spki_tlv
+    tbs = bytes([0x30, len(tbs_body)]) + tbs_body
+    fake_v1_cert = bytes([0x30, len(tbs)]) + tbs
+    assert extract_spki_der_from_cert_der(fake_v1_cert) == spki_tlv
+
+    # Các đầu vào DER lỗi
+    for bad_der in (
+        b"\x30",
+        b"\x30\x80\x00",
+        b"\x30\x85\x00\x00\x00\x00\x01",
+        b"\x30\x10\x00",
+        b"\x31\x00",
+        b"\x30\x02\x31\x00",
+        bytes([0x30, 14, 0x30, 12]) + five_nulls + bytes([0x05, 0x00]),
+    ):
+        with pytest.raises(ValueError):
+            extract_spki_der_from_cert_der(bad_der)
+
+    # Chuẩn hóa SPKI pin
+    digest = hashlib.sha256(b"openguard").digest()
+    expected_b64 = "sha256/" + base64.b64encode(digest).decode("ascii")
+    assert normalize_spki_pin(expected_b64) == expected_b64
+    assert normalize_spki_pin(f"sha256:{digest.hex()}") == expected_b64
+    assert normalize_spki_pin(digest.hex().upper()) == expected_b64
+    for bad_pin in (
+        "sha256/!!!not-base64!!!",
+        "sha256/" + base64.b64encode(b"short").decode("ascii"),
+        "md5/abcdef",
+    ):
+        with pytest.raises(ValueError):
+            normalize_spki_pin(bad_pin)
+
+    assert len(LETS_ENCRYPT_ROOT_SPKI_PINS) == 2
+    assert normalize_spki_pin(LETS_ENCRYPT_ISRG_ROOT_X1_SPKI).startswith(
+        "sha256/"
+    )
+    assert normalize_spki_pin(LETS_ENCRYPT_ISRG_ROOT_X2_SPKI).startswith(
+        "sha256/"
+    )
+
+    # verify_ca_bundle_pins & pem_bundle_to_der_certs
+    ca_pin = compute_spki_sha256_pin(ca_der)
+    pem_certs = pem_bundle_to_der_certs(ca_pem.read_text(encoding="utf-8"))
+    assert len(pem_certs) == 1
+    assert verify_ca_bundle_pins(str(ca_pem), [ca_pin]) == [ca_pin]
+    with pytest.raises(CertificatePinningError, match="not found"):
+        verify_ca_bundle_pins(str(tmp_path / "missing.pem"), [ca_pin])
+
+    empty_pem = tmp_path / "empty.pem"
+    empty_pem.write_text("no cert here", encoding="utf-8")
+    with pytest.raises(CertificatePinningError, match="no valid PEM"):
+        verify_ca_bundle_pins(str(empty_pem), [ca_pin])
+
+    with pytest.raises(CertificatePinningError, match="mismatch"):
+        verify_ca_bundle_pins(str(ca_pem), [expected_b64])
+
+    # verify_peer_spki_pins & extract_peer_chain_der (Python 3.13+ full chain)
+    with pytest.raises(CertificatePinningError, match="not present"):
+        verify_peer_spki_pins([], [ca_pin])
+    assert verify_peer_spki_pins([leaf_der, ca_der], [ca_pin]) == ca_pin
+    with pytest.raises(CertificatePinningError, match="mismatch"):
+        verify_peer_spki_pins([leaf_der], [expected_b64])
+
+    fake_ssl_chain = SimpleNamespace(
+        get_verified_chain=lambda: [leaf_der, ca_der],
+        getpeercert=lambda binary_form=True: leaf_der,
+    )
+    assert extract_peer_chain_der(fake_ssl_chain) == [leaf_der, ca_der]
+    fake_ssl_empty_chain = SimpleNamespace(
+        get_verified_chain=lambda: [],
+        getpeercert=lambda binary_form=True: None,
+    )
+    assert extract_peer_chain_der(fake_ssl_empty_chain) == []
+
+    # Presets & from_env & build_ssl_context
+    le_cfg = TlsPinningConfig.for_letsencrypt_cloud()
+    assert le_cfg.has_custom_tls is True
+    assert le_cfg.requires_peer_pin_check is True
+    ctx_le = build_ssl_context(le_cfg)
+    assert ctx_le.minimum_version == ssl.TLSVersion.TLSv1_2
+
+    lab_cfg = TlsPinningConfig.for_local_lab_ca(
+        str(ca_pem), pinned_spki_sha256=[ca_pin]
+    )
+    assert lab_cfg.requires_peer_pin_check is False
+
+    env_cfg = TlsPinningConfig.from_env(
+        {
+            "OGK_VERIFY_TLS": "false",
+            "OGK_CA_BUNDLE": "   ",
+            "OGK_TLS_SPKI_PINS": f"{ca_pin}, ",
+            "OGK_TLS_PIN_MODE": "strict_peer",
+        }
+    )
+    assert env_cfg.verify_tls is False
+    assert env_cfg.ca_bundle_path is None
+    assert env_cfg.requires_peer_pin_check is False
+    assert build_ssl_context(env_cfg).verify_mode == ssl.CERT_NONE
+
+    with pytest.raises(CertificatePinningError, match="not found"):
+        build_ssl_context(
+            TlsPinningConfig.for_local_lab_ca(str(tmp_path / "no_ca.pem"))
+        )
+
+
+def test_tls_pinning_live_https_renewal_mitm_and_websocket(
+    tmp_path: Path,
+) -> None:
+    """Kiểm thử live HTTPS: gia hạn cert CA pin, strict pin, chặn MITM, WSS."""
+    ca_pem, leaf1_pem, leaf1_key, ca_der, leaf1_der, ca_key, ca_cert = (
+        _gen_ca_and_leaf(tmp_path, "lab")
+    )
+    _, rogue_pem, rogue_key, _, rogue_der, _, _ = _gen_ca_and_leaf(
+        tmp_path, "rogue"
+    )
+    # Chứng chỉ leaf gia hạn mới (key khác, vẫn do cùng Root CA ký)
+    leaf2_cert, leaf2_key = _sign_leaf(ca_key, ca_cert, "leaf-renewed")
+    leaf2_pem = tmp_path / "lab_leaf2.pem"
+    leaf2_key_pem = tmp_path / "lab_leaf2.key"
+    leaf2_pem.write_bytes(leaf2_cert.public_bytes(serialization.Encoding.PEM))
+    leaf2_key_pem.write_bytes(
+        leaf2_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            serialization.NoEncryption(),
+        )
+    )
+
+    ca_pin = compute_spki_sha256_pin(ca_der)
+    leaf1_pin = compute_spki_sha256_pin(leaf1_der)
+
+    ca_pin_cfg = TlsPinningConfig.for_local_lab_ca(
+        str(ca_pem), pinned_spki_sha256=[ca_pin]
+    )
+    strict_leaf1_cfg = TlsPinningConfig.for_local_lab_ca(
+        str(ca_pem),
+        pinned_spki_sha256=[leaf1_pin],
+        pin_mode="strict_peer",
+    )
+
+    # 1. Leaf #1 khớp cả CA pin lẫn strict leaf pin (test Enroll + Heartbeat)
+    with _run_https_server(leaf1_pem, leaf1_key) as base_url:
+        cfg_mgr = AgentConfigManager(tmp_path / "agent_cfg.json")
+        cfg_mgr.save(AgentConfig(server_url=base_url))
+
+        enroll = EnrollClient(cfg_mgr, tls_config=strict_leaf1_cfg)
+        enrolled = enroll.pair("12345678", server_url=base_url)
+        assert enrolled.device_id == "dev_tls_01"
+
+        cache = LocalCache(tmp_path / "agent.db")
+        cache.enqueue_event("web_blocked", "tiktok.com", duration_sec=0)
+        hb = HeartbeatClient(cfg_mgr, cache, tls_config=ca_pin_cfg)
+        healthy, _, err = hb.check_health_and_sync_clock()
+        assert healthy is True and err == ""
+        flush = hb.flush_events()
+        assert flush.events_acked == 1
+        assert flush.stopped_on_error is False
+
+    # 2. Leaf #2 (tự gia hạn 90 ngày, cùng Root CA):
+    #    - CA pin VẪN PASS
+    #    - strict leaf #1 pin BỊ TỪ CHỐI NGAY (CertificatePinningError)
+    with _run_https_server(leaf2_pem, leaf2_key_pem) as base_url:
+        with build_pinned_requests_session(ca_pin_cfg) as sess_ok:
+            res_ok = sess_ok.get(f"{base_url}/health", timeout=3)
+            assert res_ok.status_code == 200
+        with build_pinned_requests_session(strict_leaf1_cfg) as sess_fail:
+            with pytest.raises(requests.exceptions.SSLError):
+                sess_fail.get(f"{base_url}/health", timeout=3)
+
+    # 3. MITM chứng chỉ giả ký bởi Rogue CA -> EnrollClient từ chối ngay
+    with _run_https_server(rogue_pem, rogue_key) as rogue_url:
+        cfg_mgr2 = AgentConfigManager(tmp_path / "agent_cfg2.json")
+        enroll_rogue = EnrollClient(cfg_mgr2, tls_config=ca_pin_cfg)
+        with pytest.raises(EnrollmentError) as exc_info:
+            enroll_rogue.pair("12345678", server_url=rogue_url)
+        assert exc_info.value.error_code == "SERVER_UNREACHABLE"
+
+    # 4. WebSocket WSS SPKI pinning
+    assert verify_websocket_tls_pin(SimpleNamespace(), None) is None
+    assert verify_websocket_tls_pin(SimpleNamespace(), ca_pin_cfg) is None
+    with pytest.raises(CertificatePinningError, match="Unable to inspect"):
+        verify_websocket_tls_pin(
+            SimpleNamespace(transport=None), strict_leaf1_cfg
+        )
+
+    def _make_fake_ws(der_bytes: bytes) -> Any:
+        ssl_obj = SimpleNamespace(
+            getpeercert=lambda binary_form=True: der_bytes
+        )
+        transport = SimpleNamespace(get_extra_info=lambda _k: ssl_obj)
+        return SimpleNamespace(transport=transport)
+
+    assert (
+        verify_websocket_tls_pin(_make_fake_ws(leaf1_der), strict_leaf1_cfg)
+        == leaf1_pin
+    )
+
+    ws_cfg_mgr = AgentConfigManager(tmp_path / "ws_cfg.json")
+    ws_cfg_mgr.save(
+        AgentConfig(
+            server_url="https://127.0.0.1:8443",
+            device_id="dev_ws_1",
+            access_token="tok_ws",
+        )
+    )
+    statuses: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def _rogue_ws_connect(_url: str, **_kw: Any) -> Any:
+        yield _make_fake_ws(rogue_der)
+
+    ws_client = AgentWebSocketClient(
+        ws_cfg_mgr,
+        lambda _m: {"status": "EXECUTED"},
+        connect_fn=_rogue_ws_connect,
+        tls_config=strict_leaf1_cfg,
+        ping_interval_sec=0.05,
+        backoff_base_sec=0.005,
+        backoff_max_sec=0.01,
+        on_status_change=statuses.append,
+    )
+    asyncio.run(ws_client.run(max_attempts=1))
+    assert "CONNECTED" not in statuses
+
+
+def test_generate_pdf_m1_to_m6_and_m4_latency_benchmark(
+    tmp_path: Path,
+) -> None:
+    """Kiểm thử đo M4 độ trễ DNS (p50/p95) và xuất PDF đầy đủ M1–M6."""
+    from scripts import generate_pdf as pdf_mod
+
+    with pytest.raises(ValueError, match="empty"):
+        pdf_mod.compute_percentile([], 50.0)
+    assert pdf_mod.compute_percentile([2.5], 95.0) == 2.5
+    with pytest.raises(ValueError, match="sample_count"):
+        pdf_mod.measure_dns_latency(0)
+
+    lat_json = tmp_path / "m4.json"
+    out_pdf = tmp_path / "report_m1_m6.pdf"
+    rc = pdf_mod.main(
+        [
+            "--measure-m4",
+            "5",
+            "--latency-json",
+            str(lat_json),
+            "--out",
+            str(out_pdf),
+        ]
+    )
+    assert rc == 0
+    assert lat_json.is_file()
+    data = json.loads(lat_json.read_text(encoding="utf-8"))
+    assert data["sample_count"] == 5
+    assert data["without_agent"]["count"] == 5
+    allowed_stats = data["with_agent_allowed"]
+    assert allowed_stats["p95_ms"] >= allowed_stats["p50_ms"]
+    assert out_pdf.is_file() and out_pdf.read_bytes().startswith(b"%PDF-")

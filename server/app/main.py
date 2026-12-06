@@ -21,7 +21,9 @@ from server.app.api.v1.auth import router as auth_router
 from server.app.api.v1.domains import router as domains_router
 from server.app.api.v1.enroll import router as enroll_router
 from server.app.api.v1.events import router as events_router
+from server.app.api.v1.export import router as export_router
 from server.app.api.v1.policy import router as policy_router
+from server.app.api.v1.reports import router as reports_router
 from server.app.api.v1.ws import router as ws_router
 from server.app.core.cleanup_tasks import run_periodic_cleanup
 from server.app.core.config import ROOT_DIR, settings
@@ -95,7 +97,9 @@ app.include_router(auth_router, prefix=settings.API_V1_STR)
 app.include_router(domains_router, prefix=settings.API_V1_STR)
 app.include_router(enroll_router, prefix=settings.API_V1_STR)
 app.include_router(events_router, prefix=settings.API_V1_STR)
+app.include_router(export_router, prefix=settings.API_V1_STR)
 app.include_router(policy_router, prefix=settings.API_V1_STR)
+app.include_router(reports_router, prefix=settings.API_V1_STR)
 app.include_router(ws_router)
 
 
@@ -116,6 +120,36 @@ def render_dashboard_page(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(
         request,
         "dashboard.html",
+        {
+            "app_name": settings.PROJECT_NAME,
+            "retention_days": settings.EVENT_RETENTION_DAYS,
+        },
+    )
+
+
+@app.get(
+    "/dashboard/reports", response_class=HTMLResponse, include_in_schema=False
+)
+def render_reports_page(request: Request) -> HTMLResponse:
+    """Render trang Báo cáo & Biểu đồ thống kê hoạt động (F3)."""
+    return templates.TemplateResponse(
+        request,
+        "reports.html",
+        {
+            "app_name": settings.PROJECT_NAME,
+            "retention_days": settings.EVENT_RETENTION_DAYS,
+        },
+    )
+
+
+@app.get(
+    "/dashboard/domains", response_class=HTMLResponse, include_in_schema=False
+)
+def render_domains_page(request: Request) -> HTMLResponse:
+    """Render trang Quản lý 6 nhóm Tên miền, SafeSearch & Whitelist NT6."""
+    return templates.TemplateResponse(
+        request,
+        "domains.html",
         {
             "app_name": settings.PROJECT_NAME,
             "retention_days": settings.EVENT_RETENTION_DAYS,

@@ -173,6 +173,12 @@ def test_env_config_vps_vs_local_and_cors_validation(
     )
     assert json_cors.CORS_ORIGINS == ["https://dash.ogk.vn"]
 
+    list_cors = _build_settings(
+        _env_file=None,
+        CORS_ORIGINS=["https://dash.ogk.vn/"],
+    )
+    assert list_cors.CORS_ORIGINS == ["https://dash.ogk.vn"]
+
     empty_cors = _build_settings(_env_file=None, CORS_ORIGINS="   ")
     assert empty_cors.CORS_ORIGINS == []
 

@@ -2,6 +2,14 @@
 
 {% block title %}Bảng điều khiển — OpenGuard Kids{% endblock %}
 
+{% block nav %}
+<nav class="topbar-nav" aria-label="Điều hướng chính">
+    <a href="/dashboard" class="nav-link active" aria-current="page">Tổng quan</a>
+    <a href="/dashboard/reports" class="nav-link">Báo cáo</a>
+    <a href="/dashboard/domains" class="nav-link">Tên miền</a>
+</nav>
+{% endblock %}
+
 {% block header_actions %}
 <span id="ws-connection-badge" class="badge badge-disconnected">DISCONNECTED</span>
 <span id="parent-email-badge" class="pill pill-neutral hidden"></span>

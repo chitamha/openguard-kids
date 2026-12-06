@@ -181,7 +181,7 @@ class DomainMatcher(Generic[T]):
         """
         Gỡ một luật tên miền (Exact hoặc '*.domain.com') khỏi bộ so khớp.
         Khi gỡ '*.domain.com', đồng thời tắt nhánh subdomain do
-        add('domain.com', ..., include_subdomains=True) tạo raF.
+        add('domain.com', ..., include_subdomains=True) tạo ra.
         Trả về True nếu có luật bị xóa, ngược lại False.
         """
         raw = pattern.strip().lower()

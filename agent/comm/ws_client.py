@@ -20,13 +20,17 @@ import importlib
 import inspect
 import json
 import logging
-import ssl
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from agent.comm.tls_pinning import (
+    TlsPinningConfig,
+    build_ssl_context,
+    verify_websocket_tls_pin,
+)
 from agent.core.clock_guard import ClockGuard
 from agent.core.config import AgentConfig, AgentConfigManager
 
@@ -98,6 +102,7 @@ class AgentWebSocketClient:
         backoff_max_sec: float = DEFAULT_BACKOFF_MAX_SEC,
         backoff_factor: float = DEFAULT_BACKOFF_FACTOR,
         verify_tls: bool = True,
+        tls_config: TlsPinningConfig | None = None,
         on_status_change: Callable[[str], None] | None = None,
         clock: Callable[[], float] = time.perf_counter,
     ) -> None:
@@ -119,7 +124,12 @@ class AgentWebSocketClient:
         self._backoff_base_sec = float(backoff_base_sec)
         self._backoff_max_sec = float(backoff_max_sec)
         self._backoff_factor = float(backoff_factor)
-        self._verify_tls = bool(verify_tls)
+        self._tls_config = (
+            tls_config
+            if tls_config is not None
+            else TlsPinningConfig(verify_tls=bool(verify_tls))
+        )
+        self._verify_tls = self._tls_config.verify_tls
         self._on_status_change = on_status_change
         self._clock = clock
 
@@ -169,11 +179,7 @@ class AgentWebSocketClient:
                 "Authorization": f"Bearer {cfg.access_token}"
             }
         if ws_url.startswith("wss://"):
-            ctx = ssl.create_default_context()
-            if not self._verify_tls:
-                ctx.check_hostname = False
-                ctx.verify_mode = ssl.CERT_NONE
-            kwargs["ssl"] = ctx
+            kwargs["ssl"] = build_ssl_context(self._tls_config)
         return kwargs
 
     async def process_raw_message(self, raw_data: str | bytes) -> str | None:
@@ -304,6 +310,8 @@ class AgentWebSocketClient:
 
             try:
                 async with self._connect_fn(ws_url, **kwargs) as ws:
+                    if ws_url.startswith("wss://"):
+                        verify_websocket_tls_pin(ws, self._tls_config)
                     attempt = 0
                     self._set_status("CONNECTED")
                     await self._serve_connection(ws, evt)
