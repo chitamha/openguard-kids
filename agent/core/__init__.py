@@ -2,6 +2,7 @@
 
 # Xuất bộ bảo vệ đồng hồ chống lùi giờ & cấu hình DPAPI (Deadline 02/12)
 from agent.core.clock_guard import (
+    DEFAULT_FORWARD_JUMP_TOLERANCE_SEC,
     DEFAULT_ROLLBACK_TOLERANCE_SEC,
     DEFAULT_SERVER_DRIFT_THRESHOLD_SEC,
     STATE_KEY_MAX_SEEN_UTC,
@@ -73,6 +74,7 @@ __all__ = [
     "ClockCheckResult",
     "ClockGuard",
     "DAYS_PER_WEEK",
+    "DEFAULT_FORWARD_JUMP_TOLERANCE_SEC",
     "DEFAULT_GRACE_PERIOD_SEC",
     "DEFAULT_IDLE_THRESHOLD_SEC",
     "DEFAULT_OFFLINE_MAX_DAYS",

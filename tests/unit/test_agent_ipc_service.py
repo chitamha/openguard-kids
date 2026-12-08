@@ -11,7 +11,9 @@ import contextlib
 from datetime import datetime, timedelta, timezone
 import importlib
 import json
+import logging
 from pathlib import Path
+import re
 import sqlite3
 import sys
 import threading
@@ -464,6 +466,7 @@ def test_ipc_named_pipe_bidirectional_nt1_nt3_nt4_and_validation(
 
 def test_ipc_win32_named_pipe_sddl_busy_retry_and_missing_pywin32(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Kiểm tra Pipe SDDL 0x0012019B, pywintypes.error & ERROR_MORE_DATA."""
     assert "0x0012019B;;;AU" in PIPE_SDDL
@@ -648,6 +651,78 @@ def test_ipc_win32_named_pipe_sddl_busy_retry_and_missing_pywin32(
         pipe_server_mod._load_win32_server_modules()
     with pytest.raises(OSError, match="pywin32 client"):
         pipe_client_mod._load_win32_client_modules()
+
+    # 5.4: _serve_loop() thoát êm khi thiếu pywin32 (không crash thread)
+    with caplog.at_level(logging.WARNING, logger="OGK-PipeServer"):
+        server.start()
+        assert server._thread is not None
+        server._thread.join(timeout=2.0)
+    assert "pywin32 unavailable" in caplog.text
+    server.stop()
+
+    # 5.4: _serve_loop() retry có backoff khi CreateNamedPipe lỗi tạm thời
+    retry_server = NamedPipeServer(
+        status_provider=lambda: {"policy_version": 8},
+        retry_initial_sec=0.005,
+        retry_max_sec=0.01,
+    )
+    retry_pipe = _FakeWin32PipeAndFile(retry_server)
+    create_attempts = {"n": 0}
+    orig_create = retry_pipe.CreateNamedPipe
+
+    def _flaky_create_pipe(*args: Any) -> int:
+        create_attempts["n"] += 1
+        if create_attempts["n"] <= 2:
+            raise _FakePyWinTypes.error(5, "Previous pipe still closing")
+        return orig_create(*args)
+
+    monkeypatch.setattr(retry_pipe, "CreateNamedPipe", _flaky_create_pipe)
+    monkeypatch.setattr(
+        retry_pipe,
+        "CloseHandle",
+        lambda h: (
+            (_ for _ in ()).throw(OSError("Close ignored"))
+            if h == 101
+            else None
+        ),
+    )
+    retry_pipe.block_on_connect = threading.Event()
+    retry_server._win32_backend = (
+        retry_pipe,
+        retry_pipe,
+        fake_sec,
+        fake_pywin,
+    )
+    retry_server.start()
+    assert retry_pipe.entered_event.wait(timeout=2.0) is True
+    assert create_attempts["n"] == 3
+    retry_server.stop(timeout_sec=2.0)
+
+    # Thoát êm nếu CreateNamedPipe lỗi liên tục rồi gọi stop()
+    create_attempted = threading.Event()
+
+    def _fail_create_pipe(*_args: Any) -> int:
+        create_attempted.set()
+        raise OSError("Access denied")
+
+    fail_pipe = types.SimpleNamespace(
+        PIPE_TYPE_MESSAGE=4,
+        PIPE_READMODE_MESSAGE=2,
+        PIPE_WAIT=0,
+        PIPE_ACCESS_DUPLEX=3,
+        CreateNamedPipe=_fail_create_pipe,
+    )
+    always_fail_server = NamedPipeServer(
+        retry_initial_sec=0.5,
+        retry_max_sec=0.5,
+        win32_backend=(fail_pipe, fake_pipe, fake_sec, fake_pywin),
+    )
+    always_fail_server.start()
+    assert create_attempted.wait(timeout=2.0) is True
+    always_fail_server.stop(timeout_sec=2.0)
+
+    always_fail_server._stop_event.set()
+    always_fail_server._serve_loop()
 
 
 def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
@@ -852,10 +927,16 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
     assert len(sync_resp["notifications"]) >= 3
 
     # 4. Các lệnh khẩn cấp WebSocket: LOCK_NOW (kèm grace), UNLOCK, GRANT_TIME
-    ack_bad_grace = coordinator.handle_remote_command(
-        {"action": "LOCK_NOW", "params": {"grace_period_sec": "bad"}}
-    )
-    assert ack_bad_grace["status"] == "FAILED"
+    for bad_grace in ("bad", False, -1):
+        assert (
+            coordinator.handle_remote_command(
+                {
+                    "action": "LOCK_NOW",
+                    "params": {"grace_period_sec": bad_grace},
+                }
+            )["status"]
+            == "FAILED"
+        )
 
     ack_grace = coordinator.handle_remote_command(
         {
@@ -871,16 +952,31 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
     server_utc_state["now"] += 2.0
     assert coordinator.run_once()["locked"] is True
 
-    # Duy trì _manual_locked theo cooldown rồi UNLOCK mở lại
+    # Duy trì _manual_locked theo cooldown (không spam screen_locked) rồi mở
+    sql_locks = (
+        "SELECT COUNT(*) FROM event_queue "
+        "WHERE event_type='screen_locked';"
+    )
+    with contextlib.closing(sqlite3.connect(cache.db_path)) as conn:
+        manual_locks_before = conn.execute(sql_locks).fetchone()[0]
     mono_state["now"] += 6.0
     wall_state["now"] += 6.0
     server_utc_state["now"] += 6.0
     assert coordinator.run_once()["locked"] is True
+    with contextlib.closing(sqlite3.connect(cache.db_path)) as conn:
+        manual_locks_after = conn.execute(sql_locks).fetchone()[0]
+    assert manual_locks_after == manual_locks_before
 
     ack_lock = coordinator.handle_remote_command(
         {"action": "LOCK_NOW", "command_id": "c1", "reason": "Đến giờ ngủ"}
     )
     assert ack_lock["status"] == "EXECUTED"
+    assert (
+        coordinator.handle_remote_command(
+            {"action": "LOCK_NOW", "params": {"grace_period_sec": "0"}}
+        )["status"]
+        == "EXECUTED"
+    )
     assert bridge.poll_once()["ok"] is True
     assert bridge.poll_once()["ok"] is True
 
@@ -932,8 +1028,10 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
     )
 
     # 5. Sang ngày mới tự động reset bộ đếm ngày về 0s, rồi đếm tiếp 60s
+    mono_state["now"] += 86_400.0
     wall_state["now"] += 86_400.0
     server_utc_state["now"] += 86_400.0
+    assert bridge.poll_once()["ok"] is True
     cycle_midnight = coordinator.run_once()
     assert cycle_midnight["active_seconds"] == pytest.approx(0.0)
     mono_state["now"] += 60.0
@@ -942,9 +1040,9 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
     cycle_next_day = coordinator.run_once()
     assert cycle_next_day["active_seconds"] == pytest.approx(60.0)
 
-    # 6. P1-03 & P1-05: Chỉnh lùi đồng hồ 3 giờ -> timestamp screen_locked
-    # dùng UTC tin cậy, chu kỳ 2 trong cooldown vẫn đếm monotonic & diệt app,
-    # chu kỳ 3 hết cooldown tự khóa lại!
+    # 6. P1-03 & P1-05 & 5.6: Chỉnh lùi đồng hồ 3 giờ -> UTC tin cậy,
+    # chu kỳ 2 trong cooldown vẫn đếm monotonic & diệt app,
+    # chu kỳ 3 hết cooldown tự khóa lại nhưng không spam screen_locked!
     wall_state["now"] -= 10_800.0
     tamper_cycle_1 = coordinator.run_once()
     assert tamper_cycle_1["clock_tampered"] is True
@@ -961,6 +1059,8 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
     assert any(
         e["subject"] == "League_of_Legends.exe" for e in app_events
     )
+    with contextlib.closing(sqlite3.connect(cache.db_path)) as conn:
+        tamper_locks_before = conn.execute(sql_locks).fetchone()[0]
 
     mono_state["now"] += 2.0
     tamper_cycle_2 = coordinator.run_once()
@@ -973,6 +1073,9 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
     tamper_cycle_3 = coordinator.run_once()
     assert tamper_cycle_3["clock_tampered"] is True
     assert tamper_cycle_3["locked"] is True
+    with contextlib.closing(sqlite3.connect(cache.db_path)) as conn:
+        tamper_locks_after = conn.execute(sql_locks).fetchone()[0]
+    assert tamper_locks_after == tamper_locks_before
 
     # P1-14: Quá hạn TTL User Session (tray_app bị tắt) -> fallback WTS
     mono_state["now"] += 20.0
@@ -980,13 +1083,24 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
     assert coordinator._perform_lock() is True
     assert len(fallback_locks) == before_fallback + 1
 
-    # sync_cloud_health cũng phát hiện đồng hồ lệch khi Cloud trả UTC thật
+    # sync_cloud_health cũng phát hiện đồng hồ lệch khi Cloud trả UTC thật,
+    # sau khi chỉnh lại giờ chuẩn thì phục hồi sạch
     assert coordinator.sync_cloud_health() is True
+    wall_state["now"] = server_utc_state["now"]
+    assert coordinator.sync_cloud_health() is True
+    active_before_fwd = coordinator.run_once()["active_seconds"]
 
-    # 7. Mất kết nối Cloud VPS (M5 offline mode)
+    # 7. Mất kết nối Cloud VPS (M5 offline) & chống đẩy tiến +24h reset quota
     health_calls["fail"] = True
     assert coordinator.sync_cloud_health() is False
     assert coordinator.server_online is False
+
+    mono_state["now"] += 1.0
+    wall_state["now"] += 86_400.0
+    fwd_cycle = coordinator.run_once()
+    assert fwd_cycle["clock_tampered"] is True
+    assert fwd_cycle["locked"] is True
+    assert fwd_cycle["active_seconds"] > active_before_fwd
 
     # P1-17: Cached policy hỏng trong SQLite không làm crash bootstrap
     with contextlib.closing(sqlite3.connect(cache.db_path)) as conn, conn:
@@ -1171,6 +1285,12 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
         acl_applier=lambda d: AclResult(True, str(d), ("cmd",), 0, "ok"),
     )
     coord_no_dns.start_dns_proxy()
+    monkeypatch.setattr(
+        coord_no_dns.dns_proxy,
+        "stop",
+        lambda: (_ for _ in ()).throw(AssertionError("Should not stop")),
+    )
+    coord_no_dns.stop_dns_proxy()
 
     # WindowsServiceRunner (P1-21 đã cô lập PROGRAMDATA) & Win32 Service class
     default_runner = WindowsServiceRunner()
@@ -1323,3 +1443,28 @@ def test_install_service_bat_contains_required_scm_and_acl_rules() -> None:
     assert "restart/5000" in content
     assert "sc.exe failureflag" in content
     assert "OpenGuardKidsAgent" in content
+    assert "if %errorlevel% neq 0 goto wait_stop_done" in content
+
+    # Đảm bảo không có nhãn :label nằm trong khối (...) và mọi goto đều hợp lệ
+    block_depth = 0
+    defined_labels: set[str] = set()
+    goto_targets: set[str] = set()
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line or line.upper().startswith("REM "):
+            continue
+        if line.startswith(":"):
+            assert block_depth == 0, f"Label inside (...) block: {line}"
+            defined_labels.add(line[1:].split()[0].lower())
+            continue
+        unquoted = re.sub(r'"[^"]*"', "", line)
+        lower_line = unquoted.lower()
+        if "goto " in lower_line:
+            goto_targets.add(lower_line.split("goto ", 1)[1].split()[0])
+        if unquoted.startswith(")"):
+            block_depth -= 1
+            assert block_depth >= 0
+        if unquoted.endswith("("):
+            block_depth += 1
+    assert block_depth == 0
+    assert goto_targets <= defined_labels

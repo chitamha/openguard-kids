@@ -45,6 +45,8 @@ ERROR_MORE_DATA: int = 234
 ERROR_PIPE_CONNECTED: int = 535
 MAX_IPC_MESSAGE_BYTES: int = 65536
 DEFAULT_MAX_IPC_QUEUE_SIZE: int = 100
+DEFAULT_PIPE_RETRY_INITIAL_SEC: float = 0.25
+DEFAULT_PIPE_RETRY_MAX_SEC: float = 5.0
 
 
 def _utc_now_iso() -> str:
@@ -184,6 +186,8 @@ class NamedPipeServer:
         on_child_request: Callable[[dict[str, Any]], None] | None = None,
         win32_backend: tuple[Any, Any, Any, Any] | None = None,
         max_queue_size: int = DEFAULT_MAX_IPC_QUEUE_SIZE,
+        retry_initial_sec: float = DEFAULT_PIPE_RETRY_INITIAL_SEC,
+        retry_max_sec: float = DEFAULT_PIPE_RETRY_MAX_SEC,
     ) -> None:
         """Khởi tạo Named Pipe Server cùng các callback điều phối Service."""
         if max_queue_size <= 0:
@@ -196,6 +200,10 @@ class NamedPipeServer:
         self._on_child_request = on_child_request
         self._win32_backend = win32_backend
         self._max_queue_size = int(max_queue_size)
+        self._retry_initial_sec = max(0.0, float(retry_initial_sec))
+        self._retry_max_sec = max(
+            self._retry_initial_sec, float(retry_max_sec)
+        )
 
         self._lock = threading.RLock()
         self._notifications: deque[IpcNotification] = deque(
@@ -581,10 +589,35 @@ class NamedPipeServer:
 
     def _serve_loop(self) -> None:
         """Vòng lặp nền giữ handle cố định lắng nghe cho tới khi stop()."""
-        win32pipe, win32file, win32security, pywintypes = (
-            self._get_win32_backend()
-        )
-        handle = self._create_pipe_handle(win32pipe, win32security)
+        try:
+            win32pipe, win32file, win32security, pywintypes = (
+                self._get_win32_backend()
+            )
+        except OSError as exc:
+            logger.warning(
+                "Named Pipe server stopped (pywin32 unavailable): %s", exc
+            )
+            return
+
+        handle: Any | None = None
+        backoff = self._retry_initial_sec
+        while not self._stop_event.is_set():
+            try:
+                handle = self._create_pipe_handle(win32pipe, win32security)
+                break
+            except (pywintypes.error, OSError) as exc:
+                logger.warning(
+                    "Named Pipe creation failed (retrying in %.2fs): %s",
+                    backoff,
+                    exc,
+                )
+                if self._stop_event.wait(backoff):
+                    return
+                backoff = min(self._retry_max_sec, max(backoff * 2.0, 0.01))
+
+        if handle is None:
+            return
+
         try:
             while not self._stop_event.is_set():
                 try:
@@ -599,7 +632,10 @@ class NamedPipeServer:
                     if self._stop_event.wait(0.05):
                         break
         finally:
-            win32file.CloseHandle(handle)
+            try:
+                win32file.CloseHandle(handle)
+            except (pywintypes.error, OSError):
+                logger.debug("CloseHandle ignored Win32/OS error.")
 
     def _wake_pipe_server(self) -> None:
         """Mở kết nối tự đánh thức để ConnectNamedPipe thoát không treo."""

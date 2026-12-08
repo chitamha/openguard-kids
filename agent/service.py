@@ -94,15 +94,21 @@ def _format_dt_utc_iso(dt: Any) -> str:
     )
 
 
-def _parse_positive_int(raw: Any) -> int | None:
-    """Chuyển đổi nguyên dương an toàn (từ chối bool và chuỗi lỗi)."""
+def _parse_non_negative_int(raw: Any) -> int | None:
+    """Chuyển đổi nguyên không âm an toàn (từ chối bool và chuỗi lỗi)."""
     if isinstance(raw, bool):
         return None
     try:
         value = int(raw)
     except (TypeError, ValueError):
         return None
-    return value if value > 0 else None
+    return value if value >= 0 else None
+
+
+def _parse_positive_int(raw: Any) -> int | None:
+    """Chuyển đổi nguyên dương an toàn (từ chối bool và chuỗi lỗi)."""
+    value = _parse_non_negative_int(raw)
+    return value if value is not None and value > 0 else None
 
 
 def wts_disconnect_active_session(*, windll: Any | None = None) -> bool:
@@ -331,19 +337,21 @@ class AgentServiceCoordinator:
         reason: str,
         *,
         command_id: str = "",
+        record_event: bool = True,
     ) -> LockResult:
-        """Thực thi khóa máy, lưu sự kiện screen_locked chuẩn UTC tin cậy."""
+        """Thực thi khóa máy, tùy chọn lưu sự kiện screen_locked chuẩn UTC."""
         with self._lock:
             self._pending_lock_reason = reason
             self._pending_command_id = command_id
         result = self._screen_locker.lock_now(reason, command_id=command_id)
-        payload = result.to_event_payload()
-        self._cache.enqueue_event(
-            str(payload["event_type"]),
-            str(payload["subject"]),
-            duration_sec=0,
-            timestamp=self._effective_utc_iso(),
-        )
+        if record_event:
+            payload = result.to_event_payload()
+            self._cache.enqueue_event(
+                str(payload["event_type"]),
+                str(payload["subject"]),
+                duration_sec=0,
+                timestamp=self._effective_utc_iso(),
+            )
         return result
 
     def _handle_clock_tamper(self, clock_res: ClockCheckResult) -> bool:
@@ -377,7 +385,9 @@ class AgentServiceCoordinator:
             )
 
         if should_relock:
-            self._trigger_lock(clock_res.reason)
+            self._trigger_lock(
+                clock_res.reason, record_event=not already_notified
+            )
             return True
         return False
 
@@ -456,6 +466,8 @@ class AgentServiceCoordinator:
 
     def stop_dns_proxy(self, timeout_sec: float = 2.0) -> None:
         """Dừng LocalDNSProxy và đợi luồng UDP thoát hoàn toàn."""
+        if not self._manage_dns_proxy:
+            return
         self._dns_proxy.stop()
         with self._lock:
             thread = self._dns_thread
@@ -666,7 +678,7 @@ class AgentServiceCoordinator:
     def _enforce_remote_locks(self) -> bool:
         """Thực thi khóa chờ grace_period hoặc duy trì _manual_locked."""
         now_mono = float(self._mono_clock())
-        lock_to_fire: tuple[str, str] | None = None
+        lock_to_fire: tuple[str, str, bool] | None = None
         with self._lock:
             if self._pending_remote_lock is not None:
                 deadline, reason, cmd_id = self._pending_remote_lock
@@ -675,7 +687,7 @@ class AgentServiceCoordinator:
                     self._manual_locked = True
                     self._manual_lock_reason = reason
                     self._last_manual_lock_mono = now_mono
-                    lock_to_fire = (reason, cmd_id)
+                    lock_to_fire = (reason, cmd_id, True)
             elif self._manual_locked:
                 last_manual = self._last_manual_lock_mono
                 if (
@@ -684,10 +696,14 @@ class AgentServiceCoordinator:
                     >= self._tamper_relock_cooldown_sec
                 ):
                     self._last_manual_lock_mono = now_mono
-                    lock_to_fire = (self._manual_lock_reason, "")
+                    lock_to_fire = (self._manual_lock_reason, "", False)
 
         if lock_to_fire is not None:
-            self._trigger_lock(lock_to_fire[0], command_id=lock_to_fire[1])
+            self._trigger_lock(
+                lock_to_fire[0],
+                command_id=lock_to_fire[1],
+                record_event=lock_to_fire[2],
+            )
             return True
         return False
 
@@ -813,8 +829,8 @@ class AgentServiceCoordinator:
             )
             grace_sec = (
                 0
-                if grace_raw is None or grace_raw == 0
-                else _parse_positive_int(grace_raw)
+                if grace_raw is None
+                else _parse_non_negative_int(grace_raw)
             )
             if grace_sec is None:
                 status = "FAILED"

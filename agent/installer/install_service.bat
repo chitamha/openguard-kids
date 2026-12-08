@@ -61,18 +61,17 @@ if %CFG_ERR% neq 0 (
 
 echo [3/5] Dang ky Windows Service "%SERVICE_NAME%" bang %PYTHON_EXE%...
 sc.exe query "%SERVICE_NAME%" >nul 2>&1
-if %errorlevel% equ 0 (
-    sc.exe stop "%SERVICE_NAME%" >nul 2>&1
-    set /a _WAIT_STOP=0
-    :wait_stop_loop
-    sc.exe query "%SERVICE_NAME%" | findstr /C:"STOPPED" >nul 2>&1
-    if !errorlevel! equ 0 goto wait_stop_done
-    set /a _WAIT_STOP+=1
-    if !_WAIT_STOP! geq 10 goto wait_stop_done
-    ping -n 2 127.0.0.1 >nul
-    goto wait_stop_loop
-    :wait_stop_done
-)
+if %errorlevel% neq 0 goto wait_stop_done
+sc.exe stop "%SERVICE_NAME%" >nul 2>&1
+set /a _WAIT_STOP=0
+:wait_stop_loop
+sc.exe query "%SERVICE_NAME%" | findstr /C:"STOPPED" >nul 2>&1
+if !errorlevel! equ 0 goto wait_stop_done
+set /a _WAIT_STOP+=1
+if !_WAIT_STOP! geq 10 goto wait_stop_done
+ping -n 2 127.0.0.1 >nul
+goto wait_stop_loop
+:wait_stop_done
 
 pushd "%REPO_ROOT%"
 "%PYTHON_EXE%" -m agent.service --startup auto install

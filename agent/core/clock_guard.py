@@ -25,6 +25,7 @@ from agent.storage.local_cache import LocalCache
 logger = logging.getLogger("OGK-ClockGuard")
 
 DEFAULT_ROLLBACK_TOLERANCE_SEC: float = 60.0
+DEFAULT_FORWARD_JUMP_TOLERANCE_SEC: float = 120.0
 DEFAULT_SERVER_DRIFT_THRESHOLD_SEC: float = 120.0
 STATE_KEY_MAX_SEEN_UTC: str = "clock_max_seen_utc"
 
@@ -103,6 +104,9 @@ class ClockGuard:
         *,
         cache: LocalCache | None = None,
         rollback_tolerance_sec: float = DEFAULT_ROLLBACK_TOLERANCE_SEC,
+        forward_jump_tolerance_sec: float = (
+            DEFAULT_FORWARD_JUMP_TOLERANCE_SEC
+        ),
         server_drift_threshold_sec: float = (
             DEFAULT_SERVER_DRIFT_THRESHOLD_SEC
         ),
@@ -115,6 +119,10 @@ class ClockGuard:
         """Khởi tạo bộ bảo vệ đồng hồ với ngưỡng chịu lỗi và SQLite cache."""
         if rollback_tolerance_sec < 0:
             raise ValueError("rollback_tolerance_sec must be non-negative.")
+        if forward_jump_tolerance_sec < 0:
+            raise ValueError(
+                "forward_jump_tolerance_sec must be non-negative."
+            )
         if server_drift_threshold_sec < 0:
             raise ValueError(
                 "server_drift_threshold_sec must be non-negative."
@@ -124,6 +132,7 @@ class ClockGuard:
 
         self._cache = cache
         self._rollback_tolerance_sec = float(rollback_tolerance_sec)
+        self._forward_jump_tolerance_sec = float(forward_jump_tolerance_sec)
         self._server_drift_threshold_sec = float(server_drift_threshold_sec)
         self._monotonic_clock = monotonic_clock
         self._wall_clock = wall_clock
@@ -178,10 +187,15 @@ class ClockGuard:
             )
             anchor_estimate = self._anchor_wall_utc + mono_elapsed
             drift_limit = self._server_drift_threshold_sec
-            if abs(self._server_offset_sec) <= drift_limit:
-                wall_adjusted = (
-                    float(self._wall_clock()) + self._server_offset_sec
-                )
+            wall_adjusted = (
+                float(self._wall_clock()) + self._server_offset_sec
+            )
+            within_server_drift = abs(self._server_offset_sec) <= drift_limit
+            within_forward_jump = (
+                (wall_adjusted - anchor_estimate)
+                <= self._forward_jump_tolerance_sec
+            )
+            if within_server_drift and within_forward_jump:
                 effective = max(
                     anchor_estimate,
                     self._max_seen_utc,
@@ -233,26 +247,39 @@ class ClockGuard:
             mono_rollback = max(0.0, expected_from_mono - adjusted_wall)
             persisted_rollback = max(0.0, self._max_seen_utc - adjusted_wall)
             rollback_sec = max(mono_rollback, persisted_rollback)
+            forward_jump_sec = max(0.0, adjusted_wall - expected_from_mono)
             server_drift = abs(self._server_offset_sec)
 
             is_rollback = rollback_sec > self._rollback_tolerance_sec
+            is_forward_jump = (
+                forward_jump_sec > self._forward_jump_tolerance_sec
+            )
             is_server_tamper = (
                 server_drift > self._server_drift_threshold_sec
             )
-            tampered = is_rollback or is_server_tamper
+            tampered = is_rollback or is_forward_jump or is_server_tamper
 
             if tampered:
                 effective = max(expected_from_mono, self._max_seen_utc)
                 self._effective_utc = effective
                 self._max_seen_utc = max(self._max_seen_utc, effective)
                 self._persist_max_seen(force=True)
-                reason = (
-                    "Phát hiện đồng hồ Windows bị chỉnh lùi "
-                    f"{round(rollback_sec)}s (ngưỡng cho phép "
-                    f"{int(self._rollback_tolerance_sec)}s)."
-                    if is_rollback
-                    else "Đồng hồ máy tính lệch quá ngưỡng so với Cloud UTC."
-                )
+                if is_rollback:
+                    reason = (
+                        "Phát hiện đồng hồ Windows bị chỉnh lùi "
+                        f"{round(rollback_sec)}s (ngưỡng cho phép "
+                        f"{int(self._rollback_tolerance_sec)}s)."
+                    )
+                elif is_server_tamper:
+                    reason = (
+                        "Đồng hồ máy tính lệch quá ngưỡng so với Cloud UTC."
+                    )
+                else:
+                    reason = (
+                        "Phát hiện đồng hồ Windows bị đẩy tiến "
+                        f"{round(forward_jump_sec)}s (ngưỡng cho phép "
+                        f"{int(self._forward_jump_tolerance_sec)}s)."
+                    )
                 result = ClockCheckResult(
                     tampered=True,
                     lock_required=True,
@@ -265,8 +292,10 @@ class ClockGuard:
                     timestamp=_format_utc_iso(effective),
                 )
                 logger.warning(
-                    "Clock tamper detected: rollback=%.1fs offset=%.1fs",
+                    "Clock tamper detected: rollback=%.1fs forward=%.1fs "
+                    "offset=%.1fs",
                     rollback_sec,
+                    forward_jump_sec,
                     self._server_offset_sec,
                 )
                 notify_result = result

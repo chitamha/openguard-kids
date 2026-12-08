@@ -294,6 +294,18 @@ def test_local_cache_policy_nt2_events_requests_and_purge(
             "chrome.exe",
             extra_fields={"window_title": "Secret Chat"},
         )
+    with pytest.raises(ValueError, match="forbidden field"):
+        cache.enqueue_event(
+            "app_usage",
+            "chrome.exe",
+            extra_fields={"meta": {"window_title": "secret"}},
+        )
+    with pytest.raises(ValueError, match="forbidden field"):
+        cache.enqueue_event(
+            "app_usage",
+            "chrome.exe",
+            extra_fields={"items": [{"clipboard": "copied"}]},
+        )
     with pytest.raises(ValueError, match="NT2"):
         cache.enqueue_event("web_blocked", "https://youtube.com/watch?v=123")
 
@@ -304,7 +316,7 @@ def test_local_cache_policy_nt2_events_requests_and_purge(
     ev1 = cache.enqueue_event(
         "web_blocked",
         "tiktok.com",
-        extra_fields={"source": "dns_proxy"},
+        extra_fields={"source": "dns_proxy", "tags": ["ok"]},
     )
     ev2 = cache.enqueue_event(
         "app_blocked",
@@ -820,6 +832,8 @@ def test_clock_guard_anti_rollback_sqlite_persistence_and_cloud_utc(
     """Kiểm tra M6: lùi giờ 3h, qua reboot SQLite & lệch múi giờ UTC+7/UTC."""
     with pytest.raises(ValueError, match="rollback_tolerance_sec"):
         ClockGuard(rollback_tolerance_sec=-1.0)
+    with pytest.raises(ValueError, match="forward_jump_tolerance_sec"):
+        ClockGuard(forward_jump_tolerance_sec=-1.0)
     with pytest.raises(ValueError, match="server_drift_threshold_sec"):
         ClockGuard(server_drift_threshold_sec=-1.0)
     with pytest.raises(ValueError, match="persist_interval_sec"):
@@ -998,3 +1012,35 @@ def test_clock_guard_anti_rollback_sqlite_persistence_and_cloud_utc(
     sync_clean = guard_rec.sync_server_time(epoch_ref + 10.0)
     assert sync_clean.tampered is False
     assert guard_rec.check().tampered is False
+
+    # 9. M6 (5.5): Chỉnh tiến đồng hồ +24h khi offline bị chặn,
+    # không đẩy vọt effective_utc_now() hay max_seen_utc sang ngày mai.
+    mono_fwd = _ManualClock(100.0)
+    wall_fwd = _ManualClock(epoch_ref)
+    fwd_cache = LocalCache(tmp_path / "forward.db")
+    guard_fwd = ClockGuard(
+        cache=fwd_cache,
+        forward_jump_tolerance_sec=120.0,
+        monotonic_clock=mono_fwd,
+        wall_clock=wall_fwd,
+    )
+    mono_fwd.advance(1.0)
+    wall_fwd.advance(86_400.0)
+    res_fwd = guard_fwd.check()
+    assert res_fwd.tampered is True
+    assert res_fwd.lock_required is True
+    assert "đẩy tiến" in res_fwd.reason
+    assert guard_fwd.effective_utc_now().timestamp() == pytest.approx(
+        epoch_ref + 1.0
+    )
+    assert guard_fwd.max_seen_utc == pytest.approx(epoch_ref + 1.0)
+
+    wall_fwd.now = epoch_ref + 2.0
+    mono_fwd.advance(1.0)
+    assert guard_fwd.check().tampered is False
+
+    mono_fwd.advance(1.0)
+    wall_fwd.advance(86_400.0)
+    assert guard_fwd.check().tampered is True
+    assert guard_fwd.sync_server_time(wall_fwd.now).tampered is False
+    assert guard_fwd.check().tampered is False

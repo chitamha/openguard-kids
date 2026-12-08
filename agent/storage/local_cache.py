@@ -29,14 +29,37 @@ FORBIDDEN_EVENT_FIELDS: frozenset[str] = frozenset(
     {
         "url",
         "full_url",
+        "url_path",
         "path",
         "query",
+        "query_string",
+        "params",
         "window_title",
         "title",
+        "page_title",
+        "tab_title",
         "keystrokes",
+        "keylog",
         "screenshot",
+        "screenshots",
+        "screen_capture",
+        "clipboard",
     }
 )
+
+
+def _scan_forbidden_nt2_fields(value: Any) -> None:
+    """Quét đệ quy các trường lồng nhau vi phạm nguyên tắc NT2."""
+    if isinstance(value, Mapping):
+        for raw_key, nested in value.items():
+            if str(raw_key).strip().lower() in FORBIDDEN_EVENT_FIELDS:
+                raise ValueError(
+                    f"NT2 violation: forbidden field {raw_key!r}."
+                )
+            _scan_forbidden_nt2_fields(nested)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _scan_forbidden_nt2_fields(item)
 
 
 def _utc_now_iso() -> str:
@@ -373,11 +396,7 @@ class LocalCache:
             raise ValueError("duration_sec must be non-negative.")
 
         if extra_fields:
-            for key in extra_fields:
-                if str(key).strip().lower() in FORBIDDEN_EVENT_FIELDS:
-                    raise ValueError(
-                        f"NT2 violation: forbidden field {key!r}."
-                    )
+            _scan_forbidden_nt2_fields(extra_fields)
 
         clean_subject = validate_nt2_subject(subject, allow_app_name=True)
         event_ts = timestamp if timestamp else _utc_now_iso()
