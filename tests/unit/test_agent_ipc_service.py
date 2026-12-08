@@ -7,10 +7,12 @@ Kiểm thử đơn vị cho Nhiệm vụ 04/12 của TV1 (NT1, NT3, NT4, M5, Ses
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 from datetime import datetime, timedelta, timezone
 import importlib
 import json
 from pathlib import Path
+import sqlite3
 import sys
 import threading
 import types
@@ -33,14 +35,25 @@ from agent.ipc.pipe_client import (
     UserSessionAgentBridge,
 )
 from agent.ipc.pipe_server import (
+    ERROR_BROKEN_PIPE,
+    ERROR_MORE_DATA,
+    ERROR_PIPE_CONNECTED,
+    FILE_FLAG_FIRST_PIPE_INSTANCE,
     MAX_IPC_MESSAGE_BYTES,
+    PIPE_CLIENT_ACCESS_MASK,
     PIPE_REJECT_REMOTE_CLIENTS,
     PIPE_SDDL,
     InMemoryPipeChannel,
     NamedPipeServer,
     build_pipe_security_attributes,
+    extract_winerror,
+    read_pipe_message,
 )
-from agent.network.dns_proxy import EMERGENCY_WHITELIST, LocalDNSProxy
+from agent.network.dns_proxy import (
+    DEFAULT_BLACKLIST,
+    EMERGENCY_WHITELIST,
+    LocalDNSProxy,
+)
 from agent import service as service_mod
 from agent.service import (
     SERVICE_NAME,
@@ -84,10 +97,10 @@ class _FakeWin32Security:
 
 
 class _FakePyWinTypes:
-    """Giả lập module pywintypes chứa lớp error chuẩn Win32."""
+    """Giả lập module pywintypes (error kế thừa Exception như thật)."""
 
-    class error(OSError):
-        """Ngoại lệ lỗi Win32 có thuộc tính winerror."""
+    class error(Exception):
+        """Ngoại lệ lỗi Win32 không kế thừa OSError."""
 
         def __init__(self, winerror: int, msg: str = "pipe error") -> None:
             """Khởi tạo lỗi Win32 với mã lỗi số nguyên."""
@@ -119,10 +132,15 @@ class _FakeWin32PipeAndFile:
         self.connect_count = 0
         self.entered_event = threading.Event()
         self.block_on_connect: threading.Event | None = None
+        self.open_modes: list[int] = []
         self.created_modes: list[int] = []
         self.wait_calls: list[tuple[str, int]] = []
+        self.client_access_flags: list[int] = []
         self.closed_handles: list[int] = []
         self.disconnected_handles: list[int] = []
+        self.connect_actions: list[Exception] = []
+        self.read_chunks: list[tuple[int, bytes]] = []
+        self.write_error: Exception | None = None
         self.incoming_payload = b'{"action":"PING"}'
         self.last_written: bytes = b""
         self.disconnect_raises = False
@@ -130,7 +148,7 @@ class _FakeWin32PipeAndFile:
     def CreateNamedPipe(
         self,
         _name: str,
-        _open_mode: int,
+        open_mode: int,
         pipe_mode: int,
         _max_inst: int,
         _out_buf: int,
@@ -138,23 +156,25 @@ class _FakeWin32PipeAndFile:
         _timeout: int,
         _sa: Any,
     ) -> int:
-        """Ghi nhận cờ pipe_mode và trả về handle giả."""
+        """Ghi nhận open_mode/pipe_mode và trả về handle giả."""
+        self.open_modes.append(open_mode)
         self.created_modes.append(pipe_mode)
         return 101
 
     def ConnectNamedPipe(self, _handle: int, _overlapped: Any) -> None:
-        """Chấp nhận kết nối pipe hoặc chặn đợi cho test start/stop."""
+        """Chấp nhận kết nối, ném lỗi giả lập hoặc chặn đợi tới wake."""
         self.connect_count += 1
+        if self.connect_actions:
+            raise self.connect_actions.pop(0)
         if self.block_on_connect is not None:
             self.entered_event.set()
             self.block_on_connect.wait(timeout=2.0)
-            raise OSError("Pipe stopped")
 
     def DisconnectNamedPipe(self, handle: int) -> None:
-        """Ghi nhận ngắt kết nối hoặc mô phỏng lỗi OSError khi dọn dẹp."""
+        """Ghi nhận ngắt kết nối hoặc mô phỏng lỗi Win32 khi dọn dẹp."""
         self.disconnected_handles.append(handle)
         if self.disconnect_raises:
-            raise OSError("Already disconnected")
+            raise _FakePyWinTypes.error(ERROR_BROKEN_PIPE, "Disconnected")
 
     def WaitNamedPipe(self, name: str, timeout_ms: int) -> None:
         """Ghi nhận lệnh chờ khi pipe đang bận (ERROR_PIPE_BUSY)."""
@@ -163,17 +183,20 @@ class _FakeWin32PipeAndFile:
     def CreateFile(
         self,
         _name: str,
-        _access: int,
+        access: int,
         _share: int,
         _sa: Any,
         _disp: int,
         _flags: int,
         _tmpl: Any,
     ) -> int:
-        """Mở handle phía client hoặc ném ERROR_PIPE_BUSY lần đầu."""
+        """Mở handle phía client hoặc đánh thức Server bị block."""
+        self.client_access_flags.append(access)
         if self.busy_once:
             self.busy_once = False
             raise _FakePyWinTypes.error(ERROR_PIPE_BUSY, "Pipe busy")
+        if self.block_on_connect is not None:
+            self.block_on_connect.set()
         return 202
 
     def SetNamedPipeHandleState(
@@ -183,6 +206,8 @@ class _FakeWin32PipeAndFile:
 
     def ReadFile(self, handle: int, _max_bytes: int) -> tuple[int, bytes]:
         """Đọc dữ liệu yêu cầu (Server) hoặc phản hồi (Client)."""
+        if self.read_chunks:
+            return self.read_chunks.pop(0)
         if handle == 101:
             return (0, self.incoming_payload)
         assert self.server_obj is not None
@@ -190,6 +215,10 @@ class _FakeWin32PipeAndFile:
 
     def WriteFile(self, _handle: int, data: bytes) -> tuple[int, int]:
         """Ghi dữ liệu vào pipe giả lập."""
+        if self.write_error is not None:
+            err = self.write_error
+            self.write_error = None
+            raise err
         self.last_written = bytes(data)
         return (0, len(data))
 
@@ -236,7 +265,9 @@ def test_ipc_named_pipe_bidirectional_nt1_nt3_nt4_and_validation(
     )
     assert server.pipe_name == r"\\.\pipe\OpenGuardKidsPipe"
 
-    # Kiểm thử server khi không có status_provider hoặc cache
+    # Kiểm thử server khi không có status_provider hoặc cache & max_queue_size
+    with pytest.raises(ValueError, match="max_queue_size"):
+        NamedPipeServer(max_queue_size=0)
     bare_server = NamedPipeServer()
     assert bare_server.handle_request({"action": "GET_STATUS"})["status"] == {}
     assert (
@@ -322,6 +353,22 @@ def test_ipc_named_pipe_bidirectional_nt1_nt3_nt4_and_validation(
     bridge.poll_once()
     assert lock_acks == [("cmd_lock_01", True)]
 
+    # Nếu sync_user_state lỗi OSError, ACK chưa gửi phải được giữ lại
+    server.request_user_lock("Test retry ack", command_id="cmd_keep")
+    bridge.poll_once()
+
+    def _fail_once(_raw: bytes) -> bytes:
+        raise OSError("Transient broken pipe")
+
+    flaky_client = NamedPipeClient(transport=_fail_once)
+    flaky_orig = bridge._client
+    bridge._client = flaky_client
+    with pytest.raises(OSError, match="Transient"):
+        bridge.poll_once()
+    bridge._client = flaky_orig
+    bridge.poll_once()
+    assert lock_acks[-1] == ("cmd_keep", True)
+
     # Nhánh lỗi OSError trong User Session không làm sập bridge
     err_bridge = UserSessionAgentBridge(
         client,
@@ -354,6 +401,12 @@ def test_ipc_named_pipe_bidirectional_nt1_nt3_nt4_and_validation(
     assert (
         server.handle_request(
             {"action": "REQUEST_MORE_TIME", "requested_minutes": "abc"}
+        )["ok"]
+        is False
+    )
+    assert (
+        server.handle_request(
+            {"action": "REQUEST_MORE_TIME", "requested_minutes": True}
         )["ok"]
         is False
     )
@@ -412,8 +465,12 @@ def test_ipc_named_pipe_bidirectional_nt1_nt3_nt4_and_validation(
 def test_ipc_win32_named_pipe_sddl_busy_retry_and_missing_pywin32(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Kiểm tra tạo Pipe Win32 SDDL chống Shatter Attack và ERROR_PIPE_BUSY."""
+    """Kiểm tra Pipe SDDL 0x0012019B, pywintypes.error & ERROR_MORE_DATA."""
+    assert "0x0012019B;;;AU" in PIPE_SDDL
+    assert "GRGW" not in PIPE_SDDL
+
     fake_sec = _FakeWin32Security()
+    fake_pywin = _FakePyWinTypes()
     sa = build_pipe_security_attributes(win32security_mod=fake_sec)
     assert sa.bInheritHandle is False
     assert fake_sec.converted_sddl == [PIPE_SDDL]
@@ -422,32 +479,103 @@ def test_ipc_win32_named_pipe_sddl_busy_retry_and_missing_pywin32(
         status_provider=lambda: {"policy_version": 7},
     )
     fake_pipe = _FakeWin32PipeAndFile(server, busy_once=True)
-    server._win32_backend = (fake_pipe, fake_pipe, fake_sec)
+    server._win32_backend = (fake_pipe, fake_pipe, fake_sec, fake_pywin)
 
+    # Kiểm tra ERROR_PIPE_CONNECTED (535) được coi là kết nối thành công
+    fake_pipe.connect_actions.append(
+        _FakePyWinTypes.error(ERROR_PIPE_CONNECTED, "Already connected")
+    )
     assert server.serve_once() is True
+    assert (fake_pipe.open_modes[0] & FILE_FLAG_FIRST_PIPE_INSTANCE) != 0
     assert (fake_pipe.created_modes[0] & PIPE_REJECT_REMOTE_CLIENTS) != 0
     assert fake_pipe.disconnected_handles == [101]
     assert fake_pipe.closed_handles == [101]
 
-    # Khi DisconnectNamedPipe gặp OSError vẫn phải CloseHandle sạch sẽ
+    # Khi ConnectNamedPipe gặp lỗi khác 535 -> phải ném lỗi ra ngoài
+    fake_pipe.connect_actions.append(_FakePyWinTypes.error(5, "Access denied"))
+    with pytest.raises(_FakePyWinTypes.error):
+        server.serve_once()
+
+    # Phân mảnh ERROR_MORE_DATA (234) & kiểm tra vượt MAX_IPC_MESSAGE_BYTES
+    fake_pipe.read_chunks = [
+        (ERROR_MORE_DATA, b'{"action":'),
+        (0, b'"PING"}'),
+    ]
+    assert read_pipe_message(fake_pipe, 101) == b'{"action":"PING"}'
+    assert (
+        read_pipe_message(
+            types.SimpleNamespace(ReadFile=lambda _h, _n: b'{"ok":true}'), 1
+        )
+        == b'{"ok":true}'
+    )
+    assert (
+        extract_winerror(OSError(ERROR_PIPE_BUSY, "busy"))
+        == ERROR_PIPE_BUSY
+    )
+
+    fake_pipe.read_chunks = [
+        (ERROR_MORE_DATA, b"a" * MAX_IPC_MESSAGE_BYTES),
+        (0, b"b"),
+    ]
+    with pytest.raises(ValueError, match="size limit"):
+        read_pipe_message(fake_pipe, 101)
+
+    # Nếu WriteFile lỗi giữa chừng khi SYNC_USER_STATE -> hoàn trả queue!
+    server.push_warning(
+        WarningEvent(
+            event_kind="warning", reason="Còn 1 phút", remaining_seconds=60.0
+        )
+    )
+    server.request_user_lock("Lock urgent", command_id="cmd_rollback")
+    fake_pipe.incoming_payload = (
+        b'{"action":"SYNC_USER_STATE","idle_seconds":1}'
+    )
+    fake_pipe.write_error = _FakePyWinTypes.error(ERROR_BROKEN_PIPE, "Broken")
+    with pytest.raises(_FakePyWinTypes.error):
+        server.serve_once()
+    fake_pipe.incoming_payload = b'{"action":"PING"}'
+    assert len(server._notifications) == 1
+    assert len(server._user_commands) == 1
+    server._notifications.clear()
+    server._user_commands.clear()
+
+    # Khi DisconnectNamedPipe gặp lỗi vẫn phải CloseHandle sạch sẽ
     fake_pipe.disconnect_raises = True
     assert server.serve_once() is True
-    assert fake_pipe.closed_handles == [101, 101]
+    assert fake_pipe.closed_handles[-1] == 101
 
-    # Kiểm thử start()/stop() luồng nền NamedPipeServer chắc chắn qua Timer
+    # Kiểm thử _serve_loop() giữ handle cố định, chịu lỗi BROKEN_PIPE/pywin
+    # và stop() tự đánh thức ConnectNamedPipe qua _wake_pipe_server()
     fake_pipe.disconnect_raises = False
+    fake_pipe.busy_once = False
+    fake_pipe.connect_actions.extend(
+        [
+            _FakePyWinTypes.error(ERROR_BROKEN_PIPE, "Client dropped"),
+            _FakePyWinTypes.error(995, "Aborted I/O"),
+        ]
+    )
     release_pipe = threading.Event()
     fake_pipe.block_on_connect = release_pipe
     server.start()
     assert fake_pipe.entered_event.wait(timeout=2.0) is True
     server.start()
-    release_timer = threading.Timer(0.05, release_pipe.set)
-    release_timer.start()
     server.stop(timeout_sec=2.0)
-    release_timer.join(timeout=2.0)
+    assert PIPE_CLIENT_ACCESS_MASK in fake_pipe.client_access_flags
+
+    # Kiểm thử nhánh break ngay trong _stop_event.wait(0.05) khi stop()
+    server._stop_event.clear()
+    fake_pipe.block_on_connect = None
+    fake_pipe.connect_actions.append(
+        _FakePyWinTypes.error(ERROR_BROKEN_PIPE, "Dropped right before stop")
+    )
+    stop_timer = threading.Timer(0.01, server._stop_event.set)
+    stop_timer.start()
+    server._serve_loop()
+    stop_timer.join(timeout=1.0)
+    server._stop_event.clear()
 
     # Kiểm thử Client Win32 với nhánh ERROR_PIPE_BUSY -> WaitNamedPipe -> retry
-    fake_pywin = _FakePyWinTypes()
+    fake_pipe.busy_once = True
     client = NamedPipeClient(
         win32_backend=(fake_pipe, fake_pipe, fake_pywin)
     )
@@ -455,11 +583,28 @@ def test_ipc_win32_named_pipe_sddl_busy_retry_and_missing_pywin32(
     assert len(fake_pipe.wait_calls) == 1
     assert 202 in fake_pipe.closed_handles
 
-    # Nhánh lỗi khác không phải ERROR_PIPE_BUSY (winerror & OSError args[0])
+    # Nhánh lỗi Retry sau WaitNamedPipe & lỗi I/O pywintypes -> OSError
+    calls = {"n": 0}
+
+    def _busy_then_fail(*_args: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise _FakePyWinTypes.error(ERROR_PIPE_BUSY, "Busy")
+        raise _FakePyWinTypes.error(2, "Missing after wait")
+
+    monkeypatch.setattr(fake_pipe, "CreateFile", _busy_then_fail)
+    assert client.ping() is False
+
+    monkeypatch.setattr(fake_pipe, "CreateFile", lambda *_a: 202)
+    fake_pipe.write_error = _FakePyWinTypes.error(109, "Write broken")
+    assert client.ping() is False
+
+    # Nhánh _wake_pipe_server bỏ qua an toàn khi CreateFile lỗi hoặc thiếu DLL
     def _raise_access_denied(*_args: Any) -> Any:
         raise _FakePyWinTypes.error(5, "Access Denied")
 
     monkeypatch.setattr(fake_pipe, "CreateFile", _raise_access_denied)
+    server._wake_pipe_server()
     assert client.ping() is False
 
     def _raise_plain_oserror(*_args: Any) -> Any:
@@ -482,6 +627,7 @@ def test_ipc_win32_named_pipe_sddl_busy_retry_and_missing_pywin32(
         fake_pipe,
         fake_pipe,
         fake_sec,
+        fake_pywin,
     )
     assert pipe_client_mod._load_win32_client_modules() == (
         fake_pipe,
@@ -494,6 +640,8 @@ def test_ipc_win32_named_pipe_sddl_busy_retry_and_missing_pywin32(
         raise ImportError(f"Missing {name}")
 
     monkeypatch.setattr(importlib, "import_module", _missing_mod)
+    server._win32_backend = None
+    server._wake_pipe_server()
     with pytest.raises(OSError, match="win32security"):
         build_pipe_security_attributes()
     with pytest.raises(OSError, match="pywin32 modules"):
@@ -545,7 +693,7 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
     cache.set_state(service_mod.STATE_KEY_ACTIVE_DATE, today_str)
     cache.set_float_state(service_mod.STATE_KEY_ACTIVE_SECONDS, 60.0)
 
-    blocked_exe = tmp_path / "forbidden_game.exe"
+    blocked_exe = tmp_path / "League of Legends.exe"
     blocked_exe.write_bytes(b"FAKE-GAME-BINARY")
     app_blocker = AppBlocker()
     bad_hash = app_blocker.add_blocked_executable(blocked_exe)
@@ -575,7 +723,9 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(
         "agent.enforcers.app_blocker.psutil.process_iter",
-        lambda _attrs: [_FakeProc(9001, "word.exe", str(blocked_exe))],
+        lambda _attrs: [
+            _FakeProc(9001, "League of Legends.exe", str(blocked_exe))
+        ],
     )
 
     tracker = TimeTracker(
@@ -588,7 +738,7 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
         clock=lambda: mono_state["now"],
     )
     fallback_locks: list[str] = []
-    dns_proxy = LocalDNSProxy(port=5353)
+    dns_proxy = LocalDNSProxy(port=0)
 
     def _record_fallback_lock() -> bool:
         fallback_locks.append("wts")
@@ -627,9 +777,15 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
             "blocked_app_hashes": [bad_hash],
             "blocked_domains": ["tiktok.com", "discord.com"],
             "whitelist_domains": ["khanacademy.org"],
+            "safesearch_enforced": False,
         },
         fallback_lock_fn=_record_fallback_lock,
         acl_applier=lambda d: AclResult(True, str(d), ("cmd",), 0, "ok"),
+        manage_dns_proxy=True,
+        user_session_ttl_sec=10.0,
+        tamper_relock_cooldown_sec=5.0,
+        state_flush_interval_sec=0.0,
+        mono_clock=lambda: mono_state["now"],
     )
 
     cfg = coordinator.bootstrap()
@@ -640,11 +796,36 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
     assert coordinator.config is cfg
     assert coordinator.cache is cache
 
-    # 1. Kết nối Cloud VPS thành công & áp dụng policy mới nhất
+    # P1-17: Policy lỗi KHÔNG được ghi đè cached_policy trên SQLite
+    with pytest.raises(ValueError, match="schedule"):
+        coordinator.apply_policy(
+            {"policy_version": 99, "schedule_matrix": "x"}
+        )
+    assert cache.get_policy_version() == 6
+
+    # Policy thiếu blocked_domains phải giữ nguyên blacklist hiện tại qua
+    # restart (không ghi đè thành [] xuống 0 domain)
+    fresh_dns = LocalDNSProxy(port=0)
+    fresh_coord = AgentServiceCoordinator(
+        data_dir=tmp_path / "omit_dom",
+        dns_proxy=fresh_dns,
+        acl_applier=lambda d: AclResult(True, str(d), ("cmd",), 0, "ok"),
+    )
+    fresh_coord.cache.save_policy(
+        {"policy_version": 1, "whitelist_domains": ["khanacademy.org"]}
+    )
+    fresh_coord.bootstrap()
+    assert DEFAULT_BLACKLIST <= fresh_dns.blacklist
+
+    # 1. Kết nối Cloud VPS thành công, đồng bộ DNS blacklist & safesearch
     assert coordinator.sync_cloud_health() is True
     assert coordinator.server_online is True
     assert cache.get_policy_version() == 7
     assert "discord.com" in dns_proxy.blacklist
+    assert dns_proxy.safesearch.enabled is False
+
+    # P1-16: Sự kiện web_blocked từ DNS Proxy vào event_queue & popup NT4
+    dns_proxy._record_blocked("discord.com", "A", "Blocked by test")
 
     # 2. Hết hạn mức (60s + 540s = 600s) -> cảnh báo & khóa + diệt app
     mono_state["now"] += 540.0
@@ -654,6 +835,7 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
     assert cycle_1["clock_tampered"] is False
     assert cycle_1["locked"] is True
     assert cycle_1["blocked_apps"] == 1
+    assert dns_proxy._quota_exceeded is True
     assert len(fallback_locks) == 1
 
     # 3. Kết nối User Session qua Named Pipe -> chuyển sang ủy quyền Pipe
@@ -667,9 +849,34 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
     )
     sync_resp = bridge.poll_once()
     assert sync_resp["status"]["server_online"] is True
-    assert len(sync_resp["notifications"]) >= 2
+    assert len(sync_resp["notifications"]) >= 3
 
-    # 4. Các lệnh khẩn cấp WebSocket: LOCK_NOW, UNLOCK, GRANT_TIME, SYNC_POLICY
+    # 4. Các lệnh khẩn cấp WebSocket: LOCK_NOW (kèm grace), UNLOCK, GRANT_TIME
+    ack_bad_grace = coordinator.handle_remote_command(
+        {"action": "LOCK_NOW", "params": {"grace_period_sec": "bad"}}
+    )
+    assert ack_bad_grace["status"] == "FAILED"
+
+    ack_grace = coordinator.handle_remote_command(
+        {
+            "action": "LOCK_NOW",
+            "command_id": "c_grace",
+            "params": {"grace_period_sec": 2},
+        }
+    )
+    assert ack_grace["status"] == "EXECUTED"
+    assert coordinator.run_once()["locked"] is False
+    mono_state["now"] += 2.0
+    wall_state["now"] += 2.0
+    server_utc_state["now"] += 2.0
+    assert coordinator.run_once()["locked"] is True
+
+    # Duy trì _manual_locked theo cooldown rồi UNLOCK mở lại
+    mono_state["now"] += 6.0
+    wall_state["now"] += 6.0
+    server_utc_state["now"] += 6.0
+    assert coordinator.run_once()["locked"] is True
+
     ack_lock = coordinator.handle_remote_command(
         {"action": "LOCK_NOW", "command_id": "c1", "reason": "Đến giờ ngủ"}
     )
@@ -689,14 +896,32 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
         }
     )
     assert ack_grant["status"] == "EXECUTED"
-    assert tracker.remaining_seconds == pytest.approx(900.0)
+    assert tracker.remaining_seconds == pytest.approx(892.0)
 
-    assert (
-        coordinator.handle_remote_command(
-            {"action": "GRANT_TIME", "params": {"extra_minutes": 0}}
-        )["status"]
-        == "FAILED"
+    # P1-18: Khởi tạo coordinator mới sau restart giữ nguyên bonus_seconds
+    restarted_coord = AgentServiceCoordinator(
+        data_dir=data_dir,
+        config_manager=cfg_mgr,
+        cache=cache,
+        clock_guard=ClockGuard(
+            cache=cache,
+            monotonic_clock=lambda: mono_state["now"],
+            wall_clock=lambda: wall_state["now"],
+        ),
+        acl_applier=lambda d: AclResult(True, str(d), ("cmd",), 0, "ok"),
     )
+    restarted_coord.bootstrap()
+    assert restarted_coord._time_tracker.bonus_seconds == pytest.approx(
+        900.0
+    )
+
+    for bad_mins in (0, True, "not_int"):
+        assert (
+            coordinator.handle_remote_command(
+                {"action": "GRANT_TIME", "params": {"extra_minutes": bad_mins}}
+            )["status"]
+            == "FAILED"
+        )
     assert (
         coordinator.handle_remote_command({"action": "SYNC_POLICY"})["status"]
         == "EXECUTED"
@@ -717,13 +942,44 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
     cycle_next_day = coordinator.run_once()
     assert cycle_next_day["active_seconds"] == pytest.approx(60.0)
 
-    # 6. Chỉnh lùi đồng hồ 3 giờ -> run_once khóa ngay, không tăng quota
+    # 6. P1-03 & P1-05: Chỉnh lùi đồng hồ 3 giờ -> timestamp screen_locked
+    # dùng UTC tin cậy, chu kỳ 2 trong cooldown vẫn đếm monotonic & diệt app,
+    # chu kỳ 3 hết cooldown tự khóa lại!
     wall_state["now"] -= 10_800.0
-    tamper_cycle = coordinator.run_once()
-    assert tamper_cycle["clock_tampered"] is True
-    assert tamper_cycle["locked"] is True
-    # Chu kỳ lặp lại vẫn chặn tăng thời lượng và không spam trùng sự kiện
-    assert coordinator.run_once()["clock_tampered"] is True
+    tamper_cycle_1 = coordinator.run_once()
+    assert tamper_cycle_1["clock_tampered"] is True
+    assert tamper_cycle_1["locked"] is True
+    pending_batch = cache.peek_pending_batch(limit=50)
+    assert pending_batch is not None
+    locked_events = [
+        e for e in pending_batch[1] if e["event_type"] == "screen_locked"
+    ]
+    assert locked_events[-1]["timestamp"].startswith("2026-12-05")
+    app_events = [
+        e for e in pending_batch[1] if e["event_type"] == "app_blocked"
+    ]
+    assert any(
+        e["subject"] == "League_of_Legends.exe" for e in app_events
+    )
+
+    mono_state["now"] += 2.0
+    tamper_cycle_2 = coordinator.run_once()
+    assert tamper_cycle_2["clock_tampered"] is True
+    assert tamper_cycle_2["locked"] is False
+    assert tamper_cycle_2["blocked_apps"] == 1
+    assert tamper_cycle_2["active_seconds"] == pytest.approx(62.0)
+
+    mono_state["now"] += 6.0
+    tamper_cycle_3 = coordinator.run_once()
+    assert tamper_cycle_3["clock_tampered"] is True
+    assert tamper_cycle_3["locked"] is True
+
+    # P1-14: Quá hạn TTL User Session (tray_app bị tắt) -> fallback WTS
+    mono_state["now"] += 20.0
+    before_fallback = len(fallback_locks)
+    assert coordinator._perform_lock() is True
+    assert len(fallback_locks) == before_fallback + 1
+
     # sync_cloud_health cũng phát hiện đồng hồ lệch khi Cloud trả UTC thật
     assert coordinator.sync_cloud_health() is True
 
@@ -732,6 +988,16 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
     assert coordinator.sync_cloud_health() is False
     assert coordinator.server_online is False
 
+    # P1-17: Cached policy hỏng trong SQLite không làm crash bootstrap
+    with contextlib.closing(sqlite3.connect(cache.db_path)) as conn, conn:
+        conn.execute(
+            "UPDATE cached_policy SET schedule_matrix = 'corrupted';"
+        )
+    assert (
+        restarted_coord.bootstrap().server_url
+        == "https://ogk-vps.example.com:8443"
+    )
+
     monkeypatch.undo()
 
 
@@ -739,7 +1005,15 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Kiểm tra fail_closed, run_loop, background, Runner & CLI."""
+    """Kiểm tra fail_closed, offline_max_days, DNS lifecycle & Runner."""
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "sys_programdata"))
+
+    with pytest.raises(ValueError, match="timing intervals"):
+        AgentServiceCoordinator(
+            data_dir=tmp_path / "bad_timing",
+            user_session_ttl_sec=-1.0,
+        )
+
     # Kiểm tra wts_disconnect_active_session với ctypes.windll giả lập
     _ = service_mod._get_windll()
 
@@ -768,13 +1042,14 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
         locked_flags.append(True)
         return True
 
+    health_resp = _FakeHttpResponse(503, {})
     coord_closed = AgentServiceCoordinator(
         data_dir=tmp_path / "closed",
         config_manager=AgentConfigManager(
             tmp_path / "closed" / "config.json",
-            env={"OGK_FAIL_MODE": "fail_closed"},
+            env={"OGK_FAIL_MODE": "fail_closed", "OGK_OFFLINE_MAX_DAYS": "1"},
         ),
-        http_get=lambda _url, **_kw: _FakeHttpResponse(503, {}),
+        http_get=lambda _url, **_kw: health_resp,
         comm_sync_fn=lambda _cfg: None,
         fallback_lock_fn=_record_closed_lock,
         acl_applier=lambda d: AclResult(True, str(d), ("cmd",), 0, "ok"),
@@ -782,7 +1057,48 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
     assert coord_closed.sync_cloud_health() is False
     assert locked_flags == [True]
 
-    # Tham số vòng lặp không hợp lệ & chạy run_loop / background
+    # HTTP 200 nhưng {"status": "unhealthy"} vẫn coi là Cloud offline (P1-19)
+    health_resp = _FakeHttpResponse(200, {"status": "unhealthy"})
+    coord_closed._http_get = lambda _url, **_kw: _FakeHttpResponse(
+        200, {"status": "unhealthy"}
+    )
+    assert coord_closed.sync_cloud_health() is False
+    assert coord_closed.server_online is False
+
+    # Quá hạn offline_max_days=1 với policy đã cache:
+    # fail_closed phải khóa bảo vệ; fail_open gửi thông báo offline_expired
+    coord_closed.cache.save_policy({"policy_version": 2})
+    old_online = (
+        coord_closed._clock_guard.effective_utc_now().timestamp()
+        - (2 * 86_400.0)
+    )
+    coord_closed.cache.set_float_state(
+        service_mod.STATE_KEY_LAST_ONLINE_UTC, old_online
+    )
+    assert coord_closed.sync_cloud_health() is False
+    assert len(locked_flags) == 3
+
+    coord_open = AgentServiceCoordinator(
+        data_dir=tmp_path / "open_exp",
+        config_manager=AgentConfigManager(
+            tmp_path / "open_exp" / "config.json",
+            env={"OGK_FAIL_MODE": "fail_open", "OGK_OFFLINE_MAX_DAYS": "1"},
+        ),
+        http_get=lambda _url, **_kw: _FakeHttpResponse(503, {}),
+        acl_applier=lambda d: AclResult(True, str(d), ("cmd",), 0, "ok"),
+    )
+    coord_open.cache.save_policy({"policy_version": 2})
+    coord_open.cache.set_float_state(
+        service_mod.STATE_KEY_LAST_ONLINE_UTC, old_online
+    )
+    assert coord_open.sync_cloud_health() is False
+    assert len(coord_open.pipe_server._notifications) == 1
+    assert coord_open.pipe_server._notifications[0].kind == "offline_expired"
+    # Lần kế tiếp không gửi trùng thông báo hết hạn offline
+    assert coord_open.sync_cloud_health() is False
+    assert len(coord_open.pipe_server._notifications) == 1
+
+    # Tham số vòng lặp không hợp lệ & run_loop tự chịu ngoại lệ ở chu kỳ (E2)
     with pytest.raises(ValueError, match="interval"):
         coord_closed.run_loop(interval_sec=-1.0)
 
@@ -794,8 +1110,24 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
         == 2
     )
 
+    boom_coord = AgentServiceCoordinator(
+        data_dir=tmp_path / "boom",
+        http_get=lambda _u, **_kw: _FakeHttpResponse(200, {}),
+        fallback_lock_fn=lambda: True,
+        acl_applier=lambda d: AclResult(True, str(d), ("cmd",), 0, "ok"),
+        manage_dns_proxy=False,
+    )
+    monkeypatch.setattr(
+        boom_coord,
+        "run_once",
+        lambda: (_ for _ in ()).throw(RuntimeError("Transient loop bug")),
+    )
+    assert boom_coord.run_loop(interval_sec=0.0, max_cycles=2) == 2
+
+    # Vòng đời DNS Proxy (bind port=0 thật, lỗi PermissionError, và timeout)
     coord_bg = AgentServiceCoordinator(
         data_dir=tmp_path / "bg",
+        dns_proxy=LocalDNSProxy(port=0),
         http_get=lambda _u, **_kw: _FakeHttpResponse(200, {}),
         fallback_lock_fn=lambda: True,
         acl_applier=lambda d: AclResult(True, str(d), ("cmd",), 0, "ok"),
@@ -804,9 +1136,43 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
     monkeypatch.setattr(coord_bg.pipe_server, "stop", lambda **_kw: None)
     coord_bg.start_background(interval_sec=0.01)
     coord_bg.start_background(interval_sec=0.01)
+    coord_bg.start_dns_proxy()
+    assert coord_bg.dns_proxy.bound_port > 0
     coord_bg.stop_background(timeout_sec=1.0)
 
-    # WindowsServiceRunner & create_win32_service_class
+    # Nhánh PermissionError và timeout chờ ready ở start_dns_proxy
+    coord_dns_err = AgentServiceCoordinator(
+        data_dir=tmp_path / "dns_err",
+        acl_applier=lambda d: AclResult(True, str(d), ("cmd",), 0, "ok"),
+    )
+    monkeypatch.setattr(
+        coord_dns_err.dns_proxy,
+        "start",
+        lambda: (_ for _ in ()).throw(PermissionError("Port 53 denied")),
+    )
+    coord_dns_err.start_dns_proxy()
+    coord_dns_err.stop_dns_proxy()
+
+    slow_done = threading.Event()
+    coord_dns_slow = AgentServiceCoordinator(
+        data_dir=tmp_path / "dns_slow",
+        acl_applier=lambda d: AclResult(True, str(d), ("cmd",), 0, "ok"),
+    )
+    monkeypatch.setattr(
+        coord_dns_slow.dns_proxy, "start", lambda: slow_done.wait(timeout=1.0)
+    )
+    monkeypatch.setattr(coord_dns_slow.dns_proxy, "stop", slow_done.set)
+    coord_dns_slow.start_dns_proxy(ready_timeout_sec=0.04)
+    coord_dns_slow.stop_dns_proxy()
+
+    coord_no_dns = AgentServiceCoordinator(
+        data_dir=tmp_path / "no_dns",
+        manage_dns_proxy=False,
+        acl_applier=lambda d: AclResult(True, str(d), ("cmd",), 0, "ok"),
+    )
+    coord_no_dns.start_dns_proxy()
+
+    # WindowsServiceRunner (P1-21 đã cô lập PROGRAMDATA) & Win32 Service class
     default_runner = WindowsServiceRunner()
     assert isinstance(default_runner.coordinator, AgentServiceCoordinator)
 
@@ -843,9 +1209,7 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
     assert svc_cls._svc_name_ == SERVICE_NAME
     svc_inst = svc_cls(["ogk"])
     svc_inst._runner = WindowsServiceRunner(coord_bg)
-    monkeypatch.setattr(
-        svc_inst._runner, "run", lambda: 1
-    )
+    monkeypatch.setattr(svc_inst._runner, "run", lambda: 1)
     svc_inst.SvcDoRun()
     svc_inst.SvcStop()
     assert statuses == [3]
@@ -872,6 +1236,11 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
         "get",
         lambda _u, **_kw: _FakeHttpResponse(200, {"status": "healthy"}),
     )
+    monkeypatch.setattr(
+        service_mod,
+        "apply_directory_acl",
+        lambda d: AclResult(True, str(d), ("cmd",), 0, "ok"),
+    )
     assert (
         service_mod.main(
             [
@@ -883,6 +1252,11 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
             ]
         )
         == 0
+    )
+    monkeypatch.setattr(
+        service_mod.LocalDNSProxy,
+        "start",
+        lambda _self: (_ for _ in ()).throw(PermissionError("no port 53")),
     )
     assert (
         service_mod.main(
@@ -927,7 +1301,7 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
 
 
 def test_install_service_bat_contains_required_scm_and_acl_rules() -> None:
-    """Xác minh file install_service.bat đủ OGK_SERVER_URL, icacls & M5 SCM."""
+    """Xác minh install_service.bat khóa ACL trước, /T, STOPPED & SCM M5."""
     bat_path = (
         Path(__file__).resolve().parents[2]
         / "agent"
@@ -940,6 +1314,11 @@ def test_install_service_bat_contains_required_scm_and_acl_rules() -> None:
     assert "PYTHONPATH" in content
     assert "*S-1-5-18:(OI)(CI)F" in content
     assert "*S-1-5-32-544:(OI)(CI)F" in content
+    assert "/remove:g" in content
+    assert "/T" in content
+    assert "STOPPED" in content
+    assert "CFG_ERR" in content
+    assert content.index("icacls") < content.index("--configure-url")
     assert "sc.exe failure" in content
     assert "restart/5000" in content
     assert "sc.exe failureflag" in content

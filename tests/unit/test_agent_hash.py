@@ -235,7 +235,10 @@ def test_handles_system_process_exceptions_and_edge_cases(
     blocked_exe.write_bytes(b"BLOCKED-APP-BYTES")
     blocked_hash = compute_file_sha256(blocked_exe)
 
-    blocker = AppBlocker()
+    with pytest.raises(ValueError, match="max_violations"):
+        AppBlocker(max_violations=0)
+
+    blocker = AppBlocker(max_violations=2)
     # Danh sách cấm rỗng phải thoát sớm mà không cần quét
     assert blocker.scan_once() == []
 

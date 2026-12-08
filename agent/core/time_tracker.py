@@ -124,6 +124,11 @@ class TimeTracker:
         return self._idle_paused_seconds
 
     @property
+    def bonus_seconds(self) -> float:
+        """Trả về tổng số giây được thưởng thêm (GRANT_TIME)."""
+        return self._bonus_seconds
+
+    @property
     def is_idle(self) -> bool:
         """Trả về True nếu chu kỳ kiểm tra gần nhất đang ở trạng thái rảnh."""
         return self._is_idle
@@ -164,6 +169,23 @@ class TimeTracker:
         if extra_seconds <= 0:
             raise ValueError("extra_seconds must be positive.")
         self._bonus_seconds += float(extra_seconds)
+        if not self.is_limit_exceeded:
+            self._limit_notified = False
+
+    def restore_state(
+        self,
+        *,
+        active_seconds: float = 0.0,
+        bonus_seconds: float = 0.0,
+    ) -> None:
+        """Khôi phục bộ đếm sử dụng & giờ thưởng cùng ngày sau restart."""
+        if active_seconds < 0:
+            raise ValueError("active_seconds must be non-negative.")
+        if bonus_seconds < 0:
+            raise ValueError("bonus_seconds must be non-negative.")
+        self._active_seconds = float(active_seconds)
+        self._bonus_seconds = float(bonus_seconds)
+        self._last_tick = float(self._clock())
         if not self.is_limit_exceeded:
             self._limit_notified = False
 
