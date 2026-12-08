@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import logging
 import os
 from pathlib import Path
+import re
 import subprocess
 from typing import Any, Callable
 
@@ -24,6 +25,8 @@ logger = logging.getLogger("OGK-ACLManager")
 SID_SYSTEM: str = "*S-1-5-18"
 SID_ADMINISTRATORS: str = "*S-1-5-32-544"
 SID_USERS: str = "*S-1-5-32-545"
+SID_AUTHENTICATED_USERS: str = "*S-1-5-11"
+SID_EVERYONE: str = "*S-1-1-0"
 
 
 @dataclass(frozen=True)
@@ -48,12 +51,26 @@ def build_icacls_command(
         "icacls",
         target_str,
         "/inheritance:r",
-        "/grant:r",
-        f"{SID_SYSTEM}:(OI)(CI)F",
-        f"{SID_ADMINISTRATORS}:(OI)(CI)F",
     ]
+    if not allow_users_read:
+        cmd.extend(
+            [
+                "/remove:g",
+                SID_USERS,
+                SID_AUTHENTICATED_USERS,
+                SID_EVERYONE,
+            ]
+        )
+    cmd.extend(
+        [
+            "/grant:r",
+            f"{SID_SYSTEM}:(OI)(CI)F",
+            f"{SID_ADMINISTRATORS}:(OI)(CI)F",
+        ]
+    )
     if allow_users_read:
         cmd.append(f"{SID_USERS}:(OI)(CI)R")
+    cmd.append("/T")
     return cmd
 
 
@@ -164,7 +181,9 @@ def verify_directory_acl(
         return False
 
     target_prefix = str(target_path).lower()
-    dangerous_rights = ("(f)", "(m)", "(w)", "(wd)", "(ad)")
+    dangerous_tokens = frozenset(
+        {"f", "m", "w", "wd", "ad", "gw", "ga", "d", "dc", "wdac", "wo"}
+    )
     for line in lines:
         lowered = line.lower()
         if lowered.startswith(target_prefix):
@@ -172,15 +191,23 @@ def verify_directory_acl(
         if ":" not in lowered:
             continue
         principal, perms = lowered.split(":", 1)
+        perm_tokens = {
+            tok.strip()
+            for group in re.findall(r"\(([^)]+)\)", perms)
+            for tok in group.split(",")
+            if tok.strip()
+        }
+        if "deny" in perm_tokens:
+            continue
+        principal_clean = principal.strip()
+        principal_short = principal_clean.rsplit("\\", 1)[-1]
         is_user_principal = (
-            "users" in principal
-            or "everyone" in principal
-            or "s-1-5-32-545" in principal
-            or "s-1-1-0" in principal
+            principal_short in {"users", "authenticated users", "everyone"}
+            or "s-1-5-32-545" in principal_clean
+            or "s-1-5-11" in principal_clean
+            or "s-1-1-0" in principal_clean
         )
-        if is_user_principal and any(
-            right in perms for right in dangerous_rights
-        ):
+        if is_user_principal and (perm_tokens & dangerous_tokens):
             return False
 
     return True

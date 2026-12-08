@@ -1,11 +1,14 @@
 """
-OpenGuard Kids - Cấu hình Agent, OGK_SERVER_URL & bảo mật DPAPI (F1, F5).
+OpenGuard Kids - Cấu hình Agent, OGK_SERVER_URL & bảo mật AES-GCM + DPAPI (F5).
 
 Tuân thủ:
 - Không hardcode localhost: hỗ trợ linh hoạt Cloud VPS (https://.../wss://)
   lẫn Local (http://127.0.0.1:8000/ws://) qua biến môi trường OGK_SERVER_URL.
 - F5: Mã hóa token thiết bị và bí mật HMAC-SHA256 khi lưu xuống đĩa bằng
-  Windows DPAPI (CryptProtectData / CryptUnprotectData).
+  AES-256-GCM với khóa ngẫu nhiên bọc bởi Windows DPAPI (CryptProtectData /
+  CryptUnprotectData) hoặc biến môi trường OGK_MASTER_KEY.
+- Hỗ trợ cấu hình offline_max_days (xử lý hết hạn chính sách theo fail_mode)
+  và múi giờ chính sách cố định (chống Timezone Bypass).
 """
 
 from __future__ import annotations
@@ -13,23 +16,41 @@ from __future__ import annotations
 import base64
 import ctypes
 from dataclasses import dataclass
+from datetime import timedelta, timezone
 import json
+import logging
 import os
 from pathlib import Path
+import struct
 import threading
 from typing import Any, Callable, Mapping
 import urllib.parse
 
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
 from agent.storage.local_cache import default_data_dir
+
+logger = logging.getLogger("OGK-Config")
 
 ENV_SERVER_URL: str = "OGK_SERVER_URL"
 ENV_FAIL_MODE: str = "OGK_FAIL_MODE"
+ENV_OFFLINE_MAX_DAYS: str = "OGK_OFFLINE_MAX_DAYS"
+ENV_POLICY_TZ_OFFSET: str = "OGK_POLICY_TZ_OFFSET"
+ENV_MASTER_KEY: str = "OGK_MASTER_KEY"
+
 DEFAULT_SERVER_URL: str = "http://127.0.0.1:8000"
+DEFAULT_OFFLINE_MAX_DAYS: int = 7
+DEFAULT_POLICY_TZ_OFFSET_HOURS: int = 7
 VALID_FAIL_MODES: tuple[str, ...] = ("fail_open", "fail_closed")
 
 CRYPTPROTECT_UI_FORBIDDEN: int = 0x01
 CRYPTPROTECT_LOCAL_MACHINE: int = 0x04
 DPAPI_PREFIX: str = "dpapi:"
+AESGCM_DPAPI_PREFIX: str = "aesgcm_dpapi:"
+AESGCM_ENV_PREFIX: str = "aesgcm_env:"
+_AES_KEY_BYTES: int = 32
+_AES_NONCE_BYTES: int = 12
 
 
 class DATA_BLOB(ctypes.Structure):
@@ -44,6 +65,38 @@ class DATA_BLOB(ctypes.Structure):
 def _get_windll() -> Any:
     """Trả về ctypes.windll trên Windows hoặc None ở hệ điều hành khác."""
     return getattr(ctypes, "windll", None)
+
+
+def _configure_dpapi_prototypes(dll: Any) -> None:
+    """Khai báo argtypes/restype chuẩn Win64 cho CryptProtectData."""
+    crypt32 = dll.crypt32
+    kernel32 = dll.kernel32
+    blob_ptr = ctypes.POINTER(DATA_BLOB)
+    if hasattr(crypt32.CryptProtectData, "argtypes"):
+        crypt32.CryptProtectData.argtypes = [
+            blob_ptr,
+            ctypes.c_wchar_p,
+            blob_ptr,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            blob_ptr,
+        ]
+        crypt32.CryptProtectData.restype = ctypes.c_int
+    if hasattr(crypt32.CryptUnprotectData, "argtypes"):
+        crypt32.CryptUnprotectData.argtypes = [
+            blob_ptr,
+            ctypes.POINTER(ctypes.c_wchar_p),
+            blob_ptr,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            blob_ptr,
+        ]
+        crypt32.CryptUnprotectData.restype = ctypes.c_int
+    if hasattr(kernel32.LocalFree, "argtypes"):
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
 
 
 def _bytes_to_blob(data: bytes) -> tuple[DATA_BLOB, Any]:
@@ -67,6 +120,7 @@ def dpapi_protect(
     dll = _get_windll() if windll is None else windll
     if dll is None:
         raise OSError("ctypes.windll is not available on this platform.")
+    _configure_dpapi_prototypes(dll)
 
     flags = CRYPTPROTECT_UI_FORBIDDEN
     if local_machine:
@@ -105,6 +159,7 @@ def dpapi_unprotect(
     dll = _get_windll() if windll is None else windll
     if dll is None:
         raise OSError("ctypes.windll is not available on this platform.")
+    _configure_dpapi_prototypes(dll)
 
     in_blob, _buf = _bytes_to_blob(ciphertext)
     out_blob = DATA_BLOB()
@@ -130,6 +185,32 @@ def dpapi_unprotect(
     return plaintext
 
 
+def _coerce_int_option(raw: Any, field_name: str) -> int:
+    """Chuyển đổi cấu hình số nguyên từ JSON/ENV và từ chối kiểu bool."""
+    if isinstance(raw, bool):
+        raise ValueError(f"{field_name} must not be a boolean.")
+    return int(raw)
+
+
+def _parse_master_key(raw: str) -> bytes:
+    """Giải mã khóa AES-256 (32 byte) từ chuỗi hex 64 ký tự hoặc Base64."""
+    cleaned = raw.strip()
+    if len(cleaned) == 64:
+        try:
+            return bytes.fromhex(cleaned)
+        except ValueError:
+            pass
+    try:
+        decoded = base64.b64decode(cleaned.encode("ascii"), validate=True)
+    except (ValueError, UnicodeEncodeError) as exc:
+        raise ValueError(
+            "OGK_MASTER_KEY must be a valid 32-byte hex or base64 key."
+        ) from exc
+    if len(decoded) != _AES_KEY_BYTES:
+        raise ValueError("OGK_MASTER_KEY must decode to exactly 32 bytes.")
+    return decoded
+
+
 def _parse_server_url(url: str) -> tuple[str, str]:
     """Chuẩn hóa URL Server và trích xuất hostname hợp lệ."""
     cleaned = url.strip()
@@ -142,17 +223,28 @@ def _parse_server_url(url: str) -> tuple[str, str]:
         raise ValueError(
             "OGK_SERVER_URL must be a valid http:// or https:// URL."
         )
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(
+            "OGK_SERVER_URL must not contain embedded user credentials."
+        )
     if parsed.query or parsed.fragment:
         raise ValueError(
             "OGK_SERVER_URL must not contain query or fragment parts."
         )
 
+    host = parsed.hostname.lower()
+    netloc_host = f"[{host}]" if ":" in host else host
+    netloc = (
+        f"{netloc_host}:{parsed.port}"
+        if parsed.port is not None
+        else netloc_host
+    )
     path = parsed.path.rstrip("/")
     if path.lower().endswith("/api/v1"):
         path = path[:-7]
 
-    normalized = f"{scheme}://{parsed.netloc}{path}"
-    return normalized, parsed.hostname.lower()
+    normalized = f"{scheme}://{netloc}{path}"
+    return normalized, host
 
 
 def normalize_server_url(url: str) -> str:
@@ -189,9 +281,11 @@ class AgentConfig:
     refresh_token: str | None = None
     hmac_secret: str | None = None
     fail_mode: str = "fail_open"
+    offline_max_days: int = DEFAULT_OFFLINE_MAX_DAYS
+    policy_timezone_offset_hours: int = DEFAULT_POLICY_TZ_OFFSET_HOURS
 
     def __post_init__(self) -> None:
-        """Chuẩn hóa URL máy chủ và kiểm tra chế độ xử lý sự cố."""
+        """Chuẩn hóa URL máy chủ, fail_mode, offline_max_days và múi giờ."""
         self.server_url = normalize_server_url(self.server_url)
         mode = self.fail_mode.strip().lower()
         if mode not in VALID_FAIL_MODES:
@@ -199,6 +293,28 @@ class AgentConfig:
                 f"fail_mode must be one of {VALID_FAIL_MODES}."
             )
         self.fail_mode = mode
+
+        max_days = _coerce_int_option(
+            self.offline_max_days, "offline_max_days"
+        )
+        if max_days < 1:
+            raise ValueError("offline_max_days must be >= 1.")
+        self.offline_max_days = max_days
+
+        tz_hours = _coerce_int_option(
+            self.policy_timezone_offset_hours,
+            "policy_timezone_offset_hours",
+        )
+        if not -12 <= tz_hours <= 14:
+            raise ValueError(
+                "policy_timezone_offset_hours must be between -12 and 14."
+            )
+        self.policy_timezone_offset_hours = tz_hours
+
+    @property
+    def policy_timezone(self) -> timezone:
+        """Trả về múi giờ cố định áp dụng cho ScheduleMatrix (chống lách)."""
+        return timezone(timedelta(hours=self.policy_timezone_offset_hours))
 
     @property
     def api_base_url(self) -> str:
@@ -228,7 +344,7 @@ class AgentConfig:
 
 
 class AgentConfigManager:
-    """Nạp và lưu cấu hình Agent xuống JSON có mã hóa bí mật qua DPAPI."""
+    """Nạp và lưu cấu hình Agent xuống JSON có mã hóa AES-GCM + DPAPI."""
 
     def __init__(
         self,
@@ -258,45 +374,166 @@ class AgentConfigManager:
         """Trả về đường dẫn tệp config.json đang quản lý."""
         return self._config_path
 
-    def _encrypt_secret(self, raw_value: str | None) -> str | None:
-        """Mã hóa chuỗi bí mật sang định dạng dpapi:<base64>."""
+    def _encrypt_secret(
+        self,
+        raw_value: str | None,
+        *,
+        field_name: str = "",
+    ) -> str | None:
+        """Mã hóa bí mật bằng AES-256-GCM (khóa bọc DPAPI hoặc ENV)."""
         if not raw_value:
             return None
-        cipher = self._protect_fn(raw_value.encode("utf-8"))
-        encoded = base64.b64encode(cipher).decode("ascii")
-        return f"{DPAPI_PREFIX}{encoded}"
+        plaintext = raw_value.encode("utf-8")
+        aad = field_name.encode("utf-8") if field_name else None
+        nonce = os.urandom(_AES_NONCE_BYTES)
 
-    def _decrypt_secret(self, stored_value: Any) -> str | None:
-        """Giải mã chuỗi bí mật dpapi:<base64> hoặc giữ nguyên chuỗi rỗng."""
+        env_master = self._env.get(ENV_MASTER_KEY, "").strip()
+        if env_master:
+            key = _parse_master_key(env_master)
+            cipher = AESGCM(key).encrypt(nonce, plaintext, aad)
+            blob = nonce + cipher
+            encoded = base64.b64encode(blob).decode("ascii")
+            return f"{AESGCM_ENV_PREFIX}{encoded}"
+
+        dek = os.urandom(_AES_KEY_BYTES)
+        cipher = AESGCM(dek).encrypt(nonce, plaintext, aad)
+        wrapped_dek = self._protect_fn(dek)
+        envelope = (
+            struct.pack(">H", len(wrapped_dek)) + wrapped_dek + nonce + cipher
+        )
+        encoded = base64.b64encode(envelope).decode("ascii")
+        return f"{AESGCM_DPAPI_PREFIX}{encoded}"
+
+    def _decrypt_secret(
+        self,
+        stored_value: Any,
+        *,
+        field_name: str = "",
+    ) -> str | None:
+        """Giải mã aesgcm_dpapi:/aesgcm_env:/dpapi: hoặc trả plaintext cũ."""
         if stored_value is None:
             return None
         text = str(stored_value)
         if not text:
             return None
+        aad = field_name.encode("utf-8") if field_name else None
+
+        if text.startswith(AESGCM_DPAPI_PREFIX):
+            raw_b64 = text[len(AESGCM_DPAPI_PREFIX):]
+            envelope = base64.b64decode(raw_b64.encode("ascii"))
+            if len(envelope) < 2:
+                raise ValueError("Corrupted aesgcm_dpapi envelope header.")
+            (wrap_len,) = struct.unpack(">H", envelope[:2])
+            min_len = 2 + wrap_len + _AES_NONCE_BYTES + 1
+            if wrap_len == 0 or len(envelope) < min_len:
+                raise ValueError("Corrupted aesgcm_dpapi envelope payload.")
+            wrapped_dek = envelope[2:2 + wrap_len]
+            nonce_start = 2 + wrap_len
+            nonce_end = nonce_start + _AES_NONCE_BYTES
+            nonce = envelope[nonce_start:nonce_end]
+            cipher = envelope[nonce_end:]
+            dek = self._unprotect_fn(wrapped_dek)
+            try:
+                plain = AESGCM(dek).decrypt(nonce, cipher, aad)
+            except InvalidTag as exc:
+                raise ValueError(
+                    "AES-GCM secret authentication failed."
+                ) from exc
+            return plain.decode("utf-8")
+
+        if text.startswith(AESGCM_ENV_PREFIX):
+            raw_key = self._env.get(ENV_MASTER_KEY, "").strip()
+            if not raw_key:
+                raise ValueError(
+                    "Missing OGK_MASTER_KEY to decrypt aesgcm_env secret."
+                )
+            key = _parse_master_key(raw_key)
+            raw_b64 = text[len(AESGCM_ENV_PREFIX):]
+            blob = base64.b64decode(raw_b64.encode("ascii"))
+            if len(blob) <= _AES_NONCE_BYTES:
+                raise ValueError("Corrupted aesgcm_env payload.")
+            try:
+                plain = AESGCM(key).decrypt(
+                    blob[:_AES_NONCE_BYTES], blob[_AES_NONCE_BYTES:], aad
+                )
+            except InvalidTag as exc:
+                raise ValueError(
+                    "AES-GCM secret authentication failed."
+                ) from exc
+            return plain.decode("utf-8")
+
         if text.startswith(DPAPI_PREFIX):
             raw_b64 = text[len(DPAPI_PREFIX):]
             cipher = base64.b64decode(raw_b64.encode("ascii"))
             return self._unprotect_fn(cipher).decode("utf-8")
+
+        logger.warning(
+            "Loaded unencrypted legacy secret for '%s'; call save() to "
+            "upgrade to AES-GCM.",
+            field_name or "secret",
+        )
         return text
 
-    def load(self) -> AgentConfig:
-        """Đọc cấu hình từ đĩa và áp dụng ghi đè từ biến môi trường."""
-        data: dict[str, Any] = {}
-        with self._lock:
-            if self._config_path.exists():
-                raw_text = self._config_path.read_text(encoding="utf-8")
-                parsed = json.loads(raw_text)
-                if not isinstance(parsed, dict):
-                    raise ValueError("Agent config JSON must be an object.")
-                data = parsed
+    def _read_disk_dict(self) -> dict[str, Any]:
+        """Đọc đối tượng JSON cấu hình gốc từ đĩa (không trộn ENV)."""
+        if not self._config_path.exists():
+            return {}
+        raw_text = self._config_path.read_text(encoding="utf-8")
+        parsed = json.loads(raw_text)
+        if not isinstance(parsed, dict):
+            raise ValueError("Agent config JSON must be an object.")
+        return parsed
 
-        env_url = self._env.get(ENV_SERVER_URL, "").strip()
+    def _build_config(
+        self,
+        data: Mapping[str, Any],
+        *,
+        apply_env: bool,
+    ) -> AgentConfig:
+        """Dựng AgentConfig từ dữ liệu JSON kèm ghi đè ENV nếu bật."""
+        env_url = (
+            self._env.get(ENV_SERVER_URL, "").strip() if apply_env else ""
+        )
         server_url = env_url or str(
             data.get("server_url") or DEFAULT_SERVER_URL
         )
 
-        env_mode = self._env.get(ENV_FAIL_MODE, "").strip()
+        env_mode = (
+            self._env.get(ENV_FAIL_MODE, "").strip() if apply_env else ""
+        )
         fail_mode = env_mode or str(data.get("fail_mode") or "fail_open")
+
+        env_days = (
+            self._env.get(ENV_OFFLINE_MAX_DAYS, "").strip()
+            if apply_env
+            else ""
+        )
+        raw_days = data.get("offline_max_days")
+        offline_raw: Any = (
+            env_days
+            if env_days
+            else (DEFAULT_OFFLINE_MAX_DAYS if raw_days is None else raw_days)
+        )
+        offline_max_days = _coerce_int_option(
+            offline_raw, "offline_max_days"
+        )
+
+        env_tz = (
+            self._env.get(ENV_POLICY_TZ_OFFSET, "").strip()
+            if apply_env
+            else ""
+        )
+        raw_tz = data.get("policy_timezone_offset_hours")
+        tz_raw: Any = (
+            env_tz
+            if env_tz
+            else (
+                DEFAULT_POLICY_TZ_OFFSET_HOURS if raw_tz is None else raw_tz
+            )
+        )
+        policy_tz_offset = _coerce_int_option(
+            tz_raw, "policy_timezone_offset_hours"
+        )
 
         device_raw = data.get("device_id")
         device_id = str(device_raw).strip() if device_raw else None
@@ -304,28 +541,52 @@ class AgentConfigManager:
         return AgentConfig(
             server_url=server_url,
             device_id=device_id,
-            access_token=self._decrypt_secret(data.get("access_token")),
-            refresh_token=self._decrypt_secret(data.get("refresh_token")),
-            hmac_secret=self._decrypt_secret(data.get("hmac_secret")),
+            access_token=self._decrypt_secret(
+                data.get("access_token"), field_name="access_token"
+            ),
+            refresh_token=self._decrypt_secret(
+                data.get("refresh_token"), field_name="refresh_token"
+            ),
+            hmac_secret=self._decrypt_secret(
+                data.get("hmac_secret"), field_name="hmac_secret"
+            ),
             fail_mode=fail_mode,
+            offline_max_days=offline_max_days,
+            policy_timezone_offset_hours=policy_tz_offset,
         )
 
+    def load(self) -> AgentConfig:
+        """Đọc cấu hình từ đĩa và áp dụng ghi đè từ biến môi trường."""
+        with self._lock:
+            data = self._read_disk_dict()
+        return self._build_config(data, apply_env=True)
+
     def save(self, config: AgentConfig) -> Path:
-        """Lưu cấu hình xuống đĩa với các trường bí mật mã hóa DPAPI."""
+        """Lưu cấu hình an toàn (atomic replace) với AES-GCM + DPAPI."""
         payload = {
             "server_url": config.server_url,
             "device_id": config.device_id,
-            "access_token": self._encrypt_secret(config.access_token),
-            "refresh_token": self._encrypt_secret(config.refresh_token),
-            "hmac_secret": self._encrypt_secret(config.hmac_secret),
+            "access_token": self._encrypt_secret(
+                config.access_token, field_name="access_token"
+            ),
+            "refresh_token": self._encrypt_secret(
+                config.refresh_token, field_name="refresh_token"
+            ),
+            "hmac_secret": self._encrypt_secret(
+                config.hmac_secret, field_name="hmac_secret"
+            ),
             "fail_mode": config.fail_mode,
+            "offline_max_days": config.offline_max_days,
+            "policy_timezone_offset_hours": (
+                config.policy_timezone_offset_hours
+            ),
         }
+        serialized = json.dumps(payload, indent=2, ensure_ascii=False)
         with self._lock:
             self._config_path.parent.mkdir(parents=True, exist_ok=True)
-            self._config_path.write_text(
-                json.dumps(payload, indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
+            tmp_path = self._config_path.with_suffix(".json.tmp")
+            tmp_path.write_text(serialized, encoding="utf-8")
+            os.replace(tmp_path, self._config_path)
         return self._config_path
 
     def update_tokens(
@@ -336,16 +597,18 @@ class AgentConfigManager:
         refresh_token: str | None = None,
         hmac_secret: str | None = None,
     ) -> AgentConfig:
-        """Cập nhật và lưu an toàn thông tin ghép đôi / token thiết bị."""
+        """Cập nhật và lưu token mà không ghi đè URL/mode tạm từ ENV."""
         with self._lock:
-            current = self.load()
+            disk_cfg = self._build_config(
+                self._read_disk_dict(), apply_env=False
+            )
             if device_id is not None:
-                current.device_id = device_id
+                disk_cfg.device_id = device_id
             if access_token is not None:
-                current.access_token = access_token
+                disk_cfg.access_token = access_token
             if refresh_token is not None:
-                current.refresh_token = refresh_token
+                disk_cfg.refresh_token = refresh_token
             if hmac_secret is not None:
-                current.hmac_secret = hmac_secret
-            self.save(current)
-            return current
+                disk_cfg.hmac_secret = hmac_secret
+            self.save(disk_cfg)
+            return self.load()

@@ -89,6 +89,19 @@ def validate_nt2_subject(
     return cleaned
 
 
+def normalize_app_subject(subject: str) -> str:
+    """Chuẩn hóa tên tệp .exe (đổi khoảng trắng -> '_') tuân thủ NT2."""
+    cleaned = subject.strip()
+    if not cleaned:
+        raise ValueError("NT2 violation: subject must not be empty.")
+    if any(ord(ch) < 32 for ch in cleaned):
+        raise ValueError(
+            "NT2 violation: subject must not contain control characters."
+        )
+    normalized = "_".join(cleaned.split())
+    return validate_nt2_subject(normalized, allow_app_name=True)
+
+
 def sanitize_subject_for_request(raw_subject: str) -> str:
     """Rút gọn URL hoặc đường dẫn về FQDN/tên app thuần cho yêu cầu NT3."""
     cleaned = raw_subject.strip()
@@ -106,7 +119,10 @@ def sanitize_subject_for_request(raw_subject: str) -> str:
 
     if "\\" in cleaned:
         basename = PureWindowsPath(cleaned).name
-        return validate_nt2_subject(basename, allow_app_name=True)
+        return normalize_app_subject(basename)
+
+    if cleaned.lower().endswith(".exe"):
+        return normalize_app_subject(cleaned)
 
     return validate_nt2_subject(cleaned, allow_app_name=True)
 
@@ -140,6 +156,7 @@ class LocalCache:
                 """
                 CREATE TABLE IF NOT EXISTS cached_policy (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
+                    child_id INTEGER NOT NULL DEFAULT 0,
                     policy_version INTEGER NOT NULL,
                     daily_limit_minutes INTEGER NOT NULL,
                     weekend_limit_minutes INTEGER NOT NULL,
@@ -153,6 +170,17 @@ class LocalCache:
                 );
                 """
             )
+            policy_cols = {
+                str(col_row[1])
+                for col_row in conn.execute(
+                    "PRAGMA table_info(cached_policy);"
+                ).fetchall()
+            }
+            if "child_id" not in policy_cols:
+                conn.execute(
+                    "ALTER TABLE cached_policy "
+                    "ADD COLUMN child_id INTEGER NOT NULL DEFAULT 0;"
+                )
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS event_queue (
@@ -192,24 +220,41 @@ class LocalCache:
 
     def save_policy(self, policy: Mapping[str, Any]) -> dict[str, Any]:
         """Lưu bản ghi chính sách đã xác thực xuống cache offline."""
+        from agent.core.schedule_matrix import decode_schedule_bits
+
+        child_id = int(policy.get("child_id", 0))
         version_raw = policy.get("policy_version", policy.get("version", 1))
         policy_version = int(version_raw)
         daily_limit = int(policy.get("daily_limit_minutes", 120))
         weekend_limit = int(policy.get("weekend_limit_minutes", 180))
-        if policy_version < 0 or daily_limit < 0 or weekend_limit < 0:
+        if (
+            child_id < 0
+            or policy_version < 0
+            or daily_limit < 0
+            or weekend_limit < 0
+        ):
             raise ValueError("Policy numeric fields must be non-negative.")
 
         schedule_matrix = str(
             policy.get("schedule_matrix", DEFAULT_SCHEDULE_MATRIX)
         )
+        decode_schedule_bits(schedule_matrix)
         blocked_hashes = [
             str(item).strip().lower()
             for item in policy.get("blocked_app_hashes", [])
         ]
-        blocked_domains = [
-            str(item).strip().lower()
-            for item in policy.get("blocked_domains", [])
-        ]
+        has_blocked = (
+            "blocked_domains" in policy
+            and policy["blocked_domains"] is not None
+        )
+        blocked_domains: list[str] | None = (
+            [
+                str(item).strip().lower()
+                for item in policy["blocked_domains"]
+            ]
+            if has_blocked
+            else None
+        )
         whitelist_domains = [
             str(item).strip().lower()
             for item in policy.get("whitelist_domains", [])
@@ -219,6 +264,7 @@ class LocalCache:
         updated_at = str(policy.get("updated_at") or _utc_now_iso())
 
         normalized: dict[str, Any] = {
+            "child_id": child_id,
             "policy_version": policy_version,
             "daily_limit_minutes": daily_limit,
             "weekend_limit_minutes": weekend_limit,
@@ -237,13 +283,14 @@ class LocalCache:
             conn.execute(
                 """
                 INSERT INTO cached_policy (
-                    id, policy_version, daily_limit_minutes,
+                    id, child_id, policy_version, daily_limit_minutes,
                     weekend_limit_minutes, schedule_matrix,
                     blocked_app_hashes, blocked_domains, whitelist_domains,
                     safesearch_enforced, hmac_signature, updated_at
                 )
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
+                    child_id = excluded.child_id,
                     policy_version = excluded.policy_version,
                     daily_limit_minutes = excluded.daily_limit_minutes,
                     weekend_limit_minutes = excluded.weekend_limit_minutes,
@@ -256,6 +303,7 @@ class LocalCache:
                     updated_at = excluded.updated_at;
                 """,
                 (
+                    child_id,
                     policy_version,
                     daily_limit,
                     weekend_limit,
@@ -282,6 +330,7 @@ class LocalCache:
             if row is None:
                 return None
             return {
+                "child_id": int(row["child_id"]),
                 "policy_version": int(row["policy_version"]),
                 "daily_limit_minutes": int(row["daily_limit_minutes"]),
                 "weekend_limit_minutes": int(row["weekend_limit_minutes"]),
@@ -384,9 +433,9 @@ class LocalCache:
                     SELECT event_type, subject, duration_sec, timestamp, sha256
                     FROM event_queue
                     WHERE batch_key = ?
-                    ORDER BY id ASC LIMIT ?;
+                    ORDER BY id ASC;
                     """,
-                    (batch_key, limit),
+                    (batch_key,),
                 ).fetchall()
             else:
                 rows = conn.execute(
@@ -538,6 +587,16 @@ class LocalCache:
                 (request_id,),
             )
             return cursor.rowcount > 0
+
+    def count_pending_requests(self) -> int:
+        """Đếm chính xác toàn bộ yêu cầu NT3 chưa đồng bộ lên Server."""
+        with self._lock, contextlib.closing(
+            sqlite3.connect(self._db_path, timeout=5.0)
+        ) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM child_request_queue WHERE synced = 0;"
+            ).fetchone()
+            return int(row[0]) if row is not None else 0
 
     def set_state(self, key: str, value: str) -> None:
         """Lưu cặp khóa/giá trị trạng thái bền vững xuống SQLite."""
