@@ -399,6 +399,8 @@ def test_setup_dns_ps1_rules_and_ps51_compat() -> None:
     assert "DNSOverHTTPS" in script
     assert "EnableAutoDoh" in script
     assert "Apply" in script and "Rollback" in script and "Status" in script
+    assert "@(Get-TargetAdapters)" in script
+    assert "PSObject.Properties.Name" in script
     assert " ? " not in script  # Không dùng toán tử 3 ngôi PS7
 
 
@@ -468,8 +470,12 @@ def test_dns_proxy_tv2_patches_and_200_plus_seeds(
     assert vps_proxy.is_server_exempt("not-an-ip.example") is False
     assert vps_proxy.is_whitelisted("203.0.113.50") is True
     vps_proxy.set_server_url("https://111.vn")
+    assert vps_proxy.is_whitelisted("sub.111.vn") is True
+    vps_proxy.replace_whitelisted_domains(["school.edu.vn"])
+    assert vps_proxy.is_whitelisted("sub.111.vn") is True
     vps_proxy.set_server_url(None)
     assert vps_proxy.is_whitelisted("111.vn") is True
+    assert vps_proxy.is_whitelisted("sub.111.vn") is True
     monkeypatch.delenv("OGK_SERVER_URL", raising=False)
 
     no_auto = LocalDNSProxy(
@@ -623,6 +629,47 @@ def test_generate_pdf_pcapng_parser_and_cli(
     """Kiểm thử trích xuất PCAPNG, fallback font và xuất PDF M1."""
     assert pdf_mod.parse_pcapng_dns_packets(tmp_path / "missing.pcapng") == []
     assert pdf_mod._extract_udp_dns_payload(b"\x00" * 40, 99) is None
+    raw_v4_frame = _wrap_ipv4_udp(
+        DNSRecord.question("111.vn", "A").pack(), link_type=0
+    )[4:]
+    assert (
+        pdf_mod._extract_udp_dns_payload(raw_v4_frame, pdf_mod.LINKTYPE_IPV4)
+        is not None
+    )
+    assert (
+        pdf_mod._extract_udp_dns_payload(raw_v4_frame, pdf_mod.LINKTYPE_RAW)
+        is not None
+    )
+    assert (
+        pdf_mod._extract_udp_dns_payload(b"\x60" + b"\x00" * 39, 101) is None
+    )
+
+    repo_pcap = REPO_ROOT / "demo" / "capture_m1_wireshark.pcapng"
+    repo_pkts = pdf_mod.parse_pcapng_dns_packets(repo_pcap)
+    assert len(repo_pkts) >= 2
+    assert pdf_mod._find_response(repo_pkts, "111.vn") is not None
+    assert pdf_mod._find_response(repo_pkts, "tiktok.com") is not None
+
+    # Kiểm định nội dung M1: từ chối www.google.com thiếu CNAME & tiktok sai IP
+    stale_google = pdf_mod.CapturedDnsPacket(
+        frame_index=1,
+        raw_dns=b"",
+        txid=1,
+        qr=1,
+        aa=0,
+        tc=0,
+        rcode=RCODE.NOERROR,
+        qdcount=1,
+        ancount=1,
+        qname="www.google.com",
+        qtype="A",
+        answers=("A 216.239.38.120 (TTL 60s)",),
+    )
+    assert pdf_mod._find_response([stale_google], "www.google.com") is None
+    assert (
+        pdf_mod._find_response([stale_google], "use-application-dns.net")
+        is None
+    )
 
     pcap_file = tmp_path / "sample.pcapng"
     _write_sample_pcapng(pcap_file)

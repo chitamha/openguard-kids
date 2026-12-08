@@ -97,6 +97,8 @@ def test_domain_schema_normalization_and_nt6_matching() -> None:
         "my title here",
         "*.bad",
         "localhost",
+        "foo.-bar.com",
+        "foo.bar-.com",
     ):
         with pytest.raises(ValueError, match="INVALID_DOMAIN"):
             normalize_domain_pattern(bad)

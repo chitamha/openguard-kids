@@ -92,7 +92,7 @@ function Remove-DoHFirewallRules {
 }
 
 function Apply-Configuration {
-    $targets = Get-TargetAdapters
+    $targets = @(Get-TargetAdapters)
     if ($targets.Count -eq 0) {
         Write-Warning "Khong tim thay card mang nao dang hoat dong (Up)."
     } else {
@@ -142,10 +142,14 @@ function Apply-Configuration {
 }
 
 function Rollback-Configuration {
-    $targets = Get-TargetAdapters
-    Write-Host "[1/4] Khoi phuc DNS DHCP cho: $($targets -join ', ')"
-    foreach ($name in $targets) {
-        Set-DnsClientServerAddress -InterfaceAlias $name -ResetServerAddresses
+    $targets = @(Get-TargetAdapters)
+    if ($targets.Count -eq 0) {
+        Write-Warning "Khong tim thay card mang nao dang hoat dong (Up)."
+    } else {
+        Write-Host "[1/4] Khoi phuc DNS DHCP cho: $($targets -join ', ')"
+        foreach ($name in $targets) {
+            Set-DnsClientServerAddress -InterfaceAlias $name -ResetServerAddresses
+        }
     }
 
     Write-Host "[2/4] Go luat Windows Firewall ($RulePrefix*)..."
@@ -178,7 +182,8 @@ function Show-Status {
     Write-Host "=== Khoa Registry DoH ==="
     foreach ($item in $RegistryPolicies) {
         $prop = Get-ItemProperty -Path $item.Path -ErrorAction SilentlyContinue
-        $val = if ($null -ne $prop) { $prop.($item.Name) } else { $null }
+        $hasProp = ($null -ne $prop) -and ($prop.PSObject.Properties.Name -contains $item.Name)
+        $val = if ($hasProp) { $prop.($item.Name) } else { $null }
         $display = if ($null -eq $val) { "<unset>" } else { $val }
         Write-Host ("{0}\{1} = {2}" -f $item.Path, $item.Name, $display)
     }

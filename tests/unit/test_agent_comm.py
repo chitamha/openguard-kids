@@ -577,6 +577,67 @@ def test_heartbeat_hmac_clock_policy_batch_and_loop(tmp_path: Path) -> None:
     cb_ok = hb.as_comm_sync_callback()
     assert cb_ok(cfg_mgr.load()) is None
 
+    # /health timestamp sai định dạng không làm sập nhịp tim
+    hb_bad_ts = HeartbeatClient(
+        cfg_mgr,
+        cache,
+        clock_guard=guard,
+        http_get=lambda _u, **_kw: _FakeResponse(
+            200, {"status": "healthy", "timestamp": "not-a-timestamp"}
+        ),
+    )
+    ok_ts, clk_ts, err_ts = hb_bad_ts.check_health_and_sync_clock()
+    assert ok_ts is True and clk_ts is None and err_ts == ""
+
+    # EnrollmentError (RuntimeError) khi refresh 401 được bắt an toàn
+    def _fail_refresh() -> AgentConfig:
+        raise EnrollmentError("refresh failed", status_code=401)
+
+    hb_ref_err = HeartbeatClient(
+        cfg_mgr,
+        cache,
+        http_get=lambda u, **_kw: (
+            _FakeResponse(200, {"status": "healthy"})
+            if u.endswith("/health")
+            else _FakeResponse(401, {})
+        ),
+        http_post=lambda _u, **_kw: _FakeResponse(200, {}),
+        refresh_token_fn=_fail_refresh,
+    )
+    assert "refresh failed" in hb_ref_err.run_once().error
+    assert hb_ref_err.as_comm_sync_callback()(cfg_mgr.load()) is None
+
+    # as_comm_sync_callback dùng token mới nhất sau refresh khi flush_events
+    cache.enqueue_event("web_usage", "khanacademy.org", duration_sec=15)
+    seen_post_auth: list[str] = []
+    pol_calls = {"n": 0}
+
+    def _get_refresh_once(_u: str, **_kw: Any) -> _FakeResponse:
+        pol_calls["n"] += 1
+        if pol_calls["n"] == 1:
+            return _FakeResponse(401, {})
+        return _FakeResponse(200, policy_v2)
+
+    def _save_rotated_token() -> AgentConfig:
+        return cfg_mgr.update_tokens(
+            access_token="rotated_tok", refresh_token="rotated_ref"
+        )
+
+    def _capture_post(_u: str, **kw: Any) -> _FakeResponse:
+        seen_post_auth.append(str(kw["headers"]["Authorization"]))
+        return _FakeResponse(200, {})
+
+    stale_cfg = cfg_mgr.load()
+    hb_rot = HeartbeatClient(
+        cfg_mgr,
+        cache,
+        http_get=_get_refresh_once,
+        http_post=_capture_post,
+        refresh_token_fn=_save_rotated_token,
+    )
+    assert hb_rot.as_comm_sync_callback()(stale_cfg) is None
+    assert seen_post_auth == ["Bearer rotated_tok"]
+
     assert hb.run_loop(max_cycles=2) == 2
     hb.start()
     hb.start()

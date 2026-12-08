@@ -386,9 +386,10 @@ class LocalDNSProxy:
             self._server_exempt_ips.clear()
             if exempt_dom is not None:
                 self._server_exempt_domains.add(exempt_dom)
-                self._whitelist_matcher.add(
-                    exempt_dom, True, include_subdomains=False
-                )
+                if exempt_dom not in EMERGENCY_WHITELIST:
+                    self._whitelist_matcher.add(
+                        exempt_dom, True, include_subdomains=False
+                    )
             if exempt_ip is not None:
                 self._server_exempt_ips.add(exempt_ip)
 
@@ -426,7 +427,9 @@ class LocalDNSProxy:
                 EMERGENCY_WHITELIST, True, include_subdomains=True
             )
             self._whitelist_matcher.add_many(
-                self._server_exempt_domains, True, include_subdomains=False
+                self._server_exempt_domains - EMERGENCY_WHITELIST,
+                True,
+                include_subdomains=False,
             )
             self._whitelist_matcher.add_many(
                 domains, True, include_subdomains=True
@@ -768,10 +771,10 @@ class LocalDNSProxy:
         """
         Xử lý gói tin DNS thô theo thứ tự ưu tiên:
         0. Kiểm tra cấu trúc RFC 1035 (QR=1 -> bỏ qua, OPCODE!=0 -> NOTIMP,
-           QDCOUNT=0 -> FORMERR).
-        1. Whitelist NT6 (miễn trừ tuyệt đối -> forward upstream).
+           QDCOUNT!=1 hoặc QNAME lỗi -> FORMERR).
+        1. Whitelist NT6 & Cloud VPS (miễn trừ tuyệt đối -> forward upstream).
         2. DoH Blocker (Canary -> NXDOMAIN, DoH resolver -> block).
-        3. Blacklist Sinkhole (A -> 0.0.0.0, AAAA/khác -> NXDOMAIN).
+        3. Blacklist Sinkhole (A -> 0.0.0.0, AAAA -> ::, khác -> NXDOMAIN).
         4. SafeSearch CNAME Rewrite (Google, Bing, YouTube, DuckDuckGo).
         5. Tên miền hợp lệ -> forward upstream.
         """
@@ -841,12 +844,17 @@ class LocalDNSProxy:
                 self._record_blocked(domain, qtype_name, "doh_resolver")
             return doh_resp
 
-        # 3. Chặn Blacklist (Sinkhole 0.0.0.0)
+        # 3. Chặn Blacklist (Sinkhole A -> 0.0.0.0, AAAA -> ::, khác -> NX)
         if self.is_blocked(domain):
+            sinkhole_label = {
+                QTYPE.A: "0.0.0.0",
+                QTYPE.AAAA: "::",
+            }.get(req.q.qtype, "NXDOMAIN")
             logger.info(
-                "[BLOCKED] %s (%s) -> Sinkhole 0.0.0.0",
+                "[BLOCKED] %s (%s) -> Sinkhole %s",
                 domain,
                 qtype_name,
+                sinkhole_label,
             )
             self._record_blocked(domain, qtype_name, "blacklist")
             return self.build_sinkhole(req)

@@ -20,7 +20,7 @@ import platform
 import socket
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import requests
@@ -292,7 +292,8 @@ class EnrollClient:
             if data.get("hmac_secret")
             else hmac_secret
         )
-        updated_cfg = AgentConfig(
+        updated_cfg = replace(
+            current_cfg,
             server_url=target_url,
             device_id=device_id,
             access_token=access_token,
@@ -302,7 +303,6 @@ class EnrollClient:
                 if resolved_hmac is not None
                 else current_cfg.hmac_secret
             ),
-            fail_mode=current_cfg.fail_mode,
         )
         self._config_manager.save(updated_cfg)
 

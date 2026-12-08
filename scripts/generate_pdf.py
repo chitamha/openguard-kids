@@ -49,6 +49,8 @@ PCAPNG_BLOCK_EPB: int = 0x00000006
 PCAPNG_BLOCK_IDB: int = 0x00000001
 LINKTYPE_NULL: int = 0
 LINKTYPE_ETHERNET: int = 1
+LINKTYPE_RAW: int = 101
+LINKTYPE_IPV4: int = 228
 REQUIRED_M1_DOMAINS: tuple[str, ...] = (
     "111.vn",
     "tiktok.com",
@@ -94,14 +96,16 @@ def _extract_udp_dns_payload(
         if ethertype != 0x0800:  # IPv4
             return None
         ip_offset = 14
+    elif link_type in (LINKTYPE_RAW, LINKTYPE_IPV4):
+        ip_offset = 0
     else:
         return None
 
-    if len(frame) < ip_offset + 20:
+    if len(frame) < ip_offset + 20 or (frame[ip_offset] >> 4) != 4:
         return None
     ihl = (frame[ip_offset] & 0x0F) * 4
     proto = frame[ip_offset + 9]
-    if proto != 17 or len(frame) < ip_offset + ihl + 8:
+    if ihl < 20 or proto != 17 or len(frame) < ip_offset + ihl + 8:
         return None
     udp_offset = ip_offset + ihl
     src_port, dst_port, udp_len = struct.unpack(
@@ -216,14 +220,32 @@ def _register_fonts(
     return "Helvetica", "Helvetica-Bold", "Courier"
 
 
+def _is_valid_m1_response(domain: str, pkt: CapturedDnsPacket) -> bool:
+    """Kiểm định gói DNS Response đáp ứng đúng đặc tả từng kịch bản M1."""
+    target = domain.lower()
+    if pkt.qr != 1 or pkt.qname != target:
+        return False
+    lower_answers = [ans.lower() for ans in pkt.answers]
+    if target == "tiktok.com":
+        return pkt.rcode == RCODE.NOERROR and any(
+            ans.startswith(("a 0.0.0.0 ", "aaaa :: ")) for ans in lower_answers
+        )
+    if target == "www.google.com":
+        return pkt.rcode == RCODE.NOERROR and any(
+            "cname forcesafesearch.google.com." in ans for ans in lower_answers
+        )
+    if target == "use-application-dns.net":
+        return pkt.rcode == RCODE.NXDOMAIN
+    return pkt.rcode == RCODE.NOERROR and pkt.ancount >= 1
+
+
 def _find_response(
     packets: list[CapturedDnsPacket],
     domain: str,
 ) -> CapturedDnsPacket | None:
-    """Tìm gói DNS Response đầu tiên ứng với tên miền mục tiêu."""
-    target = domain.lower()
+    """Tìm gói DNS Response đầu tiên hợp lệ theo đặc tả kịch bản M1."""
     for pkt in packets:
-        if pkt.qr == 1 and pkt.qname == target:
+        if _is_valid_m1_response(domain, pkt):
             return pkt
     return None
 
@@ -624,9 +646,9 @@ def build_pdf(
         if not missing
         else (
             f"Tệp <code>{resolved_pcap.name}</code> hiện có {len(packets)} "
-            f"gói DNS; <b>còn thiếu capture thật</b> cho: "
-            f"{', '.join(missing)}. Các cột thiếu hiển thị giá trị kỳ vọng "
-            "theo đặc tả để đối chiếu sau khi bắt lại bằng Wireshark "
+            f"gói DNS; <b>còn thiếu/chưa đạt capture thật</b> cho: "
+            f"{', '.join(missing)}. Các cột chưa đạt hiển thị giá trị kỳ "
+            "vọng theo đặc tả để đối chiếu sau khi bắt lại bằng Wireshark "
             "(Npcap Loopback)."
         )
     )

@@ -296,9 +296,15 @@ class HeartbeatClient:
         clock_res: ClockCheckResult | None = None
         server_ts = payload.get("timestamp")
         if server_ts:
-            clock_res = self._clock_guard.sync_server_time(str(server_ts))
-            if clock_res.tampered and self._on_clock_tamper is not None:
-                self._on_clock_tamper(clock_res)
+            try:
+                clock_res = self._clock_guard.sync_server_time(str(server_ts))
+            except ValueError as exc:
+                logger.warning(
+                    "Invalid /health timestamp %r: %s", server_ts, exc
+                )
+            else:
+                if clock_res.tampered and self._on_clock_tamper is not None:
+                    self._on_clock_tamper(clock_res)
         return True, clock_res, ""
 
     def _validate_policy_signature(
@@ -445,7 +451,12 @@ class HeartbeatClient:
             policy_rejected = True
             error_msg = str(exc)
             logger.error("Rejected tampered/unverified policy: %s", exc)
-        except (requests.RequestException, OSError, ValueError) as exc:
+        except (
+            requests.RequestException,
+            OSError,
+            ValueError,
+            RuntimeError,
+        ) as exc:
             error_msg = str(exc)
             logger.warning("Policy sync error: %s", exc)
 
@@ -478,9 +489,10 @@ class HeartbeatClient:
                 requests.RequestException,
                 OSError,
                 ValueError,
+                RuntimeError,
             ) as exc:
                 logger.warning("comm_sync policy error: %s", exc)
-            self.flush_events(cfg)
+            self.flush_events(self._config_manager.load())
             return updated
 
         return _callback
