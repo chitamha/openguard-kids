@@ -1,0 +1,1221 @@
+"""
+OpenGuard Kids - Dịch vụ nền Windows Service & Bộ điều phối Agent (M5).
+Phân hệ: agent/service.py (TV1 - Thức).
+
+Tuân thủ:
+- Lắp ghép hoàn chỉnh LocalDNSProxy + TimeTracker + ScheduleMatrix +
+  WarningManager + AppBlocker + ClockGuard + LocalCache + NamedPipeServer
+  và kết nối tới /server trên Cloud VPS qua OGK_SERVER_URL.
+- Vượt rào Session 0 Isolation: ủy quyền thao tác phiên user qua Named Pipe
+  có TTL và dự phòng WTSDisconnectSession khi Tray UI bị tắt/không kết nối.
+- Chịu lỗi M5 & M6: vận hành offline theo cached_policy, xử lý hết hạn sau
+  offline_max_days (fail_open / fail_closed), tiếp tục đếm monotonic & khóa
+  lặp lại khi trẻ lùi đồng hồ, hỗ trợ LocalSystem của Windows SCM.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import importlib
+import json
+import logging
+from pathlib import Path
+import sys
+import threading
+import time
+from typing import Any, Callable, Mapping, Sequence
+
+import requests
+
+# Đảm bảo thư mục gốc repo luôn nằm trong sys.path khi pythonservice.exe
+# của Windows SCM nạp trực tiếp tệp agent/service.py từ C:\Windows\System32.
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+if _REPO_ROOT not in sys.path:  # pragma: no cover
+    sys.path.insert(0, _REPO_ROOT)
+
+from agent.core.clock_guard import ClockCheckResult, ClockGuard  # noqa: E402
+from agent.core.config import (  # noqa: E402
+    DEFAULT_SERVER_URL,
+    AgentConfig,
+    AgentConfigManager,
+    normalize_server_url,
+)
+from agent.core.schedule_matrix import ScheduleMatrix  # noqa: E402
+from agent.core.time_tracker import TimeTracker  # noqa: E402
+from agent.core.warning import WarningManager  # noqa: E402
+from agent.enforcers.app_blocker import (  # noqa: E402
+    AppBlocker,
+    normalize_sha256,
+)
+from agent.enforcers.lock import LockResult, ScreenLocker  # noqa: E402
+from agent.ipc.pipe_server import (  # noqa: E402
+    IpcNotification,
+    NamedPipeServer,
+)
+from agent.network.dns_proxy import LocalDNSProxy  # noqa: E402
+from agent.storage.acl_manager import apply_directory_acl  # noqa: E402
+from agent.storage.local_cache import (  # noqa: E402
+    DEFAULT_SCHEDULE_MATRIX,
+    LocalCache,
+    default_data_dir,
+    normalize_app_subject,
+)
+
+logger = logging.getLogger("OGK-Service")
+
+SERVICE_NAME: str = "OpenGuardKidsAgent"
+SERVICE_DISPLAY_NAME: str = "OpenGuard Kids Protection Service"
+SERVICE_DESCRIPTION: str = (
+    "Dich vu bao ve tre em va quan ly thoi gian OpenGuard Kids."
+)
+
+STATE_KEY_ACTIVE_DATE: str = "active_usage_date"
+STATE_KEY_ACTIVE_SECONDS: str = "active_usage_seconds"
+STATE_KEY_BONUS_SECONDS: str = "active_bonus_seconds"
+STATE_KEY_LAST_ONLINE_UTC: str = "last_online_utc"
+
+DEFAULT_USER_SESSION_TTL_SEC: float = 15.0
+DEFAULT_TAMPER_RELOCK_COOLDOWN_SEC: float = 5.0
+DEFAULT_STATE_FLUSH_INTERVAL_SEC: float = 15.0
+_SECONDS_PER_DAY: float = 86_400.0
+_INVALID_SESSION_ID: int = 0xFFFFFFFF
+
+
+def _get_windll() -> Any:
+    """Trả về ctypes.windll trên Windows hoặc None ở hệ điều hành khác."""
+    return getattr(ctypes, "windll", None)
+
+
+def _format_dt_utc_iso(dt: Any) -> str:
+    """Định dạng datetime UTC sang chuỗi ISO 8601 đuôi 'Z'."""
+    return (
+        dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    )
+
+
+def _parse_non_negative_int(raw: Any) -> int | None:
+    """Chuyển đổi nguyên không âm an toàn (từ chối bool và chuỗi lỗi)."""
+    if isinstance(raw, bool):
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 0 else None
+
+
+def _parse_positive_int(raw: Any) -> int | None:
+    """Chuyển đổi nguyên dương an toàn (từ chối bool và chuỗi lỗi)."""
+    value = _parse_non_negative_int(raw)
+    return value if value is not None and value > 0 else None
+
+
+def wts_disconnect_active_session(*, windll: Any | None = None) -> bool:
+    """Ngắt phiên Console đang hoạt động để khóa màn hình từ Session 0."""
+    dll = _get_windll() if windll is None else windll
+    if dll is None:
+        raise OSError("ctypes.windll is not available on this platform.")
+
+    session_id = int(dll.kernel32.WTSGetActiveConsoleSessionId())
+    if session_id == _INVALID_SESSION_ID:
+        return False
+    ok = int(dll.wtsapi32.WTSDisconnectSession(0, session_id, False))
+    return ok != 0
+
+
+class AgentServiceCoordinator:
+    """Bộ điều phối trung tâm của OpenGuard Kids Windows Service."""
+
+    def __init__(
+        self,
+        *,
+        data_dir: str | Path | None = None,
+        config_manager: AgentConfigManager | None = None,
+        cache: LocalCache | None = None,
+        clock_guard: ClockGuard | None = None,
+        time_tracker: TimeTracker | None = None,
+        schedule: ScheduleMatrix | None = None,
+        warning_manager: WarningManager | None = None,
+        app_blocker: AppBlocker | None = None,
+        dns_proxy: LocalDNSProxy | None = None,
+        pipe_server: NamedPipeServer | None = None,
+        screen_locker: ScreenLocker | None = None,
+        http_get: Callable[..., Any] | None = None,
+        comm_sync_fn: (
+            Callable[[AgentConfig], Mapping[str, Any] | None] | None
+        ) = None,
+        fallback_lock_fn: Callable[[], bool] = wts_disconnect_active_session,
+        acl_applier: Callable[[str | Path], Any] | None = None,
+        manage_dns_proxy: bool = True,
+        user_session_ttl_sec: float = DEFAULT_USER_SESSION_TTL_SEC,
+        tamper_relock_cooldown_sec: float = (
+            DEFAULT_TAMPER_RELOCK_COOLDOWN_SEC
+        ),
+        state_flush_interval_sec: float = DEFAULT_STATE_FLUSH_INTERVAL_SEC,
+        mono_clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Khởi tạo bộ điều phối Service với đầy đủ phân hệ hoặc mock."""
+        if (
+            user_session_ttl_sec < 0
+            or tamper_relock_cooldown_sec < 0
+            or state_flush_interval_sec < 0
+        ):
+            raise ValueError("Service timing intervals must be non-negative.")
+
+        self._data_dir = (
+            default_data_dir() if data_dir is None else Path(data_dir)
+        )
+        self._config_manager = (
+            config_manager
+            if config_manager is not None
+            else AgentConfigManager(self._data_dir / "config.json")
+        )
+        self._cache = (
+            cache
+            if cache is not None
+            else LocalCache(self._data_dir / "agent.db")
+        )
+        self._state_flush_interval_sec = float(state_flush_interval_sec)
+        self._clock_guard = (
+            clock_guard
+            if clock_guard is not None
+            else ClockGuard(
+                cache=self._cache,
+                persist_interval_sec=self._state_flush_interval_sec,
+            )
+        )
+        self._schedule = (
+            schedule if schedule is not None else ScheduleMatrix.allow_all()
+        )
+        self._warning_manager = (
+            warning_manager
+            if warning_manager is not None
+            else WarningManager()
+        )
+        self._app_blocker = (
+            app_blocker if app_blocker is not None else AppBlocker()
+        )
+        self._dns_proxy = (
+            dns_proxy if dns_proxy is not None else LocalDNSProxy()
+        )
+        self._http_get = requests.get if http_get is None else http_get
+        self._comm_sync_fn = comm_sync_fn
+        self._fallback_lock_fn = fallback_lock_fn
+        self._acl_applier = (
+            apply_directory_acl if acl_applier is None else acl_applier
+        )
+        self._manage_dns_proxy = bool(manage_dns_proxy)
+        self._user_session_ttl_sec = float(user_session_ttl_sec)
+        self._tamper_relock_cooldown_sec = float(tamper_relock_cooldown_sec)
+        self._mono_clock = mono_clock
+
+        self._lock = threading.RLock()
+        self._config: AgentConfig | None = None
+        self._latest_user_idle_sec: float = 0.0
+        self._user_session_active: bool = False
+        self._last_user_sync_mono: float | None = None
+        self._server_online: bool = False
+        self._manual_locked: bool = False
+        self._manual_lock_reason: str = (
+            "Thiết bị đang ở trạng thái khóa từ xa của Phụ huynh."
+        )
+        self._last_manual_lock_mono: float | None = None
+        self._pending_remote_lock: tuple[float, str, str] | None = None
+        self._last_clock_tamper_notified: bool = False
+        self._last_tamper_lock_mono: float | None = None
+        self._last_state_flush_mono: float | None = None
+        self._offline_expiry_notified: bool = False
+        self._pending_lock_reason: str = "Time limit reached"
+        self._pending_command_id: str = ""
+        self._active_date: str = (
+            self._clock_guard.effective_local_now().date().isoformat()
+        )
+        self._loop_thread: threading.Thread | None = None
+        self._dns_thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
+
+        self._time_tracker = (
+            time_tracker
+            if time_tracker is not None
+            else TimeTracker(idle_provider=self._read_user_idle)
+        )
+        self._pipe_server = (
+            pipe_server
+            if pipe_server is not None
+            else NamedPipeServer(
+                cache=self._cache,
+                status_provider=self.get_status_snapshot,
+                on_user_idle=self._update_user_idle,
+                on_lock_ack=self._handle_user_lock_ack,
+            )
+        )
+        self._screen_locker = (
+            screen_locker
+            if screen_locker is not None
+            else ScreenLocker(lock_fn=self._perform_lock)
+        )
+
+    @property
+    def config(self) -> AgentConfig | None:
+        """Trả về cấu hình Agent hiện hành sau bootstrap."""
+        return self._config
+
+    @property
+    def cache(self) -> LocalCache:
+        """Trả về đối tượng LocalCache (agent.db) của Service."""
+        return self._cache
+
+    @property
+    def pipe_server(self) -> NamedPipeServer:
+        """Trả về NamedPipeServer dùng cho giao tiếp Session 0."""
+        return self._pipe_server
+
+    @property
+    def dns_proxy(self) -> LocalDNSProxy:
+        """Trả về LocalDNSProxy đang tích hợp trong Service."""
+        return self._dns_proxy
+
+    @property
+    def server_online(self) -> bool:
+        """Trả về True nếu nhịp kiểm tra /health gần nhất thành công."""
+        return self._server_online
+
+    def _effective_utc_iso(self) -> str:
+        """Trả về chuỗi ISO UTC tin cậy từ ClockGuard (chống giả mạo)."""
+        return _format_dt_utc_iso(self._clock_guard.effective_utc_now())
+
+    def _read_user_idle(self) -> float:
+        """Đọc thời gian nhàn rỗi gần nhất do User Session báo cáo."""
+        with self._lock:
+            return self._latest_user_idle_sec
+
+    def _update_user_idle(self, idle_seconds: float) -> None:
+        """Cập nhật thời gian nhàn rỗi và gia hạn TTL phiên User Session."""
+        now_mono = float(self._mono_clock())
+        with self._lock:
+            self._latest_user_idle_sec = max(0.0, float(idle_seconds))
+            self._user_session_active = True
+            self._last_user_sync_mono = now_mono
+
+    def _is_user_session_alive(self) -> bool:
+        """Kiểm tra Tray UI có còn đồng bộ trong hạn TTL hay đã bị tắt."""
+        now_mono = float(self._mono_clock())
+        with self._lock:
+            if (
+                not self._user_session_active
+                or self._last_user_sync_mono is None
+            ):
+                return False
+            elapsed = now_mono - self._last_user_sync_mono
+            if elapsed > self._user_session_ttl_sec:
+                self._user_session_active = False
+                return False
+            return True
+
+    def _handle_user_lock_ack(self, command_id: str, locked: bool) -> None:
+        """Ghi nhận kết quả khóa màn hình từ phiên User Session."""
+        logger.info(
+            "User session lock ACK: command_id=%s locked=%s",
+            command_id,
+            locked,
+        )
+
+    def _perform_lock(self) -> bool:
+        """Ủy quyền khóa qua Named Pipe (còn TTL) hoặc WTSDisconnect."""
+        with self._lock:
+            reason = self._pending_lock_reason
+            cmd_id = self._pending_command_id
+
+        if self._is_user_session_alive():
+            self._pipe_server.request_user_lock(reason, command_id=cmd_id)
+            return True
+        return bool(self._fallback_lock_fn())
+
+    def _trigger_lock(
+        self,
+        reason: str,
+        *,
+        command_id: str = "",
+        record_event: bool = True,
+    ) -> LockResult:
+        """Thực thi khóa máy, tùy chọn lưu sự kiện screen_locked chuẩn UTC."""
+        with self._lock:
+            self._pending_lock_reason = reason
+            self._pending_command_id = command_id
+        result = self._screen_locker.lock_now(reason, command_id=command_id)
+        if record_event:
+            payload = result.to_event_payload()
+            self._cache.enqueue_event(
+                str(payload["event_type"]),
+                str(payload["subject"]),
+                duration_sec=0,
+                timestamp=self._effective_utc_iso(),
+            )
+        return result
+
+    def _handle_clock_tamper(self, clock_res: ClockCheckResult) -> bool:
+        """Ghi sự kiện 1 lần nhưng vẫn khóa lặp lại theo cooldown khi lùi."""
+        now_mono = float(self._mono_clock())
+        with self._lock:
+            already_notified = self._last_clock_tamper_notified
+            last_lock = self._last_tamper_lock_mono
+            should_relock = (
+                not already_notified
+                or last_lock is None
+                or (now_mono - last_lock) >= self._tamper_relock_cooldown_sec
+            )
+            self._last_clock_tamper_notified = True
+            if should_relock:
+                self._last_tamper_lock_mono = now_mono
+
+        if not already_notified:
+            ev = clock_res.to_event_payload()
+            self._cache.enqueue_event(
+                str(ev["event_type"]),
+                str(ev["subject"]),
+                duration_sec=0,
+                timestamp=str(ev["timestamp"]),
+            )
+            self._pipe_server.push_block_reason(
+                subject="system_clock",
+                block_type="Bảo vệ đồng hồ",
+                reason=clock_res.reason,
+                actor="Hệ thống OpenGuard Kids",
+            )
+
+        if should_relock:
+            self._trigger_lock(
+                clock_res.reason, record_event=not already_notified
+            )
+            return True
+        return False
+
+    def _sync_daily_limit_for_day(self, policy: Mapping[str, Any]) -> None:
+        """Chọn hạn mức ngày thường hoặc cuối tuần dựa vào giờ chính sách."""
+        now_local = self._clock_guard.effective_local_now()
+        is_weekend = now_local.weekday() >= 5
+        minutes = int(
+            policy["weekend_limit_minutes"]
+            if is_weekend
+            else policy["daily_limit_minutes"]
+        )
+        self._time_tracker.set_daily_limit(float(minutes) * 60.0)
+
+    def _flush_runtime_state(self, *, force: bool = False) -> None:
+        """Ghi active_date, active_seconds & bonus_seconds có tiết chế I/O."""
+        now_mono = float(self._mono_clock())
+        with self._lock:
+            last_flush = self._last_state_flush_mono
+            if (
+                not force
+                and self._state_flush_interval_sec > 0.0
+                and last_flush is not None
+                and (now_mono - last_flush) < self._state_flush_interval_sec
+            ):
+                return
+            self._last_state_flush_mono = now_mono
+            active_date = self._active_date
+
+        self._cache.set_state(STATE_KEY_ACTIVE_DATE, active_date)
+        self._cache.set_float_state(
+            STATE_KEY_ACTIVE_SECONDS, self._time_tracker.active_seconds
+        )
+        self._cache.set_float_state(
+            STATE_KEY_BONUS_SECONDS, self._time_tracker.bonus_seconds
+        )
+
+    def flush_state(self) -> None:
+        """Đẩy ngay toàn bộ trạng thái đồng hồ & thời gian xuống SQLite."""
+        self._clock_guard.flush()
+        self._flush_runtime_state(force=True)
+
+    def _run_dns_proxy_thread(self) -> None:
+        """Chạy LocalDNSProxy UDP loop an toàn trong luồng nền riêng."""
+        try:
+            self._dns_proxy.start()
+        except OSError as exc:
+            logger.warning(
+                "LocalDNSProxy unavailable on %s:%s: %s",
+                self._dns_proxy.host,
+                self._dns_proxy.port,
+                exc,
+            )
+
+    def start_dns_proxy(self, *, ready_timeout_sec: float = 0.5) -> None:
+        """Khởi động LocalDNSProxy trên luồng nền và đợi bind socket xong."""
+        if not self._manage_dns_proxy:
+            return
+        with self._lock:
+            if self._dns_thread is not None and self._dns_thread.is_alive():
+                return
+            self._dns_thread = threading.Thread(
+                target=self._run_dns_proxy_thread,
+                name="OGK-DNSProxy",
+                daemon=True,
+            )
+            thread = self._dns_thread
+        thread.start()
+
+        deadline = time.monotonic() + max(0.01, float(ready_timeout_sec))
+        while thread.is_alive():
+            if self._dns_proxy.wait_until_ready(timeout=0.02):
+                break
+            if time.monotonic() >= deadline:
+                break
+
+    def stop_dns_proxy(self, timeout_sec: float = 2.0) -> None:
+        """Dừng LocalDNSProxy và đợi luồng UDP thoát hoàn toàn."""
+        if not self._manage_dns_proxy:
+            return
+        self._dns_proxy.stop()
+        with self._lock:
+            thread = self._dns_thread
+            self._dns_thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=timeout_sec)
+
+    def bootstrap(self) -> AgentConfig:
+        """Khởi tạo ACL, nạp config Cloud/Local và khôi phục cache offline."""
+        self._acl_applier(self._data_dir)
+        cfg = self._config_manager.load()
+        self._config = cfg
+        self._clock_guard.set_policy_timezone(cfg.policy_timezone)
+
+        # Miễn chặn tên miền Cloud VPS trong DNS Proxy để Agent luôn kết nối
+        self._dns_proxy.replace_whitelisted_domains([cfg.server_hostname])
+
+        cached_policy = self._cache.load_policy()
+        if cached_policy is not None:
+            try:
+                self.apply_policy(cached_policy, persist=False)
+            except (ValueError, KeyError, TypeError) as exc:
+                logger.warning(
+                    "Ignored corrupted cached_policy during bootstrap: %s",
+                    exc,
+                )
+
+        today_str = self._clock_guard.effective_local_now().date().isoformat()
+        self._active_date = today_str
+        saved_date = self._cache.get_state(STATE_KEY_ACTIVE_DATE)
+        saved_secs = self._cache.get_float_state(STATE_KEY_ACTIVE_SECONDS)
+        saved_bonus = self._cache.get_float_state(STATE_KEY_BONUS_SECONDS)
+        if saved_date == today_str:
+            active_val = saved_secs if saved_secs and saved_secs > 0 else 0.0
+            bonus_val = (
+                saved_bonus if saved_bonus and saved_bonus > 0 else 0.0
+            )
+            if active_val > 0 or bonus_val > 0:
+                self._time_tracker.restore_state(
+                    active_seconds=active_val,
+                    bonus_seconds=bonus_val,
+                )
+
+        return cfg
+
+    def apply_policy(
+        self,
+        policy: Mapping[str, Any],
+        *,
+        persist: bool = True,
+    ) -> dict[str, Any]:
+        """Kiểm định trước rồi lưu & áp dụng lên toàn bộ các phân hệ."""
+        matrix_raw = str(
+            policy.get("schedule_matrix", DEFAULT_SCHEDULE_MATRIX)
+        )
+        parsed_schedule = ScheduleMatrix.from_encoded(matrix_raw)
+        validated_hashes = [
+            normalize_sha256(str(item))
+            for item in policy.get("blocked_app_hashes", [])
+        ]
+
+        normalized = (
+            self._cache.save_policy(policy) if persist else dict(policy)
+        )
+        self._sync_daily_limit_for_day(normalized)
+        self._schedule = parsed_schedule
+        self._app_blocker.update_blocked_hashes(validated_hashes)
+        self._dns_proxy.safesearch.enabled = bool(
+            normalized.get("safesearch_enforced", True)
+        )
+
+        whitelist: list[str] = []
+        if self._config is not None:
+            whitelist.append(self._config.server_hostname)
+        for domain in normalized.get("whitelist_domains", []):
+            clean = str(domain).strip().lower()
+            if clean:
+                whitelist.append(clean)
+        self._dns_proxy.replace_whitelisted_domains(whitelist)
+
+        blocked_domains = normalized.get("blocked_domains")
+        if blocked_domains is not None:
+            blocked = [
+                str(domain).strip().lower()
+                for domain in blocked_domains
+                if str(domain).strip()
+            ]
+            self._dns_proxy.replace_blocked_domains(blocked)
+
+        return normalized
+
+    def _handle_cloud_offline(
+        self,
+        cfg: AgentConfig,
+        health_url: str,
+        exc: Exception,
+    ) -> None:
+        """Xử lý mất kết nối Cloud & quá hạn offline_max_days."""
+        logger.warning("Cloud server unreachable (%s): %s", health_url, exc)
+        self._server_online = False
+
+        last_online = self._cache.get_float_state(STATE_KEY_LAST_ONLINE_UTC)
+        now_utc = self._clock_guard.effective_utc_now().timestamp()
+        max_offline_sec = float(cfg.offline_max_days) * _SECONDS_PER_DAY
+        offline_expired = (
+            last_online is not None
+            and (now_utc - last_online) > max_offline_sec
+        )
+
+        if cfg.fail_mode == "fail_closed":
+            if self._cache.load_policy() is None:
+                self._trigger_lock(
+                    "Mất kết nối máy chủ ở chế độ fail_closed và chưa có "
+                    "chính sách cục bộ."
+                )
+            elif offline_expired:
+                self._trigger_lock(
+                    f"Chính sách ngoại tuyến đã quá hạn {cfg.offline_max_days}"
+                    " ngày mất kết nối máy chủ (fail_closed)."
+                )
+        elif offline_expired and not self._offline_expiry_notified:
+            self._offline_expiry_notified = True
+            logger.warning(
+                "Offline policy exceeded %d days; continuing in fail_open.",
+                cfg.offline_max_days,
+            )
+            self._pipe_server.push_notification(
+                IpcNotification(
+                    kind="offline_expired",
+                    title="Chính sách ngoại tuyến quá hạn",
+                    message=(
+                        "Thiết bị đã mất kết nối máy chủ quá "
+                        f"{cfg.offline_max_days} ngày; tiếp tục áp dụng "
+                        "chính sách đệm gần nhất (fail_open)."
+                    ),
+                    actor="Hệ thống OpenGuard Kids",
+                )
+            )
+
+    def sync_cloud_health(self) -> bool:
+        """Kiểm tra /health từ Cloud VPS, đồng bộ UTC và kích hoạt comm."""
+        cfg = (
+            self._config
+            if self._config is not None
+            else self._config_manager.load()
+        )
+        self._config = cfg
+        self._clock_guard.set_policy_timezone(cfg.policy_timezone)
+        health_url = f"{cfg.server_url}/health"
+
+        try:
+            resp = self._http_get(health_url, timeout=5.0)
+            if int(resp.status_code) != 200:
+                raise OSError(f"Unexpected status code: {resp.status_code}")
+            payload = resp.json()
+            if (
+                isinstance(payload, Mapping)
+                and str(payload.get("status", "")).strip().lower()
+                == "unhealthy"
+            ):
+                raise OSError("Cloud server reported unhealthy status.")
+        except (requests.RequestException, OSError, ValueError) as exc:
+            self._handle_cloud_offline(cfg, health_url, exc)
+            return False
+
+        self._server_online = True
+        self._offline_expiry_notified = False
+        if isinstance(payload, Mapping) and payload.get("timestamp"):
+            clock_res = self._clock_guard.sync_server_time(
+                str(payload["timestamp"])
+            )
+            if clock_res.tampered:
+                self._handle_clock_tamper(clock_res)
+
+        online_utc = self._clock_guard.effective_utc_now().timestamp()
+        self._cache.set_float_state(STATE_KEY_LAST_ONLINE_UTC, online_utc)
+
+        if self._comm_sync_fn is not None:
+            new_policy = self._comm_sync_fn(cfg)
+            if new_policy is not None:
+                self.apply_policy(new_policy, persist=True)
+
+        return True
+
+    def get_status_snapshot(self) -> dict[str, Any]:
+        """Trả về trạng thái thời gian & chính sách minh bạch cho Tray UI."""
+        now_local = self._clock_guard.effective_local_now()
+        cfg = self._config
+        return {
+            "device_id": cfg.device_id if cfg is not None else None,
+            "server_url": (
+                cfg.server_url if cfg is not None else DEFAULT_SERVER_URL
+            ),
+            "server_online": self._server_online,
+            "policy_version": self._cache.get_policy_version(),
+            "active_seconds": round(self._time_tracker.active_seconds, 1),
+            "remaining_seconds": self._time_tracker.remaining_seconds,
+            "curfew_remaining_seconds": (
+                self._schedule.seconds_until_curfew(now_local)
+            ),
+            "is_curfew_now": not self._schedule.is_allowed_at(now_local),
+            "is_idle": self._time_tracker.is_idle,
+            "manual_locked": self._manual_locked,
+            "pending_events": self._cache.count_pending_events(),
+            "pending_requests": self._cache.count_pending_requests(),
+        }
+
+    def _enforce_remote_locks(self) -> bool:
+        """Thực thi khóa chờ grace_period hoặc duy trì _manual_locked."""
+        now_mono = float(self._mono_clock())
+        lock_to_fire: tuple[str, str, bool] | None = None
+        with self._lock:
+            if self._pending_remote_lock is not None:
+                deadline, reason, cmd_id = self._pending_remote_lock
+                if now_mono >= deadline:
+                    self._pending_remote_lock = None
+                    self._manual_locked = True
+                    self._manual_lock_reason = reason
+                    self._last_manual_lock_mono = now_mono
+                    lock_to_fire = (reason, cmd_id, True)
+            elif self._manual_locked:
+                last_manual = self._last_manual_lock_mono
+                if (
+                    last_manual is None
+                    or (now_mono - last_manual)
+                    >= self._tamper_relock_cooldown_sec
+                ):
+                    self._last_manual_lock_mono = now_mono
+                    lock_to_fire = (self._manual_lock_reason, "", False)
+
+        if lock_to_fire is not None:
+            self._trigger_lock(
+                lock_to_fire[0],
+                command_id=lock_to_fire[1],
+                record_event=lock_to_fire[2],
+            )
+            return True
+        return False
+
+    def _collect_app_violations(self) -> int:
+        """Quét AppBlocker, chuẩn hóa NT2 và gửi cảnh báo xuống Tray UI."""
+        violations = self._app_blocker.scan_once()
+        for rec in violations:
+            ev_payload = rec.to_event_payload()
+            clean_subject = normalize_app_subject(str(ev_payload["subject"]))
+            self._cache.enqueue_event(
+                str(ev_payload["event_type"]),
+                clean_subject,
+                duration_sec=0,
+                timestamp=self._effective_utc_iso(),
+                sha256=str(ev_payload["sha256"]),
+            )
+            self._pipe_server.push_block_reason(
+                subject=rec.subject,
+                block_type="Ứng dụng",
+                reason=(
+                    f"Ứng dụng '{rec.subject}' nằm trong danh sách cấm của "
+                    "Phụ huynh."
+                ),
+                actor="Phụ huynh",
+            )
+        return len(violations)
+
+    def _collect_dns_blocked_events(self) -> int:
+        """Rút sự kiện web_blocked từ LocalDNSProxy đẩy vào cache & NT4."""
+        blocked_events = self._dns_proxy.drain_blocked_events()
+        for ev in blocked_events:
+            ev_payload = ev.to_event_payload()
+            self._cache.enqueue_event(
+                str(ev_payload["event_type"]),
+                str(ev_payload["subject"]),
+                duration_sec=0,
+                timestamp=self._effective_utc_iso(),
+            )
+            self._pipe_server.push_block_reason(
+                subject=ev.subject,
+                block_type="Trang web",
+                reason=ev.reason,
+                actor="Phụ huynh",
+            )
+        return len(blocked_events)
+
+    def run_once(self) -> dict[str, Any]:
+        """Chạy một chu kỳ giám sát đồng hồ, thời lượng, app & DNS Proxy."""
+        clock_res = self._clock_guard.check()
+        tamper_locked = False
+        if clock_res.tampered:
+            tamper_locked = self._handle_clock_tamper(clock_res)
+        else:
+            with self._lock:
+                self._last_clock_tamper_notified = False
+                self._last_tamper_lock_mono = None
+            now_local = self._clock_guard.effective_local_now()
+            today_str = now_local.date().isoformat()
+            if today_str != self._active_date:
+                self._active_date = today_str
+                self._time_tracker.reset_daily()
+                self._warning_manager.reset()
+                cached = self._cache.load_policy()
+                if cached is not None:
+                    self._sync_daily_limit_for_day(cached)
+                self._flush_runtime_state(force=True)
+
+        snapshot = self._time_tracker.tick()
+        now_local = self._clock_guard.effective_local_now()
+        self._dns_proxy.set_quota_exceeded(snapshot.is_limit_exceeded)
+
+        events = self._warning_manager.evaluate_policy(
+            schedule=self._schedule,
+            quota_remaining_sec=snapshot.remaining_seconds,
+            now_dt=now_local,
+        )
+        locked = tamper_locked
+        for ev in events:
+            self._pipe_server.push_warning(ev)
+            if ev.event_kind == "lock_due" and not locked:
+                self._trigger_lock(ev.reason)
+                locked = True
+
+        if self._enforce_remote_locks():
+            locked = True
+
+        self._flush_runtime_state(force=locked or clock_res.tampered)
+
+        blocked_apps = self._collect_app_violations()
+        self._collect_dns_blocked_events()
+
+        return {
+            "clock_tampered": clock_res.tampered,
+            "locked": locked,
+            "warnings": len(events),
+            "blocked_apps": blocked_apps,
+            "active_seconds": snapshot.active_seconds,
+        }
+
+    def handle_remote_command(
+        self,
+        message: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Thực thi lệnh khẩn cấp từ WebSocket Server và trả bản tin ACK."""
+        start = time.perf_counter()
+        action = str(message.get("action", "")).strip().upper()
+        raw_params = message.get("params")
+        params: Mapping[str, Any] = (
+            raw_params if isinstance(raw_params, Mapping) else {}
+        )
+        command_id = str(
+            message.get("command_id") or params.get("command_id") or ""
+        )
+
+        if action == "LOCK_NOW":
+            reason = str(
+                message.get("reason")
+                or params.get("reason")
+                or "Phụ huynh yêu cầu khóa màn hình ngay lập tức."
+            )
+            grace_raw = params.get(
+                "grace_period_sec", message.get("grace_period_sec", 0)
+            )
+            grace_sec = (
+                0
+                if grace_raw is None
+                else _parse_non_negative_int(grace_raw)
+            )
+            if grace_sec is None:
+                status = "FAILED"
+            elif grace_sec > 0:
+                now_mono = float(self._mono_clock())
+                with self._lock:
+                    self._pending_remote_lock = (
+                        now_mono + float(grace_sec),
+                        reason,
+                        command_id,
+                    )
+                self._pipe_server.push_notification(
+                    IpcNotification(
+                        kind="grace_started",
+                        title=f"Còn {grace_sec}s để lưu bài",
+                        message=reason,
+                        actor="Phụ huynh",
+                        metadata={
+                            "grace_remaining_sec": float(grace_sec),
+                            "command_id": command_id,
+                        },
+                    )
+                )
+                status = "EXECUTED"
+            else:
+                with self._lock:
+                    self._pending_remote_lock = None
+                    self._manual_locked = True
+                    self._manual_lock_reason = reason
+                    self._last_manual_lock_mono = float(self._mono_clock())
+                self._pipe_server.push_block_reason(
+                    subject="workstation",
+                    block_type="Lệnh khẩn cấp",
+                    reason=reason,
+                    actor="Phụ huynh",
+                )
+                lock_res = self._trigger_lock(reason, command_id=command_id)
+                return lock_res.to_ack_payload()
+        elif action == "UNLOCK":
+            with self._lock:
+                self._pending_remote_lock = None
+                self._manual_locked = False
+                self._last_manual_lock_mono = None
+            self._warning_manager.reset()
+            self._pipe_server.push_notification(
+                IpcNotification(
+                    kind="unlocked",
+                    title="Đã mở khóa thiết bị",
+                    message="Phụ huynh đã cho phép tiếp tục sử dụng máy.",
+                )
+            )
+            status = "EXECUTED"
+        elif action in {"GRANT_TIME", "EXTEND_TIME"}:
+            mins_raw = params.get(
+                "extra_minutes",
+                params.get(
+                    "minutes",
+                    message.get(
+                        "extra_minutes", message.get("minutes", 15)
+                    ),
+                ),
+            )
+            extra_minutes = _parse_positive_int(mins_raw)
+            if extra_minutes is None:
+                status = "FAILED"
+            else:
+                self._time_tracker.grant_extra_time(
+                    float(extra_minutes) * 60.0
+                )
+                with self._lock:
+                    self._pending_remote_lock = None
+                    self._manual_locked = False
+                    self._last_manual_lock_mono = None
+                self._warning_manager.reset()
+                self._flush_runtime_state(force=True)
+                self._pipe_server.push_notification(
+                    IpcNotification(
+                        kind="grant_time",
+                        title=f"Được thưởng thêm {extra_minutes} phút",
+                        message=(
+                            f"Phụ huynh vừa cộng thêm {extra_minutes} phút "
+                            "thời gian sử dụng."
+                        ),
+                    )
+                )
+                status = "EXECUTED"
+        elif action == "SYNC_POLICY":
+            status = "EXECUTED" if self.sync_cloud_health() else "FAILED"
+        else:
+            status = "FAILED"
+
+        latency_ms = round((time.perf_counter() - start) * 1000.0, 3)
+        return {
+            "type": "ACK",
+            "command_id": command_id,
+            "status": status,
+            "execution_latency_ms": latency_ms,
+            "timestamp": self._effective_utc_iso(),
+        }
+
+    def run_loop(
+        self,
+        *,
+        interval_sec: float = 1.0,
+        health_interval_sec: float = 60.0,
+        stop_event: threading.Event | None = None,
+        max_cycles: int | None = None,
+    ) -> int:
+        """Vòng lặp chính của Service điều phối giám sát và đồng bộ Cloud."""
+        if interval_sec < 0 or health_interval_sec <= 0:
+            raise ValueError("Invalid loop interval configuration.")
+
+        self.bootstrap()
+        evt = self._stop_event if stop_event is None else stop_event
+        cycles = 0
+        last_health = -health_interval_sec
+
+        try:
+            while not evt.is_set():
+                now_mono = float(self._mono_clock())
+                try:
+                    if now_mono - last_health >= health_interval_sec:
+                        self.sync_cloud_health()
+                        last_health = now_mono
+                    self.run_once()
+                except Exception:
+                    logger.exception("Unhandled error in service loop cycle.")
+                cycles += 1
+                if max_cycles is not None and cycles >= max_cycles:
+                    break
+                evt.wait(interval_sec)
+        finally:
+            self.flush_state()
+
+        return cycles
+
+    def start_background(self, *, interval_sec: float = 1.0) -> None:
+        """Khởi chạy DNS Proxy, Pipe Server và vòng lặp điều phối nền."""
+        with self._lock:
+            if self._loop_thread is not None and self._loop_thread.is_alive():
+                return
+            self._stop_event.clear()
+            self.start_dns_proxy()
+            self._pipe_server.start()
+            self._loop_thread = threading.Thread(
+                target=self.run_loop,
+                kwargs={
+                    "interval_sec": interval_sec,
+                    "stop_event": self._stop_event,
+                },
+                name="OGK-ServiceLoop",
+                daemon=True,
+            )
+            self._loop_thread.start()
+
+    def stop_background(self, timeout_sec: float = 3.0) -> None:
+        """Dừng vòng lặp, Named Pipe Server, DNS Proxy & flush SQLite."""
+        self._stop_event.set()
+        with self._lock:
+            thread = self._loop_thread
+            self._loop_thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=timeout_sec)
+        self._pipe_server.stop(timeout_sec=timeout_sec)
+        self.stop_dns_proxy(timeout_sec=timeout_sec)
+        self.flush_state()
+
+
+class WindowsServiceRunner:
+    """Lớp bọc tách logic điều phối SvcDoRun/SvcStop khỏi pywin32."""
+
+    def __init__(
+        self,
+        coordinator: AgentServiceCoordinator | None = None,
+    ) -> None:
+        """Khởi tạo bộ chạy dịch vụ gắn với AgentServiceCoordinator."""
+        self._coordinator = (
+            coordinator
+            if coordinator is not None
+            else AgentServiceCoordinator()
+        )
+        self._stop_event = threading.Event()
+
+    @property
+    def coordinator(self) -> AgentServiceCoordinator:
+        """Trả về AgentServiceCoordinator đang được quản lý."""
+        return self._coordinator
+
+    def stop(self) -> None:
+        """Xử lý tín hiệu SvcStop từ Windows Service Control Manager."""
+        self._stop_event.set()
+        self._coordinator.stop_background()
+
+    def run(
+        self,
+        *,
+        interval_sec: float = 1.0,
+        max_cycles: int | None = None,
+    ) -> int:
+        """Chạy dịch vụ trong SvcDoRun tới khi nhận tín hiệu SvcStop."""
+        self._stop_event.clear()
+        self._coordinator.start_dns_proxy()
+        self._coordinator.pipe_server.start()
+        try:
+            cycles = self._coordinator.run_loop(
+                interval_sec=interval_sec,
+                stop_event=self._stop_event,
+                max_cycles=max_cycles,
+            )
+        finally:
+            self._coordinator.pipe_server.stop()
+            self._coordinator.stop_dns_proxy()
+            self._coordinator.flush_state()
+        return cycles
+
+
+def create_win32_service_class(
+    *,
+    win32serviceutil_mod: Any | None = None,
+    win32service_mod: Any | None = None,
+    servicemanager_mod: Any | None = None,
+) -> type[Any]:
+    """Tạo động lớp win32serviceutil.ServiceFramework cho Windows SCM."""
+    if (
+        win32serviceutil_mod is None
+        or win32service_mod is None
+        or servicemanager_mod is None
+    ):
+        try:
+            util_mod: Any = importlib.import_module("win32serviceutil")
+            svc_mod: Any = importlib.import_module("win32service")
+            mgr_mod: Any = importlib.import_module("servicemanager")
+        except ImportError as exc:
+            raise OSError(
+                "pywin32 service modules are unavailable on this platform."
+            ) from exc
+    else:
+        util_mod = win32serviceutil_mod
+        svc_mod = win32service_mod
+        mgr_mod = servicemanager_mod
+
+    base_cls: type[Any] = util_mod.ServiceFramework
+
+    class OpenGuardKidsService(base_cls):  # type: ignore[valid-type, misc]
+        """Windows Service chính thức của OpenGuard Kids Agent."""
+
+        _svc_name_ = SERVICE_NAME
+        _svc_display_name_ = SERVICE_DISPLAY_NAME
+        _svc_description_ = SERVICE_DESCRIPTION
+
+        def __init__(self, args: Any) -> None:
+            """Khởi tạo ServiceFramework và bộ chạy WindowsServiceRunner."""
+            super().__init__(args)
+            self._runner = WindowsServiceRunner()
+
+        def SvcStop(self) -> None:
+            """Báo SCM trạng thái STOP_PENDING và dừng coordinator."""
+            self.ReportServiceStatus(svc_mod.SERVICE_STOP_PENDING)
+            self._runner.stop()
+
+        def SvcDoRun(self) -> None:
+            """Ghi Event Log khởi động và chạy vòng lặp bảo vệ chính."""
+            mgr_mod.LogMsg(
+                mgr_mod.EVENTLOG_INFORMATION_TYPE,
+                mgr_mod.PYS_SERVICE_STARTED,
+                (self._svc_name_, ""),
+            )
+            self._runner.run()
+
+    OpenGuardKidsService.__qualname__ = "OpenGuardKidsService"
+    return OpenGuardKidsService
+
+
+def _try_build_win32_service_class() -> type[Any] | None:
+    """Khởi tạo lớp Win32 Service ở mức module để Windows SCM nạp được."""
+    try:
+        return create_win32_service_class()
+    except OSError:
+        return None
+
+
+OpenGuardKidsService: type[Any] | None = _try_build_win32_service_class()
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Điểm nhập dòng lệnh hỗ trợ --console, --once và lệnh Win32 SCM."""
+    parser = argparse.ArgumentParser(
+        description="OpenGuard Kids Windows Service Agent"
+    )
+    parser.add_argument(
+        "--console",
+        action="store_true",
+        help="Chạy trực tiếp trên console thay vì SCM",
+    )
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="Chạy đúng 1 chu kỳ bootstrap + sync + giám sát rồi thoát",
+    )
+    parser.add_argument(
+        "--cycles",
+        type=int,
+        default=1,
+        help="Số chu kỳ tối đa khi chạy --console",
+    )
+    parser.add_argument(
+        "--server-url",
+        default=None,
+        help="Ghi đè OGK_SERVER_URL (Cloud VPS https://... hoặc Local)",
+    )
+    parser.add_argument(
+        "--configure-url",
+        default=None,
+        help="Lưu OGK_SERVER_URL vào config.json cục bộ rồi thoát",
+    )
+    parser.add_argument(
+        "--data-dir",
+        default=None,
+        help="Thư mục dữ liệu cục bộ thay cho ProgramData",
+    )
+    args, remaining = parser.parse_known_args(
+        list(argv) if argv is not None else None
+    )
+
+    if args.configure_url:
+        cfg_dir = Path(args.data_dir) if args.data_dir else default_data_dir()
+        url_cfg_mgr = AgentConfigManager(cfg_dir / "config.json")
+        current = url_cfg_mgr.load()
+        current.server_url = normalize_server_url(args.configure_url)
+        url_cfg_mgr.save(current)
+        return 0
+
+    if args.console or args.once:
+        data_dir = Path(args.data_dir) if args.data_dir else None
+        env_override = (
+            {"OGK_SERVER_URL": args.server_url}
+            if args.server_url
+            else None
+        )
+        cfg_mgr = (
+            AgentConfigManager(
+                (data_dir or default_data_dir()) / "config.json",
+                env=env_override,
+            )
+            if env_override is not None or data_dir is not None
+            else None
+        )
+        coordinator = AgentServiceCoordinator(
+            data_dir=data_dir,
+            config_manager=cfg_mgr,
+            manage_dns_proxy=not args.once,
+        )
+        if args.once:
+            coordinator.bootstrap()
+            online = coordinator.sync_cloud_health()
+            summary = coordinator.run_once()
+            summary["server_online"] = online
+            coordinator.flush_state()
+            print(json.dumps(summary, ensure_ascii=False))
+            return 0
+        coordinator.start_dns_proxy()
+        coordinator.pipe_server.start()
+        try:
+            coordinator.run_loop(interval_sec=0.0, max_cycles=args.cycles)
+        finally:
+            coordinator.pipe_server.stop()
+            coordinator.stop_dns_proxy()
+            coordinator.flush_state()
+        return 0
+
+    try:
+        util_mod = importlib.import_module("win32serviceutil")
+        service_cls = (
+            OpenGuardKidsService
+            if OpenGuardKidsService is not None
+            else create_win32_service_class()
+        )
+    except (ImportError, OSError) as exc:
+        logger.error("Windows SCM command unavailable: %s", exc)
+        return 1
+
+    sys.argv = [sys.argv[0], *remaining]
+    util_mod.HandleCommandLine(service_cls)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

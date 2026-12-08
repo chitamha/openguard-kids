@@ -13,6 +13,7 @@ Tuân thủ:
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -30,6 +31,7 @@ logger = logging.getLogger("OGK-AppBlocker")
 
 # Kích thước khối đọc 64 KB giúp băm file .exe lớn mà không tốn RAM
 DEFAULT_CHUNK_SIZE = 65536
+DEFAULT_MAX_VIOLATIONS = 500
 _HEX_CHARS = frozenset("0123456789abcdef")
 
 
@@ -124,8 +126,11 @@ class AppBlocker:
         log_file: str | Path | None = None,
         on_violation: Callable[[ViolationRecord], None] | None = None,
         skip_self: bool = True,
+        max_violations: int = DEFAULT_MAX_VIOLATIONS,
     ) -> None:
         """Khởi tạo bộ chặn ứng dụng với tập mã băm và tùy chọn ghi log."""
+        if max_violations <= 0:
+            raise ValueError("max_violations must be positive.")
         # Khóa đồng bộ đa luồng bảo vệ tập cấm, cache SHA-256 và danh sách log
         self._lock = threading.RLock()
         self._blocked_hashes: set[str] = set()
@@ -137,7 +142,9 @@ class AppBlocker:
         self._skip_self = skip_self
         # Cache ánh xạ đường dẫn chuẩn hóa -> (mtime_ns, file_size, sha256)
         self._hash_cache: dict[str, tuple[int, int, str]] = {}
-        self._violations: list[ViolationRecord] = []
+        self._violations: deque[ViolationRecord] = deque(
+            maxlen=max_violations
+        )
 
     @property
     def blocked_hashes(self) -> frozenset[str]:
