@@ -43,6 +43,7 @@ from agent.comm import (
     HeartbeatClient,
     TlsPinningConfig,
     build_pinned_requests_session,
+    build_pinned_ws_connection_class,
     build_ssl_context,
     compute_spki_sha256_pin,
     extract_spki_der_from_cert_der,
@@ -953,8 +954,95 @@ def test_tls_pinning_live_https_renewal_mitm_and_websocket(
         backoff_max_sec=0.01,
         on_status_change=statuses.append,
     )
+    strict_kw = ws_client.build_connect_kwargs(
+        ws_cfg_mgr.load(), "wss://127.0.0.1:8443/ws/commands"
+    )
+    assert "create_connection" in strict_kw
     asyncio.run(ws_client.run(max_attempts=1))
     assert "CONNECTED" not in statuses
+
+    # Xác minh PinnedWebSocketConnection chặn TRƯỚC khi gửi Authorization
+    sent_headers: list[Any] = []
+
+    class _FakeBaseConn:
+        def __init__(self, der_bytes: bytes) -> None:
+            ssl_obj = SimpleNamespace(
+                getpeercert=lambda binary_form=True: der_bytes
+            )
+            self.transport = SimpleNamespace(get_extra_info=lambda _k: ssl_obj)
+
+        async def handshake(
+            self,
+            additional_headers: Any = None,
+            *_args: Any,
+            **_kwargs: Any,
+        ) -> str:
+            sent_headers.append(additional_headers)
+            return "ok"
+
+    pinned_cls = build_pinned_ws_connection_class(
+        strict_leaf1_cfg, base_cls=_FakeBaseConn
+    )
+
+    async def _exercise_pre_auth_ws_pin() -> None:
+        bad_conn = pinned_cls(rogue_der)
+        with pytest.raises(CertificatePinningError):
+            await bad_conn.handshake(
+                additional_headers={"Authorization": "Bearer secret_jwt"}
+            )
+        assert sent_headers == []
+
+        ok_conn = pinned_cls(leaf1_der)
+        assert (
+            await ok_conn.handshake(
+                additional_headers={"Authorization": "Bearer secret_jwt"}
+            )
+            == "ok"
+        )
+        assert sent_headers == [{"Authorization": "Bearer secret_jwt"}]
+
+    asyncio.run(_exercise_pre_auth_ws_pin())
+
+    # Thực nghiệm WSS thật với leaf #2 (cùng CA, khác pin strict_peer):
+    # Server tuyệt đối không nhận được byte HTTP/Authorization nào
+    async def _exercise_real_wss_no_auth_leak() -> None:
+        server_ssl = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server_ssl.load_cert_chain(str(leaf2_pem), str(leaf2_key_pem))
+        received_chunks: list[bytes] = []
+
+        async def _handle_tls(
+            reader: asyncio.StreamReader,
+            writer: asyncio.StreamWriter,
+        ) -> None:
+            try:
+                chunk = await asyncio.wait_for(reader.read(4096), timeout=1.0)
+                if chunk:  # pragma: no cover
+                    received_chunks.append(chunk)
+            except (TimeoutError, OSError):  # pragma: no cover
+                pass
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        srv = await asyncio.start_server(
+            _handle_tls, "127.0.0.1", 0, ssl=server_ssl
+        )
+        port = srv.sockets[0].getsockname()[1]
+        url = f"wss://127.0.0.1:{port}/ws/commands"
+        kw = ws_client.build_connect_kwargs(ws_cfg_mgr.load(), url)
+        import websockets
+
+        try:
+            with pytest.raises(CertificatePinningError):
+                async with websockets.connect(url, **kw):
+                    pass  # pragma: no cover
+        finally:
+            srv.close()
+            await srv.wait_closed()
+
+        assert received_chunks == []
+
+    asyncio.run(_exercise_real_wss_no_auth_leak())
 
 
 def test_generate_pdf_m1_to_m6_and_m4_latency_benchmark(

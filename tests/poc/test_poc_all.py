@@ -57,7 +57,11 @@ def seed_data() -> dict[str, Any]:
 @pytest.fixture
 def proxy() -> LocalDNSProxy:
     """Fixture khởi tạo đối tượng LocalDNSProxy (không gọi mạng thật)."""
-    return LocalDNSProxy(port=5353, resolve_safesearch_target=False)
+    return LocalDNSProxy(
+        port=5353,
+        host_v6=None,
+        resolve_safesearch_target=False,
+    )
 
 
 class TestSeedsComplianceNT2NT6:

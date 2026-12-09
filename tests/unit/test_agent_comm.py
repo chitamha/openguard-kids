@@ -183,7 +183,12 @@ def test_enroll_client_helpers_errors_and_persistence(
                 },
             )
         return _FakeResponse(
-            200, {"access_token": "acc_2", "refresh_token": "ref_2"}
+            200,
+            {
+                "access_token": "acc_2",
+                "refresh_token": "ref_2",
+                "hmac_secret": "shared_hmac_secret",
+            },
         )
 
     client = EnrollClient(cfg_mgr, http_post=_ok_post)
@@ -314,6 +319,10 @@ def test_heartbeat_hmac_clock_policy_batch_and_loop(tmp_path: Path) -> None:
 
     tampered = dict(policy_v2, daily_limit_minutes=999)
     assert verify_policy_hmac_sha256(tampered, secret) is False
+    tampered_domain = dict(policy_v2, blocked_domains=["evil.example"])
+    assert verify_policy_hmac_sha256(tampered_domain, secret) is False
+    tampered_wl = dict(policy_v2, whitelist_domains=["fake.example"])
+    assert verify_policy_hmac_sha256(tampered_wl, secret) is False
 
     cfg_mgr = _make_cfg_manager(tmp_path)
     cache = LocalCache(tmp_path / "agent.db")
@@ -986,6 +995,16 @@ def test_comm_end_to_end_against_fastapi_server(tmp_path: Path) -> None:
                 headers=p_hdrs,
             ).json()["pin_code"]
 
+            tc.post(
+                "/api/v1/domains",
+                json={
+                    "domain": "tiktok.com",
+                    "category": "social_media",
+                    "is_blocked": True,
+                    "is_whitelist": False,
+                },
+                headers=p_hdrs,
+            )
             cfg_mgr = _make_cfg_manager(
                 tmp_path, env={"OGK_SERVER_URL": "https://cloud.test"}
             )
@@ -995,10 +1014,10 @@ def test_comm_end_to_end_against_fastapi_server(tmp_path: Path) -> None:
                     u.replace("https://cloud.test", ""), json=json
                 ),
             )
-            from server.app.core.config import settings as srv_settings
-
-            paired = enroll.pair(pin, hmac_secret=srv_settings.SECRET_KEY)
+            paired = enroll.pair(pin)
             assert paired.device_id.startswith("dev_")
+            assert paired.hmac_secret is not None
+            assert len(paired.hmac_secret) == 64
 
             cache = LocalCache(tmp_path / "agent_e2e.db")
             cache.enqueue_event("web_blocked", "tiktok.com")
@@ -1019,6 +1038,9 @@ def test_comm_end_to_end_against_fastapi_server(tmp_path: Path) -> None:
             assert beat.policy_updated is True
             assert beat.policy_rejected is False
             assert beat.flush_result.events_acked == 1
+            cached_pol = cache.load_policy()
+            assert cached_pol is not None
+            assert "tiktok.com" in cached_pol["blocked_domains"]
     finally:
         login_rate_limiter.clear()
         enrollment_pin_store.clear()

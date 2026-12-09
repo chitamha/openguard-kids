@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -532,6 +533,8 @@ class TestLocalDNSProxyUnit:
             LocalDNSProxy(max_workers=0)
         with pytest.raises(ValueError, match="max_blocked_events"):
             LocalDNSProxy(max_blocked_events=0)
+        with pytest.raises(ValueError, match="IPv6"):
+            LocalDNSProxy(host_v6="not-an-ipv6")
 
         # NT6 bất biến ngay cả khi truyền whitelist=[] hoặc replace whitelist
         nt6_proxy = LocalDNSProxy(
@@ -901,7 +904,7 @@ class TestLocalDNSProxyUnit:
 
     def test_start_loop_windows_connreset_permission_and_cli(self) -> None:
         """Kiểm tra start() chịu WinError 10054/OSError, lỗi gửi và main()."""
-        proxy = LocalDNSProxy(host="127.0.0.1", port=5353)
+        proxy = LocalDNSProxy(host="127.0.0.1", host_v6=None, port=5353)
         valid_query = DNSRecord.question("tiktok.com", "A").pack()
         client_addr = ("127.0.0.1", 55000)
 
@@ -937,6 +940,7 @@ class TestLocalDNSProxyUnit:
         # Kiểm thử dừng vòng lặp an toàn bằng proxy.stop() từ luồng khác
         stop_proxy = LocalDNSProxy(
             host="127.0.0.1",
+            host_v6=None,
             port=5353,
             resolve_safesearch_target=False,
         )
@@ -960,6 +964,26 @@ class TestLocalDNSProxyUnit:
             server_thread.join(timeout=2.0)
         assert not server_thread.is_alive()
         stop_sock.__exit__.assert_called_once()
+
+        # IPv6 không khả dụng -> ghi cảnh báo, vẫn phục vụ IPv4 bình thường
+        v4_only_sock = _make_mock_socket()
+        v4_only_sock.getsockname.return_value = ("127.0.0.1", 5354)
+        v4_only_sock.recvfrom.side_effect = [KeyboardInterrupt()]
+
+        def _socket_factory(family: int, sock_type: int) -> Any:
+            if family == socket.AF_INET6:
+                raise OSError("IPv6 disabled")
+            assert sock_type == socket.SOCK_DGRAM
+            return v4_only_sock
+
+        v6_fallback_proxy = LocalDNSProxy(host="127.0.0.1", port=5354)
+        with patch(
+            "agent.network.dns_proxy.socket.socket",
+            side_effect=_socket_factory,
+        ):
+            v6_fallback_proxy.start()
+        assert v6_fallback_proxy.bound_port_v6 is None
+        v4_only_sock.__exit__.assert_called_once()
 
         # Lỗi PermissionError khi bind cổng 53
         denied_sock = _make_mock_socket()
@@ -985,16 +1009,24 @@ class TestLocalDNSProxyUnit:
             dns_proxy.main()
         mock_start.assert_called_once()
 
+        seen_ports: list[int] = []
+
+        def _capture_fallback(self_proxy: LocalDNSProxy) -> None:
+            seen_ports.append(self_proxy.port)
+            if len(seen_ports) == 1:
+                raise PermissionError("denied")
+
         with (
-            patch("sys.argv", ["dns_proxy.py", "--port", "53"]),
+            patch("sys.argv", ["dns_proxy.py"]),
             patch.object(
                 LocalDNSProxy,
                 "start",
-                side_effect=[PermissionError("denied"), None],
-            ) as mock_fb,
+                autospec=True,
+                side_effect=_capture_fallback,
+            ),
         ):
             dns_proxy.main()
-        assert mock_fb.call_count == 2
+        assert seen_ports == [53, dns_proxy.DEFAULT_FALLBACK_PORT]
 
         with (
             patch("sys.argv", ["dns_proxy.py", "--port", "5353"]),
@@ -1086,6 +1118,18 @@ class TestLocalDNSProxyUnit:
                 # 4. NT6 Whitelist forward qua UDP thật tới upstream
                 nt6_resp = _udp_query("111.vn", "A")
                 assert str(nt6_resp.rr[0].rdata) == "103.221.220.111"
+
+                # 5. Lắng nghe IPv6 [::1] song song IPv4 (khớp AdapterGuard)
+                assert live_proxy.bound_port_v6 == proxy_port
+                pkt_v6 = DNSRecord.question("tiktok.com", "AAAA").pack()
+                with socket.socket(
+                    socket.AF_INET6, socket.SOCK_DGRAM
+                ) as cli_v6:
+                    cli_v6.settimeout(2.0)
+                    cli_v6.sendto(pkt_v6, ("::1", proxy_port))
+                    data_v6, _ = cli_v6.recvfrom(4096)
+                v6_resp = DNSRecord.parse(data_v6)
+                assert str(v6_resp.rr[0].rdata) == "::"
             finally:
                 live_proxy.stop()
                 proxy_thread.join(timeout=2.0)

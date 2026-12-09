@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,6 +20,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from server.app.api.v1.auth import login_rate_limiter
 from server.app.api.v1.domains import seed_domains_from_file
+from server.app.api.v1.enroll import enrollment_pin_store
+from server.app.api.v1.ws import manager as ws_manager
 from server.app.db.base import Base
 from server.app.db.session import get_db, set_sqlite_pragma
 from server.app.main import app
@@ -350,3 +353,120 @@ def test_domains_crud_filters_nt6_protection_and_seed(
             "SEED_DOMAIN_RULES",
         } <= actions
         assert any(entry.ip_address == "198.51.100.77" for entry in logs)
+
+
+def test_domain_mutations_bump_policy_version_and_dispatch_sync_ws(
+    domains_env: tuple[TestClient, sessionmaker[Session], dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Thêm/sửa/xóa/seed domain tự tăng Policy.version và đẩy SYNC_POLICY."""
+    client, _session_factory, headers = domains_env
+    enrollment_pin_store.clear()
+
+    child_res = client.post(
+        "/api/v1/policy/children",
+        headers=headers,
+        json={"name": "Be An", "age": 10},
+    )
+    assert child_res.status_code == 201
+    child_id = child_res.json()["id"]
+
+    pin_res = client.post(
+        "/api/v1/enroll/pin",
+        headers=headers,
+        json={"child_id": child_id, "device_name": "Laptop An"},
+    )
+    assert pin_res.status_code == 200
+    pin_code = pin_res.json()["pin_code"]
+
+    pair_res = client.post(
+        "/api/v1/enroll/pair",
+        json={
+            "pin_code": pin_code,
+            "device_fingerprint": "f" * 64,
+            "hostname": "LAPTOP-AN",
+            "os_version": "Windows 11",
+        },
+    )
+    assert pair_res.status_code == 200
+    device_id = pair_res.json()["device_id"]
+
+    dispatched: list[dict[str, Any]] = []
+
+    async def _fake_dispatch(
+        *,
+        device_id: str,
+        action: str,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        entry = {
+            "device_id": device_id,
+            "action": action,
+            "params": params or {},
+        }
+        dispatched.append(entry)
+        return {"device_id": device_id, "delivered": True}
+
+    monkeypatch.setattr(ws_manager, "send_emergency_command", _fake_dispatch)
+
+    def _current_version() -> int:
+        res = client.get(f"/api/v1/policy/{child_id}", headers=headers)
+        assert res.status_code == 200
+        return int(res.json()["policy_version"])
+
+    assert _current_version() == 1
+
+    # 1. POST /domains -> v2 + SYNC_POLICY
+    r_create = client.post(
+        "/api/v1/domains",
+        headers=headers,
+        json={
+            "domain": "sync-test.example",
+            "category": "social_media",
+            "is_blocked": True,
+        },
+    )
+    assert r_create.status_code == 201
+    rule_id = r_create.json()["id"]
+    assert _current_version() == 2
+    assert dispatched[-1]["device_id"] == device_id
+    assert dispatched[-1]["action"] == "SYNC_POLICY"
+    assert dispatched[-1]["params"]["policy_version"] == 2
+    assert len(dispatched[-1]["params"]["hmac_signature"]) == 64
+
+    # 2. PUT /domains/{id} -> v3 + SYNC_POLICY
+    r_upd = client.put(
+        f"/api/v1/domains/{rule_id}",
+        headers=headers,
+        json={"is_blocked": False},
+    )
+    assert r_upd.status_code == 200
+    assert _current_version() == 3
+    assert dispatched[-1]["params"]["policy_version"] == 3
+
+    # 3. DELETE /domains/{id} -> v4 + SYNC_POLICY
+    r_del = client.delete(f"/api/v1/domains/{rule_id}", headers=headers)
+    assert r_del.status_code == 200
+    assert _current_version() == 4
+    assert dispatched[-1]["params"]["policy_version"] == 4
+
+    # 4. POST /domains/seed -> v5; gọi lại lần 2 (inserted=0) không tăng thêm
+    r_seed1 = client.post("/api/v1/domains/seed", headers=headers)
+    assert r_seed1.status_code == 200
+    assert r_seed1.json()["inserted"] > 0
+    assert _current_version() == 5
+    assert dispatched[-1]["params"]["policy_version"] == 5
+
+    count_before = len(dispatched)
+    r_seed2 = client.post("/api/v1/domains/seed", headers=headers)
+    assert r_seed2.status_code == 200
+    assert r_seed2.json()["inserted"] == 0
+    assert _current_version() == 5
+    assert len(dispatched) == count_before
+
+    # Xác minh trang Dashboard /dashboard/domains dùng đúng mã emergency_nt6
+    html_res = client.get("/dashboard/domains")
+    assert html_res.status_code == 200
+    assert "emergency_nt6" in html_res.text
+    assert "emergency_whitelist" not in html_res.text
+    enrollment_pin_store.clear()

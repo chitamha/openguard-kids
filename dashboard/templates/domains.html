@@ -326,7 +326,7 @@
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'category-tile' + (selectedCategory === cat.category ? ' active' : '');
-            if (cat.category === 'emergency_whitelist') {
+            if (cat.category === 'emergency_nt6') {
                 btn.classList.add('cat-nt6');
             }
             const title = document.createElement('span');
@@ -469,7 +469,7 @@
         document.getElementById('domain-form-title').textContent = 'Thêm luật tên miền mới';
         document.getElementById('input-domain').value = '';
         document.getElementById('input-category').value =
-            (selectedCategory && selectedCategory !== 'emergency_whitelist')
+            (selectedCategory && selectedCategory !== 'emergency_nt6')
                 ? selectedCategory
                 : 'social_media';
         document.getElementById('input-mode').value = 'blocked';

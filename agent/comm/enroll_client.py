@@ -346,7 +346,13 @@ class EnrollClient:
                 status_code=200,
                 error_code="INCOMPLETE_REFRESH_RESPONSE",
             )
+        new_hmac = (
+            str(data["hmac_secret"]).strip()
+            if data.get("hmac_secret")
+            else None
+        )
         return self._config_manager.update_tokens(
             access_token=new_access,
             refresh_token=new_refresh,
+            hmac_secret=new_hmac,
         )

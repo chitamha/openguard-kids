@@ -28,6 +28,7 @@ from typing import Any
 
 from agent.comm.tls_pinning import (
     TlsPinningConfig,
+    build_pinned_ws_connection_class,
     build_ssl_context,
     verify_websocket_tls_pin,
 )
@@ -173,13 +174,19 @@ class AgentWebSocketClient:
         kwargs: dict[str, Any] = {
             "ping_interval": self._ping_interval_sec,
             "ping_timeout": self._ping_interval_sec,
+            "proxy": None,
         }
         if cfg.access_token:
             kwargs["additional_headers"] = {
                 "Authorization": f"Bearer {cfg.access_token}"
             }
         if ws_url.startswith("wss://"):
-            kwargs["ssl"] = build_ssl_context(self._tls_config)
+            ssl_ctx = build_ssl_context(self._tls_config)
+            kwargs["ssl"] = ssl_ctx
+            if ssl_ctx._verify_peer_pin:
+                kwargs["create_connection"] = build_pinned_ws_connection_class(
+                    self._tls_config
+                )
         return kwargs
 
     async def process_raw_message(self, raw_data: str | bytes) -> str | None:

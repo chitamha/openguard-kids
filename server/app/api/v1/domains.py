@@ -15,6 +15,7 @@ Tuân thủ:
 from __future__ import annotations
 
 import json
+import uuid
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -23,9 +24,19 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from server.app.api.v1.auth import get_current_parent, record_audit_log
+from server.app.api.v1.policy import (
+    _policy_snapshot,
+    _verify_and_build_policy_response,
+    create_signed_policy_row,
+    ensure_latest_policy,
+)
+from server.app.api.v1.ws import manager
 from server.app.core.security import extract_client_ip
 from server.app.db.session import get_db
+from server.app.models.child import Child
+from server.app.models.device import Device
 from server.app.models.domain_rule import DomainRule
+from server.app.models.policy import Policy
 from server.app.models.user import User
 from server.app.schemas.domain import (
     CATEGORY_LABELS,
@@ -103,6 +114,54 @@ def _assert_not_contradictory(is_blocked: bool, is_whitelist: bool) -> None:
         )
 
 
+async def _bump_policies_and_dispatch_sync(
+    db: Session,
+) -> list[dict[str, Any]]:
+    """Tăng Policy.version cho mọi hồ sơ trẻ và đẩy SYNC_POLICY qua WS."""
+    children = db.query(Child).order_by(Child.id.asc()).all()
+    bumped: list[tuple[int, Policy]] = []
+    for child in children:
+        current = ensure_latest_policy(db, child.id)
+        snapshot = _policy_snapshot(current)
+        new_policy = create_signed_policy_row(
+            db,
+            child_id=child.id,
+            version=current.version + 1,
+            daily_limit_minutes=current.daily_limit_minutes,
+            weekend_limit_minutes=current.weekend_limit_minutes,
+            schedule_matrix=current.schedule_matrix,
+            blocked_app_hashes=snapshot["blocked_app_hashes"],
+            safesearch_enforced=current.safesearch_enforced,
+        )
+        bumped.append((child.id, new_policy))
+
+    if bumped:
+        db.commit()
+
+    dispatch_results: list[dict[str, Any]] = []
+    for child_id, new_policy in bumped:
+        db.refresh(new_policy)
+        policy_resp = _verify_and_build_policy_response(db, new_policy)
+        active_devices = (
+            db.query(Device)
+            .filter(Device.child_id == child_id, Device.is_active.is_(True))
+            .all()
+        )
+        for dev in active_devices:
+            dispatch_res = await manager.send_emergency_command(
+                device_id=dev.device_id,
+                action="SYNC_POLICY",
+                params={
+                    "child_id": child_id,
+                    "policy_version": new_policy.version,
+                    "hmac_signature": policy_resp.hmac_signature,
+                    "command_id": f"cmd_sync_{uuid.uuid4().hex[:10]}",
+                },
+            )
+            dispatch_results.append(dispatch_res)
+    return dispatch_results
+
+
 @router.get("/categories", response_model=DomainCategoriesResponse)
 def list_domain_categories(
     _current_user: Annotated[User, Depends(get_current_parent)],
@@ -177,7 +236,7 @@ def get_domain_rule(
     response_model=DomainRuleResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def create_domain_rule(
+async def create_domain_rule(
     payload: DomainRuleCreateRequest,
     request: Request,
     current_user: Annotated[User, Depends(get_current_parent)],
@@ -235,11 +294,12 @@ def create_domain_rule(
     )
     db.commit()
     db.refresh(rule)
+    await _bump_policies_and_dispatch_sync(db)
     return _to_response(rule)
 
 
 @router.put("/{rule_id}", response_model=DomainRuleResponse)
-def update_domain_rule(
+async def update_domain_rule(
     rule_id: int,
     payload: DomainRuleUpdateRequest,
     request: Request,
@@ -325,11 +385,12 @@ def update_domain_rule(
     )
     db.commit()
     db.refresh(rule)
+    await _bump_policies_and_dispatch_sync(db)
     return _to_response(rule)
 
 
 @router.delete("/{rule_id}")
-def delete_domain_rule(
+async def delete_domain_rule(
     rule_id: int,
     request: Request,
     current_user: Annotated[User, Depends(get_current_parent)],
@@ -357,6 +418,7 @@ def delete_domain_rule(
     )
     db.delete(rule)
     db.commit()
+    await _bump_policies_and_dispatch_sync(db)
     return {
         "message": "Đã xóa luật tên miền.",
         "id": rule_id,
@@ -423,7 +485,7 @@ def seed_domains_from_file(
 
 
 @router.post("/seed", response_model=DomainSeedResponse)
-def seed_domain_rules(
+async def seed_domain_rules(
     request: Request,
     current_user: Annotated[User, Depends(get_current_parent)],
     db: Annotated[Session, Depends(get_db)],
@@ -441,6 +503,8 @@ def seed_domain_rules(
         ip_address=extract_client_ip(request),
     )
     db.commit()
+    if inserted > 0:
+        await _bump_policies_and_dispatch_sync(db)
     total = int(db.query(func.count(DomainRule.id)).scalar() or 0)
     return DomainSeedResponse(
         inserted=inserted,

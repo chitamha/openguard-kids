@@ -57,6 +57,8 @@ DEFAULT_SOCKET_POLL_TIMEOUT: float = 0.5
 DEFAULT_NEGATIVE_CACHE_TTL: int = 30
 DEFAULT_ERROR_CACHE_TTL: int = 5
 DEFAULT_MAX_TARGET_CACHE: int = 256
+DEFAULT_IPV6_HOST: str = "::1"
+DEFAULT_FALLBACK_PORT: int = 5354
 
 # 1. Danh sách Miễn chặn Vĩnh viễn (Nguyên tắc NT6 - đúng 7 miền bất biến)
 EMERGENCY_WHITELIST: frozenset[str] = frozenset(
@@ -208,6 +210,7 @@ class LocalDNSProxy:
         blacklist: Iterable[str] | None = None,
         whitelist: Iterable[str] | None = None,
         *,
+        host_v6: str | None = DEFAULT_IPV6_HOST,
         quota_limited: Iterable[str] | None = None,
         quota_exceeded: bool = False,
         schedule_limited: Iterable[str] | None = None,
@@ -253,9 +256,24 @@ class LocalDNSProxy:
         if max_blocked_events <= 0:
             raise ValueError("max_blocked_events must be a positive integer.")
 
+        cleaned_v6 = host_v6.strip() if host_v6 is not None else ""
+        if cleaned_v6:
+            try:
+                normalized_v6: str | None = str(
+                    ipaddress.IPv6Address(cleaned_v6)
+                )
+            except ValueError as err:
+                raise ValueError(
+                    f"Invalid IPv6 listen address: {host_v6!r}"
+                ) from err
+        else:
+            normalized_v6 = None
+
         self.host: str = host
+        self.host_v6: str | None = normalized_v6
         self.port: int = port
         self._bound_port: int = port
+        self._bound_port_v6: int | None = None
         self.upstream: str = upstream
         self.upstream_port: int = upstream_port
         self.upstream_timeout: float = float(upstream_timeout)
@@ -336,6 +354,11 @@ class LocalDNSProxy:
     def bound_port(self) -> int:
         """Trả về cổng UDP thực tế đang bind (hữu ích khi port=0)."""
         return self._bound_port
+
+    @property
+    def bound_port_v6(self) -> int | None:
+        """Trả về cổng UDP IPv6 thực tế đang bind (hoặc None nếu tắt)."""
+        return self._bound_port_v6
 
     @property
     def whitelist(self) -> frozenset[str]:
@@ -971,7 +994,7 @@ class LocalDNSProxy:
         self,
         sock: socket.socket,
         data: bytes,
-        addr: tuple[str, int],
+        addr: tuple[Any, ...],
     ) -> None:
         """Xử lý một gói UDP độc lập trong worker thread và gửi phản hồi."""
         try:
@@ -989,10 +1012,71 @@ class LocalDNSProxy:
                     "Không thể gửi phản hồi DNS tới %s: %s", addr, err
                 )
 
+    def _serve_socket_loop(
+        self,
+        sock: socket.socket,
+        executor: ThreadPoolExecutor,
+    ) -> None:
+        """Vòng lặp đọc gói UDP trên 1 socket và chịu lỗi WinError 10054."""
+        while not self._stop_event.is_set():
+            try:
+                data, addr = sock.recvfrom(4096)
+            except TimeoutError:
+                continue
+            except ConnectionResetError:
+                # Windows UDP ném WinError 10054 khi nhận ICMP Port
+                # Unreachable từ client đóng cổng sớm -> bỏ qua an toàn
+                logger.debug(
+                    "Bỏ qua ConnectionResetError (WinError 10054)."
+                )
+                continue
+            except OSError as err:
+                logger.warning("Lỗi đọc UDP socket: %s", err)
+                continue
+            executor.submit(self._serve_datagram, sock, data, addr)
+
+    def _serve_ipv6_worker(
+        self,
+        host_v6: str,
+        port: int,
+        executor: ThreadPoolExecutor,
+        ready_evt: threading.Event,
+    ) -> None:
+        """Mở socket UDP IPv6 [::1]:port và phục vụ song song với IPv4."""
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as v6_sock:
+                v6_sock.setsockopt(
+                    socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1
+                )
+                v6_sock.bind((host_v6, port))
+                v6_name = v6_sock.getsockname()
+                self._bound_port_v6 = (
+                    int(v6_name[1])
+                    if isinstance(v6_name, tuple) and len(v6_name) >= 2
+                    else port
+                )
+                v6_sock.settimeout(DEFAULT_SOCKET_POLL_TIMEOUT)
+                ready_evt.set()
+                self._serve_socket_loop(v6_sock, executor)
+        except OSError as err:
+            logger.warning(
+                "Không thể bind DNS IPv6 tại [%s]:%d (%s); "
+                "tiếp tục lắng nghe trên IPv4 %s:%d.",
+                host_v6,
+                port,
+                err,
+                self.host,
+                port,
+            )
+        finally:
+            ready_evt.set()
+
     def start(self) -> None:
-        """Khởi động vòng lặp UDP đa luồng và chịu lỗi WinError 10054."""
+        """Khởi động vòng lặp UDP IPv4 + IPv6 đa luồng chịu WinError 10054."""
         self._stop_event.clear()
         self._ready_event.clear()
+        self._bound_port_v6 = None
+        v6_thread: threading.Thread | None = None
         with (
             socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock,
             ThreadPoolExecutor(max_workers=self.max_workers) as executor,
@@ -1006,11 +1090,34 @@ class LocalDNSProxy:
                     else self.port
                 )
                 sock.settimeout(DEFAULT_SOCKET_POLL_TIMEOUT)
+
+                if self.host_v6 is not None:
+                    v6_ready = threading.Event()
+                    v6_thread = threading.Thread(
+                        target=self._serve_ipv6_worker,
+                        args=(
+                            self.host_v6,
+                            self._bound_port,
+                            executor,
+                            v6_ready,
+                        ),
+                        name="OGK-DNSProxy-IPv6",
+                        daemon=True,
+                    )
+                    v6_thread.start()
+                    v6_ready.wait(timeout=1.0)
+
                 self._ready_event.set()
+                v6_suffix = (
+                    f" & [{self.host_v6}]:{self._bound_port_v6}"
+                    if self._bound_port_v6 is not None
+                    else ""
+                )
                 logger.info(
-                    "OpenGuard Kids DNS Proxy đang lắng nghe tại UDP %s:%d",
+                    "OpenGuard Kids DNS Proxy đang lắng nghe tại UDP %s:%d%s",
                     self.host,
                     self._bound_port,
+                    v6_suffix,
                 )
                 logger.info(
                     "Upstream: %s:%d | Whitelist NT6: %d | Blacklist: %d",
@@ -1019,34 +1126,26 @@ class LocalDNSProxy:
                     len(self.whitelist),
                     len(self.blacklist),
                 )
-                while not self._stop_event.is_set():
-                    try:
-                        data, addr = sock.recvfrom(4096)
-                    except TimeoutError:
-                        continue
-                    except ConnectionResetError:
-                        # Windows UDP ném WinError 10054 khi nhận ICMP Port
-                        # Unreachable từ client đóng cổng sớm -> bỏ qua an toàn
-                        logger.debug(
-                            "Bỏ qua ConnectionResetError (WinError 10054)."
-                        )
-                        continue
-                    except OSError as err:
-                        logger.warning("Lỗi đọc UDP socket: %s", err)
-                        continue
-                    executor.submit(self._serve_datagram, sock, data, addr)
+                self._serve_socket_loop(sock, executor)
             except KeyboardInterrupt:
                 logger.info(
                     "Nhận tín hiệu dừng (Ctrl+C). Đang đóng DNS Proxy..."
                 )
-            except PermissionError:
+            except PermissionError as err:
                 logger.error(
-                    "Không có quyền bind cổng %d! Trên Windows, hãy chạy "
-                    "bằng Run as Administrator hoặc dùng cổng 5353.",
+                    "Không thể bind cổng %d (%s)! Cổng 53 cần quyền "
+                    "Administrator; cổng 5353 thường bị mDNS chiếm — "
+                    "hãy chạy Run as Administrator hoặc dùng --port %d.",
                     self.port,
+                    err,
+                    DEFAULT_FALLBACK_PORT,
                 )
                 raise
             finally:
+                self._stop_event.set()
+                if v6_thread is not None:
+                    v6_thread.join(timeout=2.0)
+                self._bound_port_v6 = None
                 self._ready_event.clear()
                 logger.info("Socket DNS Proxy đã được giải phóng an toàn.")
 
@@ -1067,10 +1166,23 @@ def main() -> None:
         help="Địa chỉ IP lắng nghe (mặc định 127.0.0.1)",
     )
     parser.add_argument(
+        "--host-v6",
+        default=DEFAULT_IPV6_HOST,
+        help="Địa chỉ IPv6 lắng nghe song song (mặc định ::1)",
+    )
+    parser.add_argument(
+        "--no-ipv6",
+        action="store_true",
+        help="Tắt socket IPv6 [::1], chỉ lắng nghe IPv4",
+    )
+    parser.add_argument(
         "--port",
         type=int,
         default=53,
-        help="Cổng UDP lắng nghe (mặc định 53, dự phòng 5353)",
+        help=(
+            f"Cổng UDP lắng nghe (mặc định 53, dự phòng "
+            f"{DEFAULT_FALLBACK_PORT})"
+        ),
     )
     parser.add_argument(
         "--upstream",
@@ -1086,6 +1198,7 @@ def main() -> None:
 
     proxy = LocalDNSProxy(
         host=args.host,
+        host_v6=None if args.no_ipv6 else args.host_v6,
         port=args.port,
         upstream=args.upstream,
         safesearch_enabled=not args.no_safesearch,
@@ -1094,8 +1207,13 @@ def main() -> None:
         proxy.start()
     except PermissionError:
         if args.port == 53:
-            logger.warning("Thử chuyển sang cổng dự phòng 5353...")
-            proxy.port = 5353
+            logger.warning(
+                "Không thể bind cổng 53 -> chuyển sang cổng dự phòng %d "
+                "(để nghe cổng 53 chuẩn cho nslookup/Wireshark, hãy chạy "
+                "PowerShell bằng Run as Administrator).",
+                DEFAULT_FALLBACK_PORT,
+            )
+            proxy.port = DEFAULT_FALLBACK_PORT
             proxy.start()
         else:
             sys.exit(1)

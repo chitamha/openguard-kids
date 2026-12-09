@@ -83,6 +83,12 @@ def build_policy_signing_payload(policy: Mapping[str, Any]) -> dict[str, Any]:
         "blocked_app_hashes": [
             str(item) for item in policy.get("blocked_app_hashes", [])
         ],
+        "blocked_domains": [
+            str(item) for item in policy.get("blocked_domains", [])
+        ],
+        "whitelist_domains": [
+            str(item) for item in policy.get("whitelist_domains", [])
+        ],
         "safesearch_enforced": bool(policy["safesearch_enforced"]),
     }
 

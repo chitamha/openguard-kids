@@ -462,3 +462,26 @@ def verify_websocket_tls_pin(
     ):
         return None
     return verify_ssl_object_spki(ssl_obj, tls_config.pinned_spki_sha256)
+
+
+def build_pinned_ws_connection_class(
+    tls_config: TlsPinningConfig,
+    *,
+    base_cls: type[Any] | None = None,
+) -> type[Any]:
+    """Tạo ClientConnection kiểm định SPKI TRƯỚC khi gửi header HTTP."""
+    if base_cls is None:
+        from websockets.asyncio.client import ClientConnection
+
+        parent_cls: type[Any] = ClientConnection
+    else:
+        parent_cls = base_cls
+
+    class PinnedWSConnection(parent_cls):  # type: ignore[valid-type,misc]
+        """Xác minh SPKI pin sau TLS handshake, trước HTTP Upgrade."""
+
+        async def handshake(self, *args: Any, **kwargs: Any) -> Any:
+            verify_websocket_tls_pin(self, tls_config)
+            return await super().handshake(*args, **kwargs)
+
+    return PinnedWSConnection
