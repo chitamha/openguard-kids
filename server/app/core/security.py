@@ -178,6 +178,20 @@ def verify_hmac_sha256(
     return hmac.compare_digest(expected, signature.strip().lower())
 
 
+def derive_child_hmac_secret(
+    child_id: int,
+    secret_key: str | None = None,
+) -> str:
+    """Dẫn xuất khóa HMAC-SHA256 riêng cho hồ sơ trẻ (không lộ SECRET_KEY)."""
+    base_key = settings.SECRET_KEY if secret_key is None else secret_key
+    if not base_key:
+        raise ValueError("HMAC master secret key must not be empty.")
+    context = f"ogk-policy-hmac-v1:child:{child_id}".encode("utf-8")
+    return hmac.new(
+        base_key.encode("utf-8"), context, hashlib.sha256
+    ).hexdigest()
+
+
 _HEX_CHARS = frozenset("0123456789abcdef")
 
 
@@ -208,21 +222,42 @@ def _parse_ip_candidate(raw: str) -> str | None:
         return None
 
 
-def extract_client_ip(request: Request) -> str:
-    """Lấy IP thực từ X-Forwarded-For hoặc X-Real-IP sau Reverse Proxy."""
-    if settings.TRUST_PROXY_HEADERS:
-        forwarded_for = request.headers.get("x-forwarded-for", "")
-        if forwarded_for:
-            for part in forwarded_for.split(","):
-                parsed = _parse_ip_candidate(part)
-                if parsed is not None:
-                    return parsed
+_INTERNAL_PROXY_NETS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+)
 
+
+def _is_internal_proxy_ip(ip_str: str) -> bool:
+    addr = ipaddress.ip_address(ip_str)
+    return any(addr in net for net in _INTERNAL_PROXY_NETS)
+
+
+def extract_client_ip(request: Request) -> str:
+    """Lấy IP thực sau Reverse Proxy (ưu tiên X-Real-IP, chống giả mạo XFF)."""
+    if settings.TRUST_PROXY_HEADERS:
         real_ip = request.headers.get("x-real-ip", "")
         if real_ip:
-            parsed = _parse_ip_candidate(real_ip)
-            if parsed is not None:
-                return parsed
+            parsed_real = _parse_ip_candidate(real_ip)
+            if parsed_real is not None:
+                return parsed_real
+
+        forwarded_for = request.headers.get("x-forwarded-for", "")
+        if forwarded_for:
+            valid_ips: list[str] = []
+            for part in forwarded_for.split(","):
+                parsed_xff = _parse_ip_candidate(part)
+                if parsed_xff is not None:
+                    valid_ips.append(parsed_xff)
+            for candidate in reversed(valid_ips):
+                if not _is_internal_proxy_ip(candidate):
+                    return candidate
+            if valid_ips:
+                return valid_ips[-1]
 
     if request.client is not None and request.client.host:
         parsed = _parse_ip_candidate(request.client.host)

@@ -305,6 +305,9 @@
                         ' (Server phát: ' + data.dispatch_latency_ms + 'ms)';
                 },
                 onAgentAck: (ack) => {
+                    if (deviceSelect.value && ack.device_id && ack.device_id !== deviceSelect.value) {
+                        return;
+                    }
                     const el = document.getElementById('command-latency-metric');
                     el.textContent = 'Độ trễ Agent (' + ack.device_id + '): ' +
                         ack.execution_latency_ms + 'ms (' + ack.status + ')';
@@ -465,11 +468,20 @@
         });
     }
 
+    function hidePinResultBox() {
+        if (pinCountdownTimer) {
+            clearInterval(pinCountdownTimer);
+            pinCountdownTimer = null;
+        }
+        document.getElementById('pin-result-box').classList.add('hidden');
+    }
+
     async function loadChildWorkspace(childId) {
         if (!childId) {
             return;
         }
         currentChildId = Number(childId);
+        hidePinResultBox();
         document.getElementById('erase-confirm-box').classList.add('hidden');
         const [devRes, polRes, evRes, auditRes] = await Promise.all([
             apiFetch('/api/v1/enroll/devices?child_id=' + currentChildId),
@@ -506,6 +518,7 @@
             opt.value = '';
             opt.textContent = '-- Chưa có hồ sơ --';
             childSelect.appendChild(opt);
+            hidePinResultBox();
             workspaceGrid.classList.add('hidden');
             emptyChildState.classList.remove('hidden');
             initWebSocketClient(null);

@@ -41,6 +41,7 @@ from server.app.core.security import (
     create_access_token,
     create_refresh_token,
     decode_token,
+    derive_child_hmac_secret,
     extract_client_ip,
     normalize_sha256_hex,
 )
@@ -123,7 +124,7 @@ class EnrollPairRequest(BaseModel):
 
 
 class EnrollPairResponse(BaseModel):
-    """Thông tin thiết bị đã ghép đôi và cặp token JWT dành riêng cho Agent."""
+    """Thông tin thiết bị đã ghép đôi, cặp JWT và khóa HMAC riêng cho Agent."""
 
     device_id: str
     child_id: int
@@ -131,6 +132,7 @@ class EnrollPairResponse(BaseModel):
     os_version: str
     access_token: str
     refresh_token: str
+    hmac_secret: str
     token_type: str = "bearer"
     expires_in: int
     policy_version: int
@@ -144,12 +146,13 @@ class DeviceRefreshRequest(BaseModel):
 
 
 class DeviceRefreshResponse(BaseModel):
-    """Phản hồi cấp lại cặp JWT token cho thiết bị."""
+    """Phản hồi cấp lại cặp JWT token và khóa HMAC cho thiết bị."""
 
     device_id: str
     child_id: int
     access_token: str
     refresh_token: str
+    hmac_secret: str
     token_type: str = "bearer"
     expires_in: int
 
@@ -422,6 +425,7 @@ def pair_device(
         os_version=device.os_version,
         access_token=access_token,
         refresh_token=refresh_token,
+        hmac_secret=derive_child_hmac_secret(device.child_id),
         token_type="bearer",
         expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         policy_version=policy.version,
@@ -477,6 +481,7 @@ def refresh_device_tokens(
         child_id=device.child_id,
         access_token=access_token,
         refresh_token=refresh_token,
+        hmac_secret=derive_child_hmac_secret(device.child_id),
         token_type="bearer",
         expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     )

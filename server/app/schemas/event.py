@@ -26,6 +26,8 @@ ALLOWED_EVENT_TYPES: frozenset[str] = frozenset(
         "app_blocked",
         "web_blocked",
         "web_usage",
+        "screen_locked",
+        "clock_tampered",
     }
 )
 WEB_EVENT_TYPES: frozenset[str] = frozenset({"web_blocked", "web_usage"})
@@ -57,7 +59,10 @@ _FQDN_PATTERN = re.compile(
     r"^(?=.{1,253}$)(?!-)[A-Za-z0-9-]{1,63}(?<!-)"
     r"(\.[A-Za-z0-9-]{1,63})+$"
 )
-_BINARY_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$")
+_BINARY_NAME_PATTERN = re.compile(
+    r"^[\w(\[][\w.+()\[\]~!$',%-]{0,254}$",
+    re.UNICODE,
+)
 
 
 def _scan_forbidden_nt2_keys(value: Any) -> None:

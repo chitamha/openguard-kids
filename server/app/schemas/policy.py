@@ -102,6 +102,8 @@ def build_policy_signing_payload(
     schedule_matrix: str,
     blocked_app_hashes: list[str],
     safesearch_enforced: bool,
+    blocked_domains: list[str] | None = None,
+    whitelist_domains: list[str] | None = None,
 ) -> dict[str, Any]:
     """Tạo cấu trúc dữ liệu chuẩn để ký và xác minh HMAC-SHA256."""
     return {
@@ -111,6 +113,12 @@ def build_policy_signing_payload(
         "weekend_limit_minutes": weekend_limit_minutes,
         "schedule_matrix": schedule_matrix,
         "blocked_app_hashes": list(blocked_app_hashes),
+        "blocked_domains": (
+            list(blocked_domains) if blocked_domains is not None else []
+        ),
+        "whitelist_domains": (
+            list(whitelist_domains) if whitelist_domains is not None else []
+        ),
         "safesearch_enforced": safesearch_enforced,
     }
 
