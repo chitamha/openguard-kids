@@ -99,6 +99,28 @@ def _utc_now_iso() -> str:
     )
 
 
+def _read_server_url_from_config(
+    config_path: str | Path | None = None,
+) -> str:
+    """Đọc trường server_url thuần từ config.json khi chưa đặt biến ENV."""
+    path = (
+        Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData"))
+        / "OpenGuardKids"
+        / "config.json"
+        if config_path is None
+        else Path(config_path)
+    )
+    if not path.is_file():
+        return ""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    return str(data.get("server_url") or "").strip()
+
+
 def _parse_server_exempt(
     server_url: str | None,
 ) -> tuple[str | None, str | None]:
@@ -192,6 +214,7 @@ class LocalDNSProxy:
         schedule_restricted: bool = False,
         server_url: str | None = None,
         auto_whitelist_server: bool = True,
+        config_path: str | Path | None = None,
         upstream_port: int = 53,
         upstream_timeout: float = DEFAULT_UPSTREAM_TIMEOUT,
         doh_blocker: DoHBlocker | None = None,
@@ -262,6 +285,7 @@ class LocalDNSProxy:
             if server_url is not None
             else (
                 os.environ.get("OGK_SERVER_URL", "").strip()
+                or _read_server_url_from_config(config_path)
                 if auto_whitelist_server
                 else ""
             )

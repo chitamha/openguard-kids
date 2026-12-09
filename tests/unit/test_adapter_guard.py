@@ -30,6 +30,7 @@ from agent.network.dns_proxy import (
     EMERGENCY_WHITELIST,
     LocalDNSProxy,
     _parse_server_exempt,
+    _read_server_url_from_config,
     _recv_exact,
 )
 from agent.network.safesearch import (
@@ -38,6 +39,7 @@ from agent.network.safesearch import (
 )
 from agent.network.windows_enforcer import (
     DEFAULT_LOCAL_DNS_V4,
+    DEFAULT_LOCAL_DNS_V6,
     DOH_REGISTRY_POLICIES,
     WindowsNetworkEnforcer,
     build_firewall_add_commands,
@@ -45,10 +47,13 @@ from agent.network.windows_enforcer import (
     build_registry_disable_doh_commands,
     build_registry_rollback_commands,
     build_reset_dns_dhcp_command,
+    build_reset_dns_v6_dhcp_command,
     build_set_dns_command,
+    build_set_dns_v6_command,
     extract_exempt_ips,
     parse_active_adapters,
     parse_ipv4_dns_servers,
+    parse_ipv6_dns_servers,
     validate_adapter_name,
 )
 from scripts import generate_pdf as pdf_mod
@@ -194,20 +199,41 @@ def test_windows_enforcer_helpers_and_commands() -> None:
     )
     assert parse_ipv4_dns_servers(dns_text) == ["8.8.8.8", "1.1.1.1"]
 
+    dns_v6_text = (
+        'Configuration for interface "Wi-Fi"\n'
+        "    DNS servers configured through DHCP: 2001:4860:4860::8888\n"
+        "                                         fe80::1%12\n"
+        "                                         gggg::1\n"
+        "                                         2001:4860:4860::8888\n"
+    )
+    assert parse_ipv6_dns_servers(dns_v6_text) == [
+        "2001:4860:4860::8888",
+        "fe80::1",
+    ]
+
     set_cmd = build_set_dns_command("Wi-Fi", DEFAULT_LOCAL_DNS_V4)
     assert "name=Wi-Fi" in set_cmd and "address=127.0.0.1" in set_cmd
+    set_v6_cmd = build_set_dns_v6_command("Wi-Fi", DEFAULT_LOCAL_DNS_V6)
+    assert "ipv6" in set_v6_cmd and "address=::1" in set_v6_cmd
     reset_cmd = build_reset_dns_dhcp_command("Wi-Fi")
     assert "source=dhcp" in reset_cmd
+    reset_v6_cmd = build_reset_dns_v6_dhcp_command("Wi-Fi")
+    assert "ipv6" in reset_v6_cmd and "source=dhcp" in reset_v6_cmd
 
     fw_cmds = build_firewall_add_commands(
-        ["1.1.1.1", "8.8.8.8"], exempt_ips=["1.1.1.1"]
+        ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"],
+        exempt_ips=["1.1.1.1"],
     )
-    assert len(fw_cmds) == 3
-    assert all("remoteip=8.8.8.8" in cmd for cmd in fw_cmds)
+    assert len(fw_cmds) == 6
+    v4_cmds = [c for c in fw_cmds if any(a.endswith("-IPv4") for a in c)]
+    v6_cmds = [c for c in fw_cmds if any(a.endswith("-IPv6") for a in c)]
+    assert len(v4_cmds) == 3 and len(v6_cmds) == 3
+    assert all("remoteip=8.8.8.8" in cmd for cmd in v4_cmds)
+    assert all("remoteip=2606:4700:4700::1111" in cmd for cmd in v6_cmds)
     assert (
         build_firewall_add_commands(["1.1.1.1"], exempt_ips=["1.1.1.1"]) == []
     )
-    assert len(build_firewall_delete_commands()) == 3
+    assert len(build_firewall_delete_commands()) == 9
     assert len(build_registry_disable_doh_commands()) == len(
         DOH_REGISTRY_POLICIES
     )
@@ -223,9 +249,11 @@ def test_windows_enforcer_apply_rollback_and_errors() -> None:
 
     posix_enf = WindowsNetworkEnforcer(os_name="posix", server_url="8.8.8.8")
     assert posix_enf.dns_ip == "127.0.0.1"
+    assert posix_enf.dns_ip_v6 == "::1"
     assert posix_enf.exempt_ips == frozenset({"8.8.8.8"})
     assert posix_enf.list_active_adapters() == []
     assert posix_enf.get_adapter_dns_servers("Wi-Fi") == []
+    assert posix_enf.get_adapter_dns_v6_servers("Wi-Fi") == []
     assert posix_enf.flush_dns_cache().ok is False
 
     seen_cmds: list[list[str]] = []
@@ -244,6 +272,13 @@ def test_windows_enforcer_apply_rollback_and_errors() -> None:
             return _fake_proc(
                 0, "    Statically Configured DNS Servers: 127.0.0.1\n"
             )
+        if (
+            cmd[:4] == ["netsh", "interface", "ipv6", "show"]
+            and cmd[4] == "dnsservers"
+        ):
+            return _fake_proc(
+                0, "    Statically Configured DNS Servers: ::1\n"
+            )
         return _fake_proc(0, "Ok.")
 
     win_enf = WindowsNetworkEnforcer(
@@ -254,6 +289,7 @@ def test_windows_enforcer_apply_rollback_and_errors() -> None:
     )
     assert win_enf.list_active_adapters() == ["Wi-Fi"]
     assert win_enf.get_adapter_dns_servers("Wi-Fi") == ["127.0.0.1"]
+    assert win_enf.get_adapter_dns_v6_servers("Wi-Fi") == ["::1"]
 
     applied = win_enf.apply_all()
     assert applied.ok is True
@@ -293,6 +329,7 @@ def test_adapter_guard_snapback_sla_loop_and_background() -> None:
     assert default_guard.poll_interval_sec == 2.0
 
     dns_state: dict[str, list[str]] = {"Wi-Fi": ["127.0.0.1"]}
+    dns_v6_state: dict[str, list[str]] = {"Wi-Fi": []}
     fail_set = {"value": False}
     flushed = {"count": 0}
 
@@ -301,17 +338,24 @@ def test_adapter_guard_snapback_sla_loop_and_background() -> None:
             return _fake_proc(0, " 10 25 1500 connected Wi-Fi\n")
         if cmd[:5] == ["netsh", "interface", "ipv4", "show", "dnsservers"]:
             return _fake_proc(0, "\n".join(dns_state["Wi-Fi"]))
+        if cmd[:5] == ["netsh", "interface", "ipv6", "show", "dnsservers"]:
+            return _fake_proc(0, "\n".join(dns_v6_state["Wi-Fi"]))
         if cmd[:5] == ["netsh", "interface", "ipv4", "set", "dnsservers"]:
             if fail_set["value"]:
                 return _fake_proc(1, stderr="Access is denied.")
             dns_state["Wi-Fi"] = ["127.0.0.1"]
+            return _fake_proc(0, "Ok.")
+        if cmd[:5] == ["netsh", "interface", "ipv6", "set", "dnsservers"]:
+            if fail_set["value"]:
+                return _fake_proc(1, stderr="IPv6 access denied.")
+            dns_v6_state["Wi-Fi"] = ["::1"]
             return _fake_proc(0, "Ok.")
         assert cmd == ["ipconfig", "/flushdns"]
         flushed["count"] += 1
         return _fake_proc(0, "Flushed")
 
     enforcer = WindowsNetworkEnforcer(runner=_runner, os_name="nt")
-    ticks = iter([10.0, 10.12, 20.0, 20.05, 30.0, 36.0])
+    ticks = iter([10.0, 10.12, 15.0, 15.04, 20.0, 20.05, 30.0, 36.0])
     events: list[AdapterCheckRecord] = []
 
     guard = AdapterGuard(
@@ -323,6 +367,10 @@ def test_adapter_guard_snapback_sla_loop_and_background() -> None:
     )
     assert guard.is_dns_compliant(["127.0.0.1"]) is True
     assert guard.is_dns_compliant(["127.0.0.1", "8.8.8.8"]) is False
+    assert guard.is_ipv6_dns_compliant([]) is True
+    assert guard.is_ipv6_dns_compliant(["0:0:0:0:0:0:0:1"]) is True
+    assert guard.is_ipv6_dns_compliant(["2001:4860:4860::8888"]) is False
+    assert guard.is_ipv6_dns_compliant(["not-ipv6"]) is False
 
     # 1. Bình thường -> không tamper
     ok_records = guard.check_once()
@@ -347,14 +395,25 @@ def test_adapter_guard_snapback_sla_loop_and_background() -> None:
     assert ev_payload["subject"] == "network_adapter"
     assert len(events) == 1
 
-    # 3. Khi netsh lỗi (thiếu quyền Admin) -> restored=False
+    # 2b. Trẻ đổi DNS IPv6 sang 2001:4860:4860::8888 -> giật lại ::1
+    dns_v6_state["Wi-Fi"] = ["2001:4860:4860::8888"]
+    v6_rec = guard.check_adapter("Wi-Fi")
+    assert v6_rec.tampered is True and v6_rec.restored is True
+    assert dns_v6_state["Wi-Fi"] == ["::1"]
+    assert v6_rec.recovery_ms == pytest.approx(40.0)
+    assert guard.check_adapter("Wi-Fi").tampered is False
+
+    # 3. Khi netsh lỗi (thiếu quyền Admin) -> restored=False (IPv4 & IPv6)
     dns_state["Wi-Fi"] = ["9.9.9.9"]
+    dns_v6_state["Wi-Fi"] = ["2620:fe::fe"]
     fail_set["value"] = True
     failed_rec = guard.check_adapter("Wi-Fi")
     assert failed_rec.tampered is True
     assert failed_rec.restored is False
     assert failed_rec.within_sla is False
     assert "Access is denied" in failed_rec.error
+    assert "IPv6 access denied" in failed_rec.error
+    dns_v6_state["Wi-Fi"] = ["::1"]
 
     # 4. Fixed adapters + callback lỗi không làm sập guard + vượt SLA
     fail_set["value"] = False
@@ -401,11 +460,14 @@ def test_setup_dns_ps1_rules_and_ps51_compat() -> None:
     assert "Apply" in script and "Rollback" in script and "Status" in script
     assert "@(Get-TargetAdapters)" in script
     assert "PSObject.Properties.Name" in script
+    assert 'Suffix = "IPv4"' in script and 'Suffix = "IPv6"' in script
+    assert "IPv4, IPv6" in script
     assert " ? " not in script  # Không dùng toán tử 3 ngôi PS7
 
 
 def test_dns_proxy_tv2_patches_and_200_plus_seeds(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """Kiểm thử toàn bộ bản vá 02/12: 7 NT6, schedule, FORMERR, ::, TC=1."""
     # 1. Đúng 7 miền NT6 bất biến
@@ -482,6 +544,27 @@ def test_dns_proxy_tv2_patches_and_200_plus_seeds(
         auto_whitelist_server=False, resolve_safesearch_target=False
     )
     assert no_auto.server_exempt_domains == frozenset()
+
+    # Fallback đọc server_url từ config.json khi chưa có biến OGK_SERVER_URL
+    missing_cfg = tmp_path / "missing_cfg.json"
+    assert _read_server_url_from_config(missing_cfg) == ""
+    bad_json_cfg = tmp_path / "bad.json"
+    bad_json_cfg.write_text("{broken", encoding="utf-8")
+    assert _read_server_url_from_config(bad_json_cfg) == ""
+    list_json_cfg = tmp_path / "list.json"
+    list_json_cfg.write_text('["not-dict"]', encoding="utf-8")
+    assert _read_server_url_from_config(list_json_cfg) == ""
+    valid_cfg = tmp_path / "config.json"
+    valid_cfg.write_text(
+        json.dumps({"server_url": "https://cfg.ogk.vn"}), encoding="utf-8"
+    )
+    cfg_proxy = LocalDNSProxy(
+        blacklist=["cfg.ogk.vn"],
+        config_path=valid_cfg,
+        resolve_safesearch_target=False,
+    )
+    assert cfg_proxy.server_exempt_domains == frozenset({"cfg.ogk.vn"})
+    assert cfg_proxy.is_blocked("cfg.ogk.vn") is False
 
     # 4. Hỗ trợ ALLOW_WITH_SCHEDULE từ seed
     sched_proxy = LocalDNSProxy.from_seed_file(

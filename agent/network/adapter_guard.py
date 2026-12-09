@@ -13,6 +13,7 @@ Tuân thủ:
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import threading
 import time
@@ -22,6 +23,7 @@ from datetime import UTC, datetime
 
 from agent.network.windows_enforcer import (
     DEFAULT_LOCAL_DNS_V4,
+    DEFAULT_LOCAL_DNS_V6,
     WindowsNetworkEnforcer,
 )
 
@@ -73,6 +75,8 @@ class AdapterGuard:
         enforcer: WindowsNetworkEnforcer | None = None,
         *,
         expected_dns: str = DEFAULT_LOCAL_DNS_V4,
+        expected_dns_v6: str = DEFAULT_LOCAL_DNS_V6,
+        monitor_ipv6: bool = True,
         adapters: Iterable[str] | None = None,
         poll_interval_sec: float = DEFAULT_POLL_INTERVAL_SEC,
         sla_ms: float = MAX_RECOVERY_SLA_MS,
@@ -80,18 +84,24 @@ class AdapterGuard:
         clock: Callable[[], float] = time.perf_counter,
         on_tamper: Callable[[AdapterCheckRecord], None] | None = None,
     ) -> None:
-        """Khởi tạo bộ giám sát DNS adapter với SLA mặc định 5000ms."""
+        """Khởi tạo bộ giám sát DNS adapter (IPv4/IPv6) SLA mặc định 5000ms."""
         if poll_interval_sec <= 0:
             raise ValueError("poll_interval_sec must be positive.")
         if sla_ms <= 0:
             raise ValueError("sla_ms must be positive.")
 
         self._enforcer = (
-            WindowsNetworkEnforcer(dns_ip=expected_dns)
+            WindowsNetworkEnforcer(
+                dns_ip=expected_dns, dns_ip_v6=expected_dns_v6
+            )
             if enforcer is None
             else enforcer
         )
         self._expected_dns = expected_dns.strip()
+        self._expected_dns_v6 = str(
+            ipaddress.IPv6Address(expected_dns_v6.strip())
+        )
+        self._monitor_ipv6 = bool(monitor_ipv6)
         self._fixed_adapters: tuple[str, ...] | None = (
             tuple(adapters) if adapters is not None else None
         )
@@ -143,9 +153,20 @@ class AdapterGuard:
             return self._thread is not None and self._thread.is_alive()
 
     def is_dns_compliant(self, observed_dns: Iterable[str]) -> bool:
-        """Hợp lệ khi và chỉ khi DNS duy nhất của adapter là expected_dns."""
+        """Hợp lệ khi và chỉ khi DNS IPv4 duy nhất là expected_dns."""
         items = [ip.strip() for ip in observed_dns if ip.strip()]
         return items == [self._expected_dns]
+
+    def is_ipv6_dns_compliant(self, observed_dns_v6: Iterable[str]) -> bool:
+        """Hợp lệ khi không có DNS IPv6 ngoài (rỗng hoặc chỉ expected_v6)."""
+        items = [ip.strip() for ip in observed_dns_v6 if ip.strip()]
+        if not items:
+            return True
+        try:
+            normalized = [str(ipaddress.IPv6Address(ip)) for ip in items]
+        except ValueError:
+            return False
+        return normalized == [self._expected_dns_v6]
 
     def _target_adapters(self) -> list[str]:
         if self._fixed_adapters is not None:
@@ -153,9 +174,23 @@ class AdapterGuard:
         return self._enforcer.list_active_adapters()
 
     def check_adapter(self, adapter_name: str) -> AdapterCheckRecord:
-        """Kiểm tra 1 card mạng; nếu sai DNS thì giật lại ngay về 127.0.0.1."""
-        observed = tuple(self._enforcer.get_adapter_dns_servers(adapter_name))
-        if self.is_dns_compliant(observed):
+        """Kiểm tra IPv4/IPv6 DNS; nếu sai thì giật ngay về 127.0.0.1 / ::1."""
+        observed_v4 = tuple(
+            self._enforcer.get_adapter_dns_servers(adapter_name)
+        )
+        observed_v6 = (
+            tuple(self._enforcer.get_adapter_dns_v6_servers(adapter_name))
+            if self._monitor_ipv6
+            else ()
+        )
+        v4_ok = self.is_dns_compliant(observed_v4)
+        v6_ok = (
+            self.is_ipv6_dns_compliant(observed_v6)
+            if self._monitor_ipv6
+            else True
+        )
+        observed = observed_v4 + observed_v6
+        if v4_ok and v6_ok:
             return AdapterCheckRecord(
                 adapter_name=adapter_name,
                 observed_dns=observed,
@@ -168,26 +203,38 @@ class AdapterGuard:
             )
 
         start = float(self._clock())
-        set_res = self._enforcer.set_adapter_dns(adapter_name)
-        if set_res.ok and self._flush_on_restore:
+        restore_results = []
+        if not v4_ok:
+            restore_results.append(
+                self._enforcer.set_adapter_dns(adapter_name)
+            )
+        if not v6_ok:
+            restore_results.append(
+                self._enforcer.set_adapter_dns_v6(adapter_name)
+            )
+        all_ok = all(res.ok for res in restore_results)
+        if all_ok and self._flush_on_restore:
             self._enforcer.flush_dns_cache()
         recovery_ms = max(0.0, round((float(self._clock()) - start) * 1000, 3))
-        within_sla = set_res.ok and recovery_ms <= self._sla_ms
+        within_sla = all_ok and recovery_ms <= self._sla_ms
+        err_text = "; ".join(
+            res.output for res in restore_results if not res.ok and res.output
+        )
 
         record = AdapterCheckRecord(
             adapter_name=adapter_name,
             observed_dns=observed,
             expected_dns=self._expected_dns,
             tampered=True,
-            restored=set_res.ok,
+            restored=all_ok,
             recovery_ms=recovery_ms,
             within_sla=within_sla,
             timestamp=_utc_now_iso(),
-            error="" if set_res.ok else set_res.output,
+            error="" if all_ok else err_text,
         )
         with self._lock:
             self._tamper_count += 1
-            if set_res.ok:
+            if all_ok:
                 self._restore_count += 1
             self._history.append(record)
 
@@ -195,7 +242,7 @@ class AdapterGuard:
             "DNS tamper on '%s': observed=%s -> restored=%s in %.2fms",
             adapter_name,
             list(observed),
-            set_res.ok,
+            all_ok,
             recovery_ms,
         )
         if self._on_tamper is not None:

@@ -105,7 +105,15 @@ function Apply-Configuration {
     Write-Host "[2/4] Tao luat Windows Firewall chan DoH (TCP/UDP 443) & DoT (TCP 853)..."
     Remove-DoHFirewallRules
     $exemptIp = Get-ExemptServerIp -Url $ServerUrl
-    $blockedIps = @($DoHResolverIPs | Where-Object { $_ -ne $exemptIp })
+    $blockedIps = @(
+        $DoHResolverIPs | Where-Object {
+            $parsed = $null
+            $norm = if ([System.Net.IPAddress]::TryParse($_, [ref]$parsed)) { $parsed.IPAddressToString } else { $_ }
+            $norm -ne $exemptIp
+        }
+    )
+    $blockedV4 = @($blockedIps | Where-Object { $_ -notmatch ":" })
+    $blockedV6 = @($blockedIps | Where-Object { $_ -match ":" })
     if ($exemptIp) {
         Write-Host "      Mien tru IP Cloud VPS: $exemptIp"
     }
@@ -115,17 +123,26 @@ function Apply-Configuration {
         @{ Protocol = "UDP"; Port = "443" },
         @{ Protocol = "TCP"; Port = "853" }
     )
+    $familyGroups = @(
+        @{ Suffix = "IPv4"; Addresses = $blockedV4 },
+        @{ Suffix = "IPv6"; Addresses = $blockedV6 }
+    )
     foreach ($spec in $portSpecs) {
-        $ruleName = "$RulePrefix-$($spec.Protocol)-$($spec.Port)"
-        New-NetFirewallRule `
-            -DisplayName $ruleName `
-            -Direction Outbound `
-            -Action Block `
-            -Protocol $spec.Protocol `
-            -RemotePort $spec.Port `
-            -RemoteAddress $blockedIps `
-            -Profile Any `
-            -Enabled True | Out-Null
+        foreach ($group in $familyGroups) {
+            if ($group.Addresses.Count -eq 0) {
+                continue
+            }
+            $ruleName = "$RulePrefix-$($spec.Protocol)-$($spec.Port)-$($group.Suffix)"
+            New-NetFirewallRule `
+                -DisplayName $ruleName `
+                -Direction Outbound `
+                -Action Block `
+                -Protocol $spec.Protocol `
+                -RemotePort $spec.Port `
+                -RemoteAddress $group.Addresses `
+                -Profile Any `
+                -Enabled True | Out-Null
+        }
     }
 
     Write-Host "[3/4] Cau hinh Registry tat DoH (Chrome, Edge, Firefox, Windows)..."
@@ -168,10 +185,10 @@ function Rollback-Configuration {
 }
 
 function Show-Status {
-    Write-Host "=== DNS Adapter hien hanh ==="
-    Get-DnsClientServerAddress -AddressFamily IPv4 |
+    Write-Host "=== DNS Adapter hien hanh (IPv4 & IPv6) ==="
+    Get-DnsClientServerAddress -AddressFamily IPv4, IPv6 |
         Where-Object { $_.ServerAddresses.Count -gt 0 } |
-        Select-Object InterfaceAlias, ServerAddresses |
+        Select-Object InterfaceAlias, AddressFamily, ServerAddresses |
         Format-Table -AutoSize
 
     Write-Host "=== Luat Firewall OpenGuard Kids ==="

@@ -25,6 +25,7 @@ import re
 import ssl
 from typing import Any, Literal
 
+import certifi
 import requests
 from requests.adapters import HTTPAdapter
 
@@ -174,6 +175,32 @@ def verify_ca_bundle_pins(
     return computed
 
 
+def find_pinned_root_certs_der(
+    expected_pins: Sequence[str],
+    *,
+    extra_pem_bundles: Sequence[str] = (),
+) -> list[bytes]:
+    """Tìm Root CA (DER) trong OS store/certifi khớp SPKI pin (Py 3.11+)."""
+    normalized = tuple(normalize_spki_pin(p) for p in expected_pins)
+    if not normalized:
+        return []
+    default_ctx = ssl.create_default_context()
+    raw_sources: list[bytes] = list(default_ctx.get_ca_certs(binary_form=True))
+    raw_sources.extend(pem_bundle_to_der_certs(certifi.contents()))
+    for pem_bundle in extra_pem_bundles:
+        raw_sources.extend(pem_bundle_to_der_certs(pem_bundle))
+
+    matched: list[bytes] = []
+    seen: set[bytes] = set()
+    for cert_der in raw_sources:
+        if cert_der in seen:
+            continue
+        seen.add(cert_der)
+        if _pin_in_expected(compute_spki_sha256_pin(cert_der), normalized):
+            matched.append(cert_der)
+    return matched
+
+
 def verify_peer_spki_pins(
     cert_chain_der: Sequence[bytes],
     expected_pins: Sequence[str],
@@ -311,6 +338,7 @@ class PinnedSSLContext(ssl.SSLContext):
 
     _pinned_spki: tuple[str, ...] = ()
     _verify_peer_pin: bool = False
+    _pinned_via_ca_store: bool = False
 
     def wrap_socket(
         self, sock: Any, *args: Any, **kwargs: Any
@@ -335,23 +363,38 @@ def build_ssl_context(config: TlsPinningConfig) -> PinnedSSLContext:
         ctx.verify_mode = ssl.CERT_NONE
         return ctx
 
+    pinned_via_ca_store = False
     if config.ca_bundle_path is not None:
         if config.pinned_spki_sha256 and config.pin_mode == "ca_or_peer":
             verify_ca_bundle_pins(
                 config.ca_bundle_path, config.pinned_spki_sha256
             )
+            pinned_via_ca_store = True
         if not os.path.isfile(config.ca_bundle_path):
             raise CertificatePinningError(
                 f"TLS CA bundle not found: {config.ca_bundle_path}"
             )
         ctx.load_verify_locations(cafile=config.ca_bundle_path)
+    elif config.pinned_spki_sha256 and config.pin_mode == "ca_or_peer":
+        matched_roots = find_pinned_root_certs_der(config.pinned_spki_sha256)
+        if matched_roots:
+            cadata = "\n".join(
+                ssl.DER_cert_to_PEM_cert(der) for der in matched_roots
+            )
+            ctx.load_verify_locations(cadata=cadata)
+            pinned_via_ca_store = True
+        else:
+            ctx.load_default_certs(ssl.Purpose.SERVER_AUTH)
     else:
         ctx.load_default_certs(ssl.Purpose.SERVER_AUTH)
 
     ctx.verify_mode = ssl.CERT_REQUIRED
     ctx.check_hostname = True
     ctx._pinned_spki = config.pinned_spki_sha256
-    ctx._verify_peer_pin = config.requires_peer_pin_check
+    ctx._pinned_via_ca_store = pinned_via_ca_store
+    ctx._verify_peer_pin = (
+        False if pinned_via_ca_store else config.requires_peer_pin_check
+    )
     return ctx
 
 
@@ -414,4 +457,8 @@ def verify_websocket_tls_pin(
         raise CertificatePinningError(
             "Unable to inspect SSL object on WSS connection for SPKI pinning."
         )
+    if getattr(
+        getattr(ssl_obj, "context", None), "_pinned_via_ca_store", False
+    ):
+        return None
     return verify_ssl_object_spki(ssl_obj, tls_config.pinned_spki_sha256)

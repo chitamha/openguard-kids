@@ -52,7 +52,10 @@ from agent.comm import (
     verify_peer_spki_pins,
     verify_websocket_tls_pin,
 )
-from agent.comm.tls_pinning import extract_peer_chain_der
+from agent.comm.tls_pinning import (
+    extract_peer_chain_der,
+    find_pinned_root_certs_der,
+)
 from agent.core.config import AgentConfig, AgentConfigManager
 from agent.storage.local_cache import LocalCache
 from server.app.api.v1.auth import login_rate_limiter
@@ -764,12 +767,39 @@ def test_tls_pinning_asn1_helpers_and_configs(tmp_path: Path) -> None:
     )
     assert extract_peer_chain_der(fake_ssl_empty_chain) == []
 
-    # Presets & from_env & build_ssl_context
+    # Presets & from_env & build_ssl_context (kể cả Root CA pin trên Py 3.11+)
+    assert find_pinned_root_certs_der([]) == []
+    ca_pem_text = ca_pem.read_text(encoding="utf-8")
+    custom_roots = find_pinned_root_certs_der(
+        [ca_pin], extra_pem_bundles=[ca_pem_text, ca_pem_text]
+    )
+    assert len(custom_roots) == 1
+    le_roots = find_pinned_root_certs_der(LETS_ENCRYPT_ROOT_SPKI_PINS)
+    assert len(le_roots) == 2
+
     le_cfg = TlsPinningConfig.for_letsencrypt_cloud()
     assert le_cfg.has_custom_tls is True
     assert le_cfg.requires_peer_pin_check is True
     ctx_le = build_ssl_context(le_cfg)
     assert ctx_le.minimum_version == ssl.TLSVersion.TLSv1_2
+    assert ctx_le._pinned_via_ca_store is True
+    assert ctx_le._verify_peer_pin is False
+    assert len(ctx_le.get_ca_certs(binary_form=True)) == 2
+
+    unmatched_cfg = TlsPinningConfig(pinned_spki_sha256=(expected_b64,))
+    ctx_unmatched = build_ssl_context(unmatched_cfg)
+    assert ctx_unmatched._pinned_via_ca_store is False
+    assert ctx_unmatched._verify_peer_pin is True
+
+    plain_ctx = build_ssl_context(TlsPinningConfig())
+    assert plain_ctx._pinned_via_ca_store is False
+
+    ws_pinned_ctx = SimpleNamespace(
+        transport=SimpleNamespace(
+            get_extra_info=lambda _k: SimpleNamespace(context=ctx_le)
+        )
+    )
+    assert verify_websocket_tls_pin(ws_pinned_ctx, le_cfg) is None
 
     lab_cfg = TlsPinningConfig.for_local_lab_ca(
         str(ca_pem), pinned_spki_sha256=[ca_pin]

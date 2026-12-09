@@ -55,6 +55,7 @@ class EventFlushResult:
     deduplicated_batches: int
     stopped_on_error: bool
     error: str = ""
+    events_dropped: int = 0
 
 
 @dataclass(frozen=True)
@@ -141,12 +142,16 @@ class HeartbeatClient:
         verify_tls: bool = True,
         tls_config: TlsPinningConfig | None = None,
         require_hmac: bool = True,
+        drop_invalid_batches: bool = True,
         device_fingerprint: str | None = None,
         http_get: Callable[..., Any] | None = None,
         http_post: Callable[..., Any] | None = None,
         refresh_token_fn: Callable[[], AgentConfig] | None = None,
         on_policy_updated: Callable[[dict[str, Any]], None] | None = None,
         on_clock_tamper: Callable[[ClockCheckResult], None] | None = None,
+        on_batch_rejected: (
+            Callable[[str, list[dict[str, Any]], str], None] | None
+        ) = None,
     ) -> None:
         """Khởi tạo HeartbeatClient hỗ trợ Cloud HTTPS và Local HTTP."""
         if interval_sec <= 0:
@@ -168,6 +173,7 @@ class HeartbeatClient:
             else bool(verify_tls)
         )
         self._require_hmac = bool(require_hmac)
+        self._drop_invalid_batches = bool(drop_invalid_batches)
         self._device_fingerprint = (
             device_fingerprint.strip().lower()
             if device_fingerprint
@@ -180,6 +186,7 @@ class HeartbeatClient:
         self._refresh_token_fn = refresh_token_fn
         self._on_policy_updated = on_policy_updated
         self._on_clock_tamper = on_clock_tamper
+        self._on_batch_rejected = on_batch_rejected
 
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
@@ -366,6 +373,62 @@ class HeartbeatClient:
             self._on_policy_updated(saved)
         return saved
 
+    def _salvage_422_batch(
+        self,
+        url: str,
+        active_cfg: AgentConfig,
+        batch_key: str,
+        events: list[dict[str, Any]],
+    ) -> tuple[AgentConfig, int, int, int, str]:
+        """Tách lô bị HTTP 422: cứu bản ghi hợp lệ, bỏ bản ghi lỗi đỡ kẹt."""
+        salvaged = 0
+        dedup = 0
+        dropped: list[dict[str, Any]] = []
+        if len(events) == 1:
+            dropped.append(events[0])
+        else:
+            key_prefix = batch_key[:100]
+            for idx, ev in enumerate(events):
+                single_body = {
+                    "idempotency_key": f"{key_prefix}#i{idx}",
+                    "device_id": active_cfg.device_id,
+                    "events": [ev],
+                }
+                try:
+                    resp, active_cfg = self._request_with_refresh(
+                        "POST", url, active_cfg, json_body=single_body
+                    )
+                except (requests.RequestException, OSError, Exception) as exc:
+                    return active_cfg, salvaged, dedup, 0, str(exc)
+                code = int(resp.status_code)
+                if code == 200:
+                    salvaged += 1
+                    try:
+                        rdata = resp.json()
+                    except ValueError:
+                        rdata = {}
+                    if isinstance(rdata, Mapping) and bool(
+                        rdata.get("deduplicated")
+                    ):
+                        dedup += 1
+                elif code == 422:
+                    dropped.append(ev)
+                else:
+                    return (
+                        active_cfg,
+                        salvaged,
+                        dedup,
+                        0,
+                        f"Event salvage rejected with HTTP {code}",
+                    )
+        if dropped:
+            msg = f"Dropped {len(dropped)} invalid event(s) (HTTP 422)"
+            logger.error("%s (key=%s)", msg, batch_key)
+            if self._on_batch_rejected is not None:
+                self._on_batch_rejected(batch_key, dropped, msg)
+        self._cache.ack_batch(batch_key)
+        return active_cfg, salvaged, dedup, len(dropped), ""
+
     def flush_events(
         self,
         config: AgentConfig | None = None,
@@ -383,6 +446,8 @@ class HeartbeatClient:
         batches_sent = 0
         events_acked = 0
         dedup_count = 0
+        events_dropped = 0
+        last_error = ""
 
         for _ in range(max_batches):
             pending = self._cache.peek_pending_batch(limit=batch_limit)
@@ -401,15 +466,52 @@ class HeartbeatClient:
             except (requests.RequestException, OSError, Exception) as exc:
                 logger.warning("Event batch flush error: %s", exc)
                 return EventFlushResult(
-                    batches_sent, events_acked, dedup_count, True, str(exc)
+                    batches_sent,
+                    events_acked,
+                    dedup_count,
+                    True,
+                    str(exc),
+                    events_dropped,
                 )
 
             code = int(resp.status_code)
+            if code == 422 and self._drop_invalid_batches:
+                (
+                    active_cfg,
+                    salvaged,
+                    sub_dedup,
+                    dropped_cnt,
+                    salvage_err,
+                ) = self._salvage_422_batch(url, active_cfg, batch_key, events)
+                events_acked += salvaged
+                dedup_count += sub_dedup
+                events_dropped += dropped_cnt
+                if salvage_err:
+                    return EventFlushResult(
+                        batches_sent,
+                        events_acked,
+                        dedup_count,
+                        True,
+                        salvage_err,
+                        events_dropped,
+                    )
+                if salvaged > 0:
+                    batches_sent += 1
+                last_error = (
+                    f"Event batch rejected with HTTP 422 (key={batch_key})"
+                )
+                continue
+
             if code != 200:
                 msg = f"Event batch rejected with HTTP {code}"
                 logger.warning("%s (key=%s)", msg, batch_key)
                 return EventFlushResult(
-                    batches_sent, events_acked, dedup_count, True, msg
+                    batches_sent,
+                    events_acked,
+                    dedup_count,
+                    True,
+                    msg,
+                    events_dropped,
                 )
 
             try:
@@ -424,7 +526,14 @@ class HeartbeatClient:
             batches_sent += 1
             events_acked += acked
 
-        return EventFlushResult(batches_sent, events_acked, dedup_count, False)
+        return EventFlushResult(
+            batches_sent,
+            events_acked,
+            dedup_count,
+            False,
+            last_error,
+            events_dropped,
+        )
 
     def run_once(self, *, force_policy: bool = False) -> HeartbeatResult:
         """Chạy trọn 1 nhịp tim: /health (UTC) -> /policy -> /events/batch."""

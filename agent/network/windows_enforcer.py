@@ -28,8 +28,10 @@ from agent.enforcers.doh_blocker import DOH_RESOLVER_IPS
 logger = logging.getLogger("OGK-WinEnforcer")
 
 DEFAULT_LOCAL_DNS_V4: str = "127.0.0.1"
+DEFAULT_LOCAL_DNS_V6: str = "::1"
 DEFAULT_COMMAND_TIMEOUT_SEC: float = 15.0
 FIREWALL_RULE_PREFIX: str = "OpenGuardKids-BlockDoH"
+_FIREWALL_FAMILY_SUFFIXES: tuple[str, ...] = ("-IPv4", "-IPv6", "")
 
 # Cổng DoH (TCP/UDP 443 gồm cả HTTP/3 QUIC) và DoT (TCP 853)
 DOH_FIREWALL_PORTS: tuple[tuple[str, str], ...] = (
@@ -154,6 +156,22 @@ def parse_ipv4_dns_servers(netsh_stdout: str) -> list[str]:
     return found
 
 
+def parse_ipv6_dns_servers(netsh_stdout: str) -> list[str]:
+    """Trích xuất danh sách IPv6 DNS server từ `netsh interface ipv6`."""
+    found: list[str] = []
+    for raw_token in netsh_stdout.split():
+        cleaned = raw_token.strip(",;()[]").split("%", 1)[0]
+        if cleaned.count(":") < 2:
+            continue
+        try:
+            normalized = str(ipaddress.IPv6Address(cleaned))
+        except ValueError:
+            continue
+        if normalized not in found:
+            found.append(normalized)
+    return found
+
+
 def build_set_dns_command(
     adapter_name: str,
     dns_ip: str = DEFAULT_LOCAL_DNS_V4,
@@ -165,6 +183,27 @@ def build_set_dns_command(
         "netsh",
         "interface",
         "ipv4",
+        "set",
+        "dnsservers",
+        f"name={clean_name}",
+        "source=static",
+        f"address={valid_ip}",
+        "register=primary",
+        "validate=no",
+    ]
+
+
+def build_set_dns_v6_command(
+    adapter_name: str,
+    dns_ip: str = DEFAULT_LOCAL_DNS_V6,
+) -> list[str]:
+    """Tạo lệnh netsh ép DNS IPv6 tĩnh của adapter về ::1."""
+    clean_name = validate_adapter_name(adapter_name)
+    valid_ip = str(ipaddress.IPv6Address(dns_ip.strip()))
+    return [
+        "netsh",
+        "interface",
+        "ipv6",
         "set",
         "dnsservers",
         f"name={clean_name}",
@@ -189,51 +228,68 @@ def build_reset_dns_dhcp_command(adapter_name: str) -> list[str]:
     ]
 
 
+def build_reset_dns_v6_dhcp_command(adapter_name: str) -> list[str]:
+    """Tạo lệnh netsh khôi phục DNS IPv6 tự động (DHCP)."""
+    clean_name = validate_adapter_name(adapter_name)
+    return [
+        "netsh",
+        "interface",
+        "ipv6",
+        "set",
+        "dnsservers",
+        f"name={clean_name}",
+        "source=dhcp",
+    ]
+
+
 def build_firewall_add_commands(
     doh_ips: Iterable[str] = DOH_RESOLVER_IPS,
     *,
     exempt_ips: Iterable[str] = (),
     rule_prefix: str = FIREWALL_RULE_PREFIX,
 ) -> list[list[str]]:
-    """Tạo các lệnh netsh advfirewall chặn DoH (443) & DoT (853)."""
+    """Tạo lệnh netsh advfirewall tách riêng IPv4 và IPv6 chặn DoH/DoT."""
     excluded = {str(ipaddress.ip_address(ip.strip())) for ip in exempt_ips}
-    filtered = sorted(
-        {
-            str(ipaddress.ip_address(ip.strip()))
-            for ip in doh_ips
-            if str(ipaddress.ip_address(ip.strip())) not in excluded
-        }
-    )
-    if not filtered:
-        return []
-    remote_ip_arg = ",".join(filtered)
+    parsed_ips = [
+        ipaddress.ip_address(ip.strip())
+        for ip in doh_ips
+        if str(ipaddress.ip_address(ip.strip())) not in excluded
+    ]
+    v4_ips = sorted({str(addr) for addr in parsed_ips if addr.version == 4})
+    v6_ips = sorted({str(addr) for addr in parsed_ips if addr.version == 6})
+    groups = [
+        (suffix, ips)
+        for suffix, ips in (("IPv4", v4_ips), ("IPv6", v6_ips))
+        if ips
+    ]
     commands: list[list[str]] = []
     for proto, port in DOH_FIREWALL_PORTS:
-        rule_name = f"{rule_prefix}-{proto}-{port}"
-        commands.append(
-            [
-                "netsh",
-                "advfirewall",
-                "firewall",
-                "add",
-                "rule",
-                f"name={rule_name}",
-                "dir=out",
-                "action=block",
-                f"protocol={proto}",
-                f"remoteport={port}",
-                f"remoteip={remote_ip_arg}",
-                "profile=any",
-                "enable=yes",
-            ]
-        )
+        for family_suffix, ips in groups:
+            rule_name = f"{rule_prefix}-{proto}-{port}-{family_suffix}"
+            commands.append(
+                [
+                    "netsh",
+                    "advfirewall",
+                    "firewall",
+                    "add",
+                    "rule",
+                    f"name={rule_name}",
+                    "dir=out",
+                    "action=block",
+                    f"protocol={proto}",
+                    f"remoteport={port}",
+                    f"remoteip={','.join(ips)}",
+                    "profile=any",
+                    "enable=yes",
+                ]
+            )
     return commands
 
 
 def build_firewall_delete_commands(
     rule_prefix: str = FIREWALL_RULE_PREFIX,
 ) -> list[list[str]]:
-    """Tạo các lệnh netsh advfirewall gỡ luật chặn DoH/DoT."""
+    """Tạo lệnh netsh advfirewall gỡ luật IPv4, IPv6 và tên cũ (nếu có)."""
     return [
         [
             "netsh",
@@ -241,9 +297,10 @@ def build_firewall_delete_commands(
             "firewall",
             "delete",
             "rule",
-            f"name={rule_prefix}-{proto}-{port}",
+            f"name={rule_prefix}-{proto}-{port}{suffix}",
         ]
         for proto, port in DOH_FIREWALL_PORTS
+        for suffix in _FIREWALL_FAMILY_SUFFIXES
     ]
 
 
@@ -270,6 +327,8 @@ class WindowsNetworkEnforcer:
         self,
         *,
         dns_ip: str = DEFAULT_LOCAL_DNS_V4,
+        dns_ip_v6: str = DEFAULT_LOCAL_DNS_V6,
+        enforce_ipv6: bool = True,
         doh_ips: Iterable[str] = DOH_RESOLVER_IPS,
         server_url: str | None = None,
         rule_prefix: str = FIREWALL_RULE_PREFIX,
@@ -281,6 +340,8 @@ class WindowsNetworkEnforcer:
         if timeout_sec <= 0:
             raise ValueError("timeout_sec must be positive.")
         self._dns_ip = str(ipaddress.IPv4Address(dns_ip.strip()))
+        self._dns_ip_v6 = str(ipaddress.IPv6Address(dns_ip_v6.strip()))
+        self._enforce_ipv6 = bool(enforce_ipv6)
         self._doh_ips = tuple(
             sorted({str(ipaddress.ip_address(ip.strip())) for ip in doh_ips})
         )
@@ -299,6 +360,11 @@ class WindowsNetworkEnforcer:
     def dns_ip(self) -> str:
         """Trả về địa chỉ DNS IPv4 cục bộ đang cưỡng chế."""
         return self._dns_ip
+
+    @property
+    def dns_ip_v6(self) -> str:
+        """Trả về địa chỉ DNS IPv6 cục bộ đang cưỡng chế."""
+        return self._dns_ip_v6
 
     @property
     def exempt_ips(self) -> frozenset[str]:
@@ -367,13 +433,40 @@ class WindowsNetworkEnforcer:
             return []
         return parse_ipv4_dns_servers(res.output)
 
+    def get_adapter_dns_v6_servers(self, adapter_name: str) -> list[str]:
+        """Đọc danh sách IPv6 DNS hiện tại của một adapter."""
+        clean_name = validate_adapter_name(adapter_name)
+        res = self._run(
+            [
+                "netsh",
+                "interface",
+                "ipv6",
+                "show",
+                "dnsservers",
+                f"name={clean_name}",
+            ]
+        )
+        if not res.ok:
+            return []
+        return parse_ipv6_dns_servers(res.output)
+
     def set_adapter_dns(self, adapter_name: str) -> CommandResult:
         """Ép DNS IPv4 của adapter về địa chỉ proxy cục bộ (127.0.0.1)."""
         return self._run(build_set_dns_command(adapter_name, self._dns_ip))
 
+    def set_adapter_dns_v6(self, adapter_name: str) -> CommandResult:
+        """Ép DNS IPv6 của adapter về địa chỉ loopback (::1)."""
+        return self._run(
+            build_set_dns_v6_command(adapter_name, self._dns_ip_v6)
+        )
+
     def reset_adapter_dns(self, adapter_name: str) -> CommandResult:
         """Khôi phục DNS IPv4 của adapter về chế độ DHCP."""
         return self._run(build_reset_dns_dhcp_command(adapter_name))
+
+    def reset_adapter_dns_v6(self, adapter_name: str) -> CommandResult:
+        """Khôi phục DNS IPv6 của adapter về chế độ DHCP."""
+        return self._run(build_reset_dns_v6_dhcp_command(adapter_name))
 
     def flush_dns_cache(self) -> CommandResult:
         """Xóa bộ nhớ đệm DNS Windows (`ipconfig /flushdns`)."""
@@ -422,6 +515,8 @@ class WindowsNetworkEnforcer:
         results: list[CommandResult] = []
         for adapter in target_adapters:
             results.append(self.set_adapter_dns(adapter))
+            if self._enforce_ipv6:
+                results.append(self.set_adapter_dns_v6(adapter))
         results.extend(self.apply_firewall_doh_block())
         results.extend(self.disable_browser_doh_registry())
         results.append(self.flush_dns_cache())
@@ -446,6 +541,8 @@ class WindowsNetworkEnforcer:
         results: list[CommandResult] = []
         for adapter in target_adapters:
             results.append(self.reset_adapter_dns(adapter))
+            if self._enforce_ipv6:
+                results.append(self.reset_adapter_dns_v6(adapter))
         results.extend(self.remove_firewall_doh_block())
         results.extend(self.rollback_browser_doh_registry())
         results.append(self.flush_dns_cache())

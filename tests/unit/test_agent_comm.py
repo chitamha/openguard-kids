@@ -537,11 +537,11 @@ def test_heartbeat_hmac_clock_policy_batch_and_loop(tmp_path: Path) -> None:
 
     seen_keys: list[str] = []
 
-    def _reject_422(_u: str, **kw: Any) -> _FakeResponse:
+    def _reject_503(_u: str, **kw: Any) -> _FakeResponse:
         seen_keys.append(kw["json"]["idempotency_key"])
-        return _FakeResponse(422, {})
+        return _FakeResponse(503, {})
 
-    hb_422 = HeartbeatClient(
+    hb_503 = HeartbeatClient(
         cfg_mgr,
         cache,
         http_get=lambda u, **_kw: (
@@ -549,10 +549,10 @@ def test_heartbeat_hmac_clock_policy_batch_and_loop(tmp_path: Path) -> None:
             if u.endswith("/health")
             else _FakeResponse(200, policy_v2)
         ),
-        http_post=_reject_422,
+        http_post=_reject_503,
     )
-    r_422 = hb_422.run_once()
-    assert "HTTP 422" in r_422.error
+    r_503 = hb_503.run_once()
+    assert "HTTP 503" in r_503.error
     assert seen_keys == [expected_key]
 
     hb_dedup = HeartbeatClient(
@@ -562,6 +562,77 @@ def test_heartbeat_hmac_clock_policy_batch_and_loop(tmp_path: Path) -> None:
     )
     r_dup = hb_dedup.flush_events()
     assert r_dup.deduplicated_batches == 1 and r_dup.events_acked == 1
+
+    # Chống tắc hàng đợi (Head-of-line blocking) khi gặp HTTP 422:
+    # 1) Lô 1 phần tử lỗi -> drop & tiếp tục đẩy lô hợp lệ phía sau
+    rejected_log: list[tuple[str, int, str]] = []
+    cache.enqueue_event("dns_tampered", "network_adapter", duration_sec=0)
+    cache.enqueue_event("web_blocked", "tiktok.com", duration_sec=0)
+
+    def _post_422_single(_u: str, **kw: Any) -> _FakeResponse:
+        evs = kw["json"]["events"]
+        if any(e["event_type"] == "dns_tampered" for e in evs):
+            return _FakeResponse(422, {})
+        return _FakeResponse(200, {})
+
+    hb_422_single = HeartbeatClient(
+        cfg_mgr,
+        cache,
+        http_post=_post_422_single,
+        on_batch_rejected=lambda k, evs, m: rejected_log.append(
+            (k, len(evs), m)
+        ),
+    )
+    r_s = hb_422_single.flush_events(batch_limit=1)
+    assert r_s.stopped_on_error is False
+    assert r_s.events_dropped == 1 and r_s.events_acked == 1
+    assert "HTTP 422" in r_s.error and len(rejected_log) == 1
+    assert cache.count_pending_events() == 0
+
+    # 2) Lô trộn lỗi + hợp lệ -> salvage cứu sự kiện hợp lệ (dedup & bad JSON)
+    cache.enqueue_event("dns_tampered", "network_adapter", duration_sec=0)
+    cache.enqueue_event("web_blocked", "tiktok.com", duration_sec=0)
+    cache.enqueue_event("web_usage", "wikipedia.org", duration_sec=10)
+
+    def _post_422_mixed(_u: str, **kw: Any) -> _FakeResponse:
+        evs = kw["json"]["events"]
+        if len(evs) > 1 or evs[0]["event_type"] == "dns_tampered":
+            return _FakeResponse(422, {})
+        if evs[0]["event_type"] == "web_blocked":
+            return _FakeResponse(200, {"deduplicated": True})
+        return _FakeResponse(200, bad_json=True)
+
+    hb_422_mix = HeartbeatClient(cfg_mgr, cache, http_post=_post_422_mixed)
+    r_mix = hb_422_mix.flush_events(batch_limit=10)
+    assert r_mix.stopped_on_error is False
+    assert r_mix.batches_sent == 1 and r_mix.events_acked == 2
+    assert r_mix.deduplicated_batches == 1 and r_mix.events_dropped == 1
+    assert cache.count_pending_events() == 0
+
+    # 3) Salvage gặp lỗi tạm thời (503 / OSError) -> giữ batch để retry an toàn
+    cache.enqueue_event("dns_tampered", "network_adapter", duration_sec=0)
+    cache.enqueue_event("web_blocked", "tiktok.com", duration_sec=0)
+    hb_422_503 = HeartbeatClient(
+        cfg_mgr,
+        cache,
+        http_post=lambda _u, **kw: (
+            _FakeResponse(422, {})
+            if len(kw["json"]["events"]) > 1
+            else _FakeResponse(503, {})
+        ),
+    )
+    r_m503 = hb_422_503.flush_events(batch_limit=10)
+    assert r_m503.stopped_on_error is True and "HTTP 503" in r_m503.error
+    assert cache.count_pending_events() == 2
+
+    def _post_422_then_err(_u: str, **kw: Any) -> _FakeResponse:
+        if len(kw["json"]["events"]) > 1:
+            return _FakeResponse(422, {})
+        raise OSError("salvage down")
+
+    hb_422_err = HeartbeatClient(cfg_mgr, cache, http_post=_post_422_then_err)
+    assert hb_422_err.flush_events(batch_limit=10).stopped_on_error is True
+    assert hb_422_mix.flush_events(batch_limit=10).events_dropped == 1
 
     cache.enqueue_event("web_usage", "wikipedia.org", duration_sec=30)
     hb_bad_json_ack = HeartbeatClient(

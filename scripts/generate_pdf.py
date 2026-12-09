@@ -966,7 +966,7 @@ def build_pdf(
             "Chặn tên miền nhà cung cấp VPN & app hash SHA-256 (AppBlocker); "
             "cô lập quyền Standard User không cài được driver TUN/TAP",
             "Giới hạn MVP: chưa DPI payload mã hóa; chi tiết tại "
-            "THREATMODEL.md",
+            "docs/THREATMODEL.md",
         ],
     ]
     m3_wrapped = [
