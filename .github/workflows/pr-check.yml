@@ -1,7 +1,6 @@
 name: PR Acceptance Checks
 on:
   pull_request:
-    branches: [ "main", "develop" ]
 jobs:
   validate:
     runs-on: ubuntu-latest
