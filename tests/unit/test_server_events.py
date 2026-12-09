@@ -8,6 +8,7 @@ Unit Tests cho nhiệm vụ ngày 04/12/2026 (TV3 - Chí Tâm):
 """
 
 import asyncio
+import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -174,6 +175,31 @@ def test_event_schema_nt2_validation_and_rejection() -> None:
                 subject="TIKTOK.COM",
                 duration_sec=0,
             ),
+            EventItemRequest(
+                event_type="screen_locked",
+                subject="workstation",
+                duration_sec=0,
+            ),
+            EventItemRequest(
+                event_type="clock_tampered",
+                subject="system_clock",
+                duration_sec=0,
+            ),
+            EventItemRequest(
+                event_type="app_blocked",
+                subject="notepad++.exe",
+                duration_sec=0,
+            ),
+            EventItemRequest(
+                event_type="app_active",
+                subject="Discord_Setup_(x64).exe",
+                duration_sec=15,
+            ),
+            EventItemRequest(
+                event_type="app_usage",
+                subject="_launcher[1].exe",
+                duration_sec=30,
+            ),
         ],
     )
     assert batch.idempotency_key == "batch-uuid-001"
@@ -181,6 +207,9 @@ def test_event_schema_nt2_validation_and_rejection() -> None:
     assert batch.events[0].event_type == "app_usage"
     assert batch.events[1].sha256 == VALID_HASH
     assert batch.events[2].subject == "tiktok.com"
+    assert batch.events[3].event_type == "screen_locked"
+    assert batch.events[4].event_type == "clock_tampered"
+    assert batch.events[5].subject == "notepad++.exe"
 
     # Từ chối các trường vi phạm NT2 (dù đặt ở cấp gốc, cấp item hay lồng)
     forbidden_samples: list[dict[str, Any]] = [
@@ -486,10 +515,24 @@ def test_events_query_idor_and_erase_my_child_data_f3(
     )
 
     # Phụ huynh A gọi API 'Xóa toàn bộ dữ liệu của con tôi' cho child_a
-    erase_res = client.delete(
-        f"/api/v1/events/children/{child_a}",
-        headers={**parent_a_hdrs, "X-Forwarded-For": "203.0.113.15"},
+    # đồng thời Agent A online nhận tín hiệu PURGE_LOCAL_DATA qua WebSocket
+    dev_a_id = (
+        client.get(
+            f"/api/v1/enroll/devices?child_id={child_a}",
+            headers=parent_a_hdrs,
+        ).json()[0]["device_id"]
     )
+    with client.websocket_connect(
+        f"/ws/commands?client_type=agent&device_id={dev_a_id}",
+        headers=dev_a_hdrs,
+    ) as agent_a_ws:
+        erase_res = client.delete(
+            f"/api/v1/events/children/{child_a}",
+            headers={**parent_a_hdrs, "X-Forwarded-For": "203.0.113.15"},
+        )
+        purge_frame = json.loads(agent_a_ws.receive_text())
+        assert purge_frame["action"] == "PURGE_LOCAL_DATA"
+        assert purge_frame["params"]["scope"] == "queues_only"
     assert erase_res.status_code == 200
     erase_body = erase_res.json()
     assert erase_body["child_id"] == child_a
@@ -690,6 +733,7 @@ def test_dashboard_routes_static_assets_and_cloud_deploy_files(
     assert "/dashboard/static/js/matrix_editor.js" in dash_res.text
     assert "/dashboard/static/js/websocket.js" in dash_res.text
     assert "Xóa toàn bộ dữ liệu của con tôi" in dash_res.text
+    assert "hidePinResultBox();" in dash_res.text
 
     login_res = client.get("/dashboard/login")
     assert login_res.status_code == 200

@@ -7,6 +7,8 @@ Tuân thủ:
   đọc thời gian idle từ GetLastInputInfo, gửi về Service qua Named Pipe,
   nhận lệnh khóa màn hình LockWorkStation, popup cảnh báo 10/5/1p, lý do
   chặn (NT4) và gửi yêu cầu 'Xin thêm giờ' / 'Báo chặn nhầm' (NT3).
+- Mở Pipe bằng quyền hạt mịn PIPE_CLIENT_ACCESS_MASK (0x0012019B), không
+  dùng GENERIC_WRITE (tránh bị từ chối khi đã tước FILE_CREATE_PIPE_INSTANCE).
 """
 
 from __future__ import annotations
@@ -18,7 +20,13 @@ from typing import Any, Callable, Mapping, Sequence
 
 from agent.core.time_tracker import get_idle_seconds
 from agent.enforcers.lock import lock_workstation
-from agent.ipc.pipe_server import DEFAULT_PIPE_NAME, MAX_IPC_MESSAGE_BYTES
+from agent.ipc.pipe_server import (
+    DEFAULT_PIPE_NAME,
+    MAX_IPC_MESSAGE_BYTES,
+    PIPE_CLIENT_ACCESS_MASK,
+    extract_winerror,
+    read_pipe_message,
+)
 
 logger = logging.getLogger("OGK-PipeClient")
 
@@ -69,7 +77,7 @@ class NamedPipeClient:
         pywintypes: Any,
     ) -> Any:
         """Mở kết nối tới Named Pipe, tự chờ nếu ERROR_PIPE_BUSY."""
-        flags = win32file.GENERIC_READ | win32file.GENERIC_WRITE
+        flags = PIPE_CLIENT_ACCESS_MASK
         try:
             return win32file.CreateFile(
                 self._pipe_name,
@@ -81,21 +89,23 @@ class NamedPipeClient:
                 None,
             )
         except (pywintypes.error, OSError) as exc:
-            err_code = getattr(exc, "winerror", None)
-            if err_code is None and getattr(exc, "args", None):
-                err_code = exc.args[0]
-            if err_code != ERROR_PIPE_BUSY:
+            if extract_winerror(exc) != ERROR_PIPE_BUSY:
                 raise OSError(f"Cannot connect to pipe: {exc}") from exc
-            win32pipe.WaitNamedPipe(self._pipe_name, self._timeout_ms)
-            return win32file.CreateFile(
-                self._pipe_name,
-                flags,
-                0,
-                None,
-                win32file.OPEN_EXISTING,
-                0,
-                None,
-            )
+            try:
+                win32pipe.WaitNamedPipe(self._pipe_name, self._timeout_ms)
+                return win32file.CreateFile(
+                    self._pipe_name,
+                    flags,
+                    0,
+                    None,
+                    win32file.OPEN_EXISTING,
+                    0,
+                    None,
+                )
+            except (pywintypes.error, OSError) as retry_exc:
+                raise OSError(
+                    f"Cannot connect to pipe after wait: {retry_exc}"
+                ) from retry_exc
 
     def _send_via_win32(self, raw_request: bytes) -> bytes:
         """Gửi yêu cầu và đọc phản hồi qua Win32 Named Pipe thật."""
@@ -106,19 +116,16 @@ class NamedPipeClient:
         )
         handle = self._open_pipe_handle(win32pipe, win32file, pywintypes)
         try:
-            win32pipe.SetNamedPipeHandleState(
-                handle, win32pipe.PIPE_READMODE_MESSAGE, None, None
-            )
-            win32file.WriteFile(handle, raw_request)
-            read_result = win32file.ReadFile(handle, MAX_IPC_MESSAGE_BYTES)
-            raw_resp = (
-                read_result[1]
-                if isinstance(read_result, tuple)
-                else read_result
-            )
+            try:
+                win32pipe.SetNamedPipeHandleState(
+                    handle, win32pipe.PIPE_READMODE_MESSAGE, None, None
+                )
+                win32file.WriteFile(handle, raw_request)
+                return read_pipe_message(win32file, handle)
+            except (pywintypes.error, OSError) as exc:
+                raise OSError(f"Named Pipe I/O error: {exc}") from exc
         finally:
             win32file.CloseHandle(handle)
-        return bytes(raw_resp)
 
     def send_request(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         """Gửi thông điệp JSON tới Pipe Server và giải mã phản hồi."""
@@ -230,11 +237,12 @@ class UserSessionAgentBridge:
         """Thực hiện 1 chu kỳ đồng bộ giữa User Session và Service."""
         idle_sec = self._safe_idle_seconds()
         acks_to_send = list(self._pending_lock_acks)
-        self._pending_lock_acks.clear()
 
+        # Chỉ xóa ACK sau khi sync_user_state() truyền thành công qua Pipe
         resp = self._client.sync_user_state(
             idle_sec, executed_locks=acks_to_send
         )
+        del self._pending_lock_acks[: len(acks_to_send)]
 
         for cmd in resp.get("user_commands", []):
             if isinstance(cmd, Mapping) and (

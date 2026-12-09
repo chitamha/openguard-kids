@@ -10,6 +10,7 @@ API Thu thập sự kiện theo lô Idempotent & Quyền riêng tư trẻ em (NT
 """
 
 import json
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -24,6 +25,7 @@ from server.app.api.v1.auth import (
     get_owned_child_or_403,
     record_audit_log,
 )
+from server.app.api.v1.ws import manager
 from server.app.core.security import extract_client_ip
 from server.app.db.base import utc_now
 from server.app.db.session import get_db
@@ -215,10 +217,26 @@ def get_child_events_summary(
     )
 
 
+async def _notify_agents_purge_queue(
+    device_ids: list[str], *, delete_profile: bool = False
+) -> None:
+    """Đẩy tín hiệu PURGE_LOCAL_DATA để Agent xóa hàng đợi sự kiện cục bộ."""
+    scope = "all" if delete_profile else "queues_only"
+    for dev_id in device_ids:
+        await manager.send_emergency_command(
+            device_id=dev_id,
+            action="PURGE_LOCAL_DATA",
+            params={
+                "scope": scope,
+                "command_id": f"cmd_purge_{uuid.uuid4().hex[:10]}",
+            },
+        )
+
+
 @router.delete(
     "/children/{child_id}", response_model=EraseChildDataResponse
 )
-def erase_child_data(
+async def erase_child_data(
     child_id: int,
     request: Request,
     current_user: Annotated[User, Depends(get_current_parent)],
@@ -227,6 +245,12 @@ def erase_child_data(
 ) -> EraseChildDataResponse:
     """API 'Xóa toàn bộ dữ liệu của con tôi' cho một hồ sơ trẻ (F3)."""
     child = get_owned_child_or_403(db, child_id, current_user.id)
+    active_dev_ids = [
+        str(row[0])
+        for row in db.query(Device.device_id)
+        .filter(Device.child_id == child.id, Device.is_active.is_(True))
+        .all()
+    ]
     deleted_events, deleted_batches, deleted_requests = (
         _delete_data_for_child_ids(db, [child.id])
     )
@@ -251,6 +275,9 @@ def erase_child_data(
         ip_address=extract_client_ip(request),
     )
     db.commit()
+    await _notify_agents_purge_queue(
+        active_dev_ids, delete_profile=delete_profile
+    )
     return EraseChildDataResponse(
         message="Đã xóa vĩnh viễn toàn bộ dữ liệu hoạt động của con.",
         child_id=child_id,
@@ -262,7 +289,7 @@ def erase_child_data(
 
 
 @router.delete("/my-data", response_model=EraseChildDataResponse)
-def erase_all_my_children_data(
+async def erase_all_my_children_data(
     request: Request,
     current_user: Annotated[User, Depends(get_current_parent)],
     db: Annotated[Session, Depends(get_db)],
@@ -274,6 +301,19 @@ def erase_all_my_children_data(
         .filter(Child.parent_id == current_user.id)
         .all()
     ]
+    active_dev_ids = (
+        [
+            str(row[0])
+            for row in db.query(Device.device_id)
+            .filter(
+                Device.child_id.in_(child_ids),
+                Device.is_active.is_(True),
+            )
+            .all()
+        ]
+        if child_ids
+        else []
+    )
     deleted_events, deleted_batches, deleted_requests = (
         _delete_data_for_child_ids(db, child_ids)
     )
@@ -294,6 +334,7 @@ def erase_all_my_children_data(
         ip_address=extract_client_ip(request),
     )
     db.commit()
+    await _notify_agents_purge_queue(active_dev_ids, delete_profile=False)
     return EraseChildDataResponse(
         message="Đã xóa vĩnh viễn toàn bộ dữ liệu hoạt động của các con.",
         child_id=None,

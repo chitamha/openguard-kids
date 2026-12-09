@@ -8,8 +8,28 @@ executed in < 5 seconds.
 import json
 import time
 from datetime import UTC, datetime
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Query,
+    WebSocket,
+    WebSocketDisconnect,
+    status,
+)
+from sqlalchemy.orm import Session
+
+from server.app.api.v1.auth import (
+    ACCESS_COOKIE_NAME,
+    _decode_access_payload,
+    _resolve_parent_from_payload,
+    resolve_device_from_payload,
+)
+from server.app.db.session import get_db
+from server.app.models.child import Child
+from server.app.models.device import Device
 
 router = APIRouter()
 
@@ -19,15 +39,25 @@ SUPPORTED_ACTIONS = {
     "EXTEND_TIME",
     "GRANT_TIME",
     "SYNC_POLICY",
+    "PURGE_LOCAL_DATA",
 }
 
 
 class ConnectionManager:
-    """Manages active Agent and Dashboard WebSocket connections."""
+    """Manages active Agent and Parent-scoped Dashboard WebSocket sockets."""
 
     def __init__(self) -> None:
         self.active_agents: dict[str, list[WebSocket]] = {}
-        self.active_dashboards: list[WebSocket] = []
+        self.dashboards_by_parent: dict[int, list[WebSocket]] = {}
+
+    @property
+    def active_dashboards(self) -> list[WebSocket]:
+        """Return flattened list of all active Dashboard sockets."""
+        return [
+            ws
+            for sockets in self.dashboards_by_parent.values()
+            for ws in sockets
+        ]
 
     async def connect_agent(
         self, websocket: WebSocket, device_id: str
@@ -44,16 +74,27 @@ class ConnectionManager:
             if not self.active_agents[device_id]:
                 del self.active_agents[device_id]
 
-    async def connect_dashboard(self, websocket: WebSocket) -> None:
+    async def connect_dashboard(
+        self, websocket: WebSocket, parent_id: int
+    ) -> None:
         await websocket.accept()
-        self.active_dashboards.append(websocket)
+        if parent_id not in self.dashboards_by_parent:
+            self.dashboards_by_parent[parent_id] = []
+        self.dashboards_by_parent[parent_id].append(websocket)
 
-    def disconnect_dashboard(self, websocket: WebSocket) -> None:
-        if websocket in self.active_dashboards:
-            self.active_dashboards.remove(websocket)
+    def disconnect_dashboard(
+        self, websocket: WebSocket, parent_id: int
+    ) -> None:
+        if parent_id in self.dashboards_by_parent:
+            if websocket in self.dashboards_by_parent[parent_id]:
+                self.dashboards_by_parent[parent_id].remove(websocket)
+            if not self.dashboards_by_parent[parent_id]:
+                del self.dashboards_by_parent[parent_id]
 
     @staticmethod
-    def _normalize_params(action: str, params: dict | None) -> dict:
+    def _normalize_params(
+        action: str, params: dict[str, Any] | None
+    ) -> dict[str, Any]:
         normalized = dict(params) if params else {}
         if action in {"EXTEND_TIME", "GRANT_TIME"}:
             minutes = normalized.get(
@@ -68,11 +109,11 @@ class ConnectionManager:
         self,
         device_id: str,
         action: str,
-        params: dict | None = None,
-    ) -> dict:
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         start_time = time.perf_counter()
         normalized_params = self._normalize_params(action, params)
-        payload: dict = {
+        payload: dict[str, Any] = {
             "type": "EMERGENCY_COMMAND",
             "action": action,
             "params": normalized_params,
@@ -104,43 +145,141 @@ class ConnectionManager:
             "status": "SENT" if delivered_count > 0 else "AGENT_OFFLINE",
         }
 
-    async def broadcast_to_dashboards(self, message: dict) -> None:
+    async def send_to_parent_dashboards(
+        self, parent_id: int, message: dict[str, Any]
+    ) -> None:
+        """Send AGENT_ACK only to Dashboard sockets of the owning parent."""
+        sockets = list(self.dashboards_by_parent.get(parent_id, ()))
+        if not sockets:
+            return
         dead_dashboards: list[WebSocket] = []
         serialized = json.dumps(message)
-        for ws in self.active_dashboards:
+        for ws in sockets:
             try:
                 await ws.send_text(serialized)
             except Exception:
                 dead_dashboards.append(ws)
         for ws in dead_dashboards:
-            self.disconnect_dashboard(ws)
+            self.disconnect_dashboard(ws, parent_id)
 
 
 manager = ConnectionManager()
 
 
+def _extract_ws_token(websocket: WebSocket) -> str | None:
+    """Extract JWT from Authorization: Bearer header or HttpOnly cookie."""
+    auth_header = websocket.headers.get("authorization", "").strip()
+    if auth_header.lower().startswith("bearer "):
+        return auth_header[7:].strip() or None
+    cookie_token = websocket.cookies.get(ACCESS_COOKIE_NAME, "").strip()
+    return cookie_token or None
+
+
+def _parent_owns_device(db: Session, parent_id: int, device_id: str) -> bool:
+    """Verify at DB layer that device_id belongs to parent_id (anti-IDOR)."""
+    owned = (
+        db.query(Device.id)
+        .join(Child, Device.child_id == Child.id)
+        .filter(
+            Device.device_id == device_id,
+            Child.parent_id == parent_id,
+        )
+        .first()
+    )
+    db.rollback()
+    return owned is not None
+
+
+async def _send_ws_error(
+    websocket: WebSocket, error_code: str, message: str, **extra: Any
+) -> None:
+    frame: dict[str, Any] = {
+        "type": "ERROR",
+        "error_code": error_code,
+        "message": message,
+        **extra,
+    }
+    await websocket.send_text(json.dumps(frame))
+
+
+def _authenticate_dashboard_ws(
+    websocket: WebSocket, db: Session, device_id: str
+) -> int | None:
+    """Validate Parent JWT and device_id ownership before accepting WS."""
+    token = _extract_ws_token(websocket)
+    if not token:
+        return None
+    try:
+        payload = _decode_access_payload(token)
+        parent = _resolve_parent_from_payload(db, payload)
+    except HTTPException:
+        db.rollback()
+        return None
+    parent_id = parent.id
+    if not _parent_owns_device(db, parent_id, device_id):
+        return None
+    return parent_id
+
+
+def _authenticate_agent_ws(
+    websocket: WebSocket, db: Session, device_id: str
+) -> tuple[str, int] | None:
+    """Validate Device JWT, fingerprint, and device_id before accepting WS."""
+    token = _extract_ws_token(websocket)
+    if not token:
+        return None
+    fp_header = websocket.headers.get("x-device-fingerprint")
+    try:
+        payload = _decode_access_payload(token)
+        device = resolve_device_from_payload(
+            db, payload, device_fingerprint_header=fp_header
+        )
+    except HTTPException:
+        db.rollback()
+        return None
+
+    if device.device_id != device_id:
+        db.rollback()
+        return None
+
+    child = db.query(Child).filter(Child.id == device.child_id).first()
+    assert child is not None
+    owner_parent_id = child.parent_id
+    approved_device_id = device.device_id
+    db.rollback()
+    return approved_device_id, owner_parent_id
+
+
 @router.websocket("/ws/commands")
 async def websocket_endpoint(
     websocket: WebSocket,
+    db: Annotated[Session, Depends(get_db)],
     client_type: str = Query("agent"),
     device_id: str = Query("default_device"),
 ) -> None:
     if client_type == "dashboard":
-        await manager.connect_dashboard(websocket)
+        parent_id = _authenticate_dashboard_ws(websocket, db, device_id)
+        if parent_id is None:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+
+        await manager.connect_dashboard(websocket, parent_id)
         try:
             while True:
                 data = await websocket.receive_text()
                 try:
                     msg = json.loads(data)
                 except json.JSONDecodeError:
-                    await websocket.send_text(
-                        json.dumps(
-                            {
-                                "type": "ERROR",
-                                "error_code": "INVALID_JSON",
-                                "message": "Invalid JSON payload.",
-                            }
-                        )
+                    await _send_ws_error(
+                        websocket, "INVALID_JSON", "Invalid JSON payload."
+                    )
+                    continue
+
+                if not isinstance(msg, dict):
+                    await _send_ws_error(
+                        websocket,
+                        "INVALID_PAYLOAD",
+                        "JSON payload must be an object.",
                     )
                     continue
 
@@ -155,21 +294,35 @@ async def websocket_endpoint(
                     )
                     continue
 
-                target_device = msg.get("device_id", device_id)
-                action = msg.get("action", "LOCK_NOW")
-                if action not in SUPPORTED_ACTIONS:
-                    await websocket.send_text(
-                        json.dumps(
-                            {
-                                "type": "ERROR",
-                                "error_code": "UNSUPPORTED_ACTION",
-                                "action": action,
-                            }
-                        )
+                target_device = str(msg.get("device_id") or device_id)
+                if not _parent_owns_device(db, parent_id, target_device):
+                    await _send_ws_error(
+                        websocket,
+                        "FORBIDDEN_DEVICE",
+                        "Target device does not belong to current parent.",
                     )
                     continue
 
-                params = dict(msg.get("params") or {})
+                action = str(msg.get("action", "LOCK_NOW"))
+                if action not in SUPPORTED_ACTIONS:
+                    await _send_ws_error(
+                        websocket,
+                        "UNSUPPORTED_ACTION",
+                        "Unsupported command action.",
+                        action=action,
+                    )
+                    continue
+
+                raw_params = msg.get("params")
+                if raw_params is not None and not isinstance(raw_params, dict):
+                    await _send_ws_error(
+                        websocket,
+                        "INVALID_PARAMS",
+                        "Command params must be a JSON object.",
+                    )
+                    continue
+
+                params = dict(raw_params) if raw_params else {}
                 if "command_id" in msg and "command_id" not in params:
                     params["command_id"] = msg["command_id"]
 
@@ -185,23 +338,33 @@ async def websocket_endpoint(
                     )
                 )
         except WebSocketDisconnect:
-            manager.disconnect_dashboard(websocket)
-    else:
-        await manager.connect_agent(websocket, device_id)
+            pass
+        finally:
+            manager.disconnect_dashboard(websocket, parent_id)
+    elif client_type == "agent":
+        agent_identity = _authenticate_agent_ws(websocket, db, device_id)
+        if agent_identity is None:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+        approved_device_id, owner_parent_id = agent_identity
+
+        await manager.connect_agent(websocket, approved_device_id)
         try:
             while True:
                 data = await websocket.receive_text()
                 try:
                     msg = json.loads(data)
                 except json.JSONDecodeError:
-                    await websocket.send_text(
-                        json.dumps(
-                            {
-                                "type": "ERROR",
-                                "error_code": "INVALID_JSON",
-                                "message": "Invalid JSON payload.",
-                            }
-                        )
+                    await _send_ws_error(
+                        websocket, "INVALID_JSON", "Invalid JSON payload."
+                    )
+                    continue
+
+                if not isinstance(msg, dict):
+                    await _send_ws_error(
+                        websocket,
+                        "INVALID_PAYLOAD",
+                        "JSON payload must be an object.",
                     )
                     continue
 
@@ -216,16 +379,21 @@ async def websocket_endpoint(
                         )
                     )
                 elif msg_type == "ACK":
-                    await manager.broadcast_to_dashboards(
+                    await manager.send_to_parent_dashboards(
+                        owner_parent_id,
                         {
                             "type": "AGENT_ACK",
-                            "device_id": device_id,
+                            "device_id": approved_device_id,
                             "command_id": msg.get("command_id"),
                             "execution_latency_ms": msg.get(
                                 "execution_latency_ms", 0
                             ),
                             "status": msg.get("status", "SUCCESS"),
-                        }
+                        },
                     )
         except WebSocketDisconnect:
-            manager.disconnect_agent(websocket, device_id)
+            pass
+        finally:
+            manager.disconnect_agent(websocket, approved_device_id)
+    else:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)

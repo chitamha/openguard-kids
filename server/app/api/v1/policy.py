@@ -22,6 +22,7 @@ from server.app.api.v1.auth import (
 )
 from server.app.api.v1.ws import manager
 from server.app.core.security import (
+    derive_child_hmac_secret,
     extract_client_ip,
     sign_hmac_sha256,
     verify_hmac_sha256,
@@ -90,7 +91,8 @@ def create_signed_policy_row(
         blocked_app_hashes=hashes,
         safesearch_enforced=safesearch_enforced,
     )
-    signature = sign_hmac_sha256(signing_payload)
+    child_secret = derive_child_hmac_secret(child_id)
+    signature = sign_hmac_sha256(signing_payload, secret_key=child_secret)
     policy = Policy(
         child_id=child_id,
         version=version,
@@ -126,7 +128,10 @@ def _verify_and_build_policy_response(
     sync_dispatch: list[dict[str, Any]] | None = None,
 ) -> PolicyResponse:
     snapshot = _policy_snapshot(policy)
-    if not verify_hmac_sha256(snapshot, policy.hmac_signature):
+    child_secret = derive_child_hmac_secret(policy.child_id)
+    if not verify_hmac_sha256(
+        snapshot, policy.hmac_signature, secret_key=child_secret
+    ):
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail={
@@ -142,6 +147,18 @@ def _verify_and_build_policy_response(
         r.domain for r in rules if r.is_blocked and not r.is_whitelist
     ]
     whitelist_domains = [r.domain for r in rules if r.is_whitelist]
+    wire_payload = build_policy_signing_payload(
+        child_id=policy.child_id,
+        policy_version=policy.version,
+        daily_limit_minutes=policy.daily_limit_minutes,
+        weekend_limit_minutes=policy.weekend_limit_minutes,
+        schedule_matrix=policy.schedule_matrix,
+        blocked_app_hashes=snapshot["blocked_app_hashes"],
+        blocked_domains=blocked_domains,
+        whitelist_domains=whitelist_domains,
+        safesearch_enforced=policy.safesearch_enforced,
+    )
+    wire_signature = sign_hmac_sha256(wire_payload, secret_key=child_secret)
 
     return PolicyResponse(
         id=policy.id,
@@ -155,7 +172,7 @@ def _verify_and_build_policy_response(
         ),
         blocked_app_hashes=snapshot["blocked_app_hashes"],
         safesearch_enforced=policy.safesearch_enforced,
-        hmac_signature=policy.hmac_signature,
+        hmac_signature=wire_signature,
         updated_at=policy.updated_at,
         blocked_domains=blocked_domains,
         whitelist_domains=whitelist_domains,
@@ -400,6 +417,7 @@ async def update_child_policy(
     db.commit()
     db.refresh(new_policy)
 
+    response = _verify_and_build_policy_response(db, new_policy)
     active_devices = (
         db.query(Device)
         .filter(Device.child_id == child.id, Device.is_active.is_(True))
@@ -413,15 +431,13 @@ async def update_child_policy(
             params={
                 "child_id": child.id,
                 "policy_version": new_policy.version,
-                "hmac_signature": new_policy.hmac_signature,
+                "hmac_signature": response.hmac_signature,
                 "command_id": f"cmd_sync_{uuid.uuid4().hex[:10]}",
             },
         )
         dispatch_results.append(dispatch_res)
 
-    return _verify_and_build_policy_response(
-        db, new_policy, sync_dispatch=dispatch_results
-    )
+    return response.model_copy(update={"sync_dispatch": dispatch_results})
 
 
 @router.get("/{child_id}/audit-logs", response_model=list[AuditLogResponse])

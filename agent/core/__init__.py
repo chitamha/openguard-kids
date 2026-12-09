@@ -2,6 +2,7 @@
 
 # Xuất bộ bảo vệ đồng hồ chống lùi giờ & cấu hình DPAPI (Deadline 02/12)
 from agent.core.clock_guard import (
+    DEFAULT_FORWARD_JUMP_TOLERANCE_SEC,
     DEFAULT_ROLLBACK_TOLERANCE_SEC,
     DEFAULT_SERVER_DRIFT_THRESHOLD_SEC,
     STATE_KEY_MAX_SEEN_UTC,
@@ -10,8 +11,15 @@ from agent.core.clock_guard import (
     parse_utc_timestamp,
 )
 from agent.core.config import (
+    AESGCM_DPAPI_PREFIX,
+    AESGCM_ENV_PREFIX,
+    DEFAULT_OFFLINE_MAX_DAYS,
+    DEFAULT_POLICY_TZ_OFFSET_HOURS,
     DEFAULT_SERVER_URL,
     ENV_FAIL_MODE,
+    ENV_MASTER_KEY,
+    ENV_OFFLINE_MAX_DAYS,
+    ENV_POLICY_TZ_OFFSET,
     ENV_SERVER_URL,
     VALID_FAIL_MODES,
     AgentConfig,
@@ -56,6 +64,8 @@ from agent.core.warning import (
 )
 
 __all__ = [
+    "AESGCM_DPAPI_PREFIX",
+    "AESGCM_ENV_PREFIX",
     "AgentConfig",
     "AgentConfigManager",
     "BLOCKS_PER_DAY",
@@ -64,13 +74,19 @@ __all__ = [
     "ClockCheckResult",
     "ClockGuard",
     "DAYS_PER_WEEK",
+    "DEFAULT_FORWARD_JUMP_TOLERANCE_SEC",
     "DEFAULT_GRACE_PERIOD_SEC",
     "DEFAULT_IDLE_THRESHOLD_SEC",
+    "DEFAULT_OFFLINE_MAX_DAYS",
+    "DEFAULT_POLICY_TZ_OFFSET_HOURS",
     "DEFAULT_ROLLBACK_TOLERANCE_SEC",
     "DEFAULT_SERVER_DRIFT_THRESHOLD_SEC",
     "DEFAULT_SERVER_URL",
     "DEFAULT_WARNING_MINUTES",
     "ENV_FAIL_MODE",
+    "ENV_MASTER_KEY",
+    "ENV_OFFLINE_MAX_DAYS",
+    "ENV_POLICY_TZ_OFFSET",
     "ENV_SERVER_URL",
     "LASTINPUTINFO",
     "PACKED_BYTE_LENGTH",

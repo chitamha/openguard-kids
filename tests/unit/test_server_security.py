@@ -23,6 +23,7 @@ from sqlalchemy import event as sa_event
 from sqlalchemy.orm import Session, sessionmaker
 
 from agent.core.schedule_matrix import ScheduleMatrix
+from agent.storage.local_cache import LocalCache
 from server.app.api.v1 import enroll as enroll_module
 from server.app.api.v1.auth import login_rate_limiter
 from server.app.api.v1.enroll import EnrollmentPinStore, enrollment_pin_store
@@ -31,6 +32,7 @@ from server.app.core.security import (
     create_access_token,
     create_refresh_token,
     decode_token,
+    derive_child_hmac_secret,
     extract_client_ip,
     normalize_sha256_hex,
     sign_hmac_sha256,
@@ -244,6 +246,39 @@ def test_cookie_secure_toggle_and_reverse_proxy_ip_extraction(
         == "203.0.113.88"
     )
 
+    # Chống giả mạo X-Forwarded-For sau Nginx/Caddy (ưu tiên X-Real-IP)
+    req_spoofed_xff = SimpleNamespace(
+        headers={
+            "x-forwarded-for": "8.8.8.8, 203.0.113.5",
+            "x-real-ip": "203.0.113.5",
+        },
+        client=SimpleNamespace(host="127.0.0.1"),
+    )
+    assert (
+        extract_client_ip(req_spoofed_xff)  # type: ignore[arg-type]
+        == "203.0.113.5"
+    )
+
+    # Ngay cả khi thiếu X-Real-IP, đọc từ phải sang vẫn chặn XFF giả ở đầu
+    req_xff_only_spoof = SimpleNamespace(
+        headers={"x-forwarded-for": "8.8.8.8, 203.0.113.5"},
+        client=SimpleNamespace(host="127.0.0.1"),
+    )
+    assert (
+        extract_client_ip(req_xff_only_spoof)  # type: ignore[arg-type]
+        == "203.0.113.5"
+    )
+
+    # Mạng nội bộ chỉ có IP private trong X-Forwarded-For
+    req_private_xff = SimpleNamespace(
+        headers={"x-forwarded-for": "192.168.1.25", "x-real-ip": ""},
+        client=SimpleNamespace(host="127.0.0.1"),
+    )
+    assert (
+        extract_client_ip(req_private_xff)  # type: ignore[arg-type]
+        == "192.168.1.25"
+    )
+
     req_bad_proxy = SimpleNamespace(
         headers={"x-forwarded-for": "invalid", "x-real-ip": "invalid"},
         client=SimpleNamespace(host="192.0.2.5"),
@@ -306,6 +341,14 @@ def test_hmac_sha256_integrity_and_tamper_detection() -> None:
     )
     with pytest.raises(ValueError, match="empty"):
         sign_hmac_sha256("data", secret_key="")
+    with pytest.raises(ValueError, match="empty"):
+        derive_child_hmac_secret(1, secret_key="")
+
+    sec_child_1 = derive_child_hmac_secret(1)
+    sec_child_2 = derive_child_hmac_secret(2)
+    assert len(sec_child_1) == 64
+    assert sec_child_1 != sec_child_2
+    assert sec_child_1 != settings.SECRET_KEY
 
     assert normalize_sha256_hex("  " + "A" * 64 + " ") == "a" * 64
     with pytest.raises(ValueError, match="Invalid SHA-256"):
@@ -487,6 +530,7 @@ def test_enrollment_pin_flow_fingerprint_and_device_tokens(
     dev_refresh = pair_body["refresh_token"]
     assert pair_body["child_id"] == child_id
     assert pair_body["policy_version"] == 1
+    assert pair_body["hmac_secret"] == derive_child_hmac_secret(child_id)
 
     access_claims = decode_token(dev_access, expected_type="access")
     assert access_claims["role"] == "device"
@@ -544,6 +588,9 @@ def test_enrollment_pin_flow_fingerprint_and_device_tokens(
     )
     assert refresh_ok.status_code == 200
     assert refresh_ok.json()["device_id"] == device_id
+    assert refresh_ok.json()["hmac_secret"] == derive_child_hmac_secret(
+        child_id
+    )
 
     refresh_mismatch = client.post(
         "/api/v1/enroll/refresh",
@@ -741,7 +788,8 @@ def test_policy_crud_versioning_audit_logs_and_ws_sync_policy(
         for _ in range(DAYS_PER_WEEK)
     ]
     with client.websocket_connect(
-        f"/ws/commands?client_type=agent&device_id={device_id}"
+        f"/ws/commands?client_type=agent&device_id={device_id}",
+        headers=dev_headers,
     ) as agent_ws:
         upd_pol = client.put(
             f"/api/v1/policy/{child_id}",
@@ -771,6 +819,41 @@ def test_policy_crud_versioning_audit_logs_and_ws_sync_policy(
         assert ws_frame["action"] == "SYNC_POLICY"
         assert ws_frame["params"]["policy_version"] == 2
         assert ws_frame["params"]["hmac_signature"] == body["hmac_signature"]
+
+    # Đối chiếu chéo 100% với LocalCache của Windows Agent (TV1):
+    # save_policy() -> load_policy() -> verify_hmac_sha256 bằng hmac_secret
+    agent_cache = LocalCache(
+        Path(str(SessionLocal.kw["bind"].url.database)).parent
+        / "agent_verify.db"
+    )
+    agent_cache.save_policy(body)
+    loaded_offline = agent_cache.load_policy()
+    assert loaded_offline is not None
+    offline_signing = build_policy_signing_payload(
+        child_id=loaded_offline["child_id"],
+        policy_version=loaded_offline["policy_version"],
+        daily_limit_minutes=loaded_offline["daily_limit_minutes"],
+        weekend_limit_minutes=loaded_offline["weekend_limit_minutes"],
+        schedule_matrix=loaded_offline["schedule_matrix"],
+        blocked_app_hashes=loaded_offline["blocked_app_hashes"],
+        blocked_domains=loaded_offline["blocked_domains"],
+        whitelist_domains=loaded_offline["whitelist_domains"],
+        safesearch_enforced=loaded_offline["safesearch_enforced"],
+    )
+    assert verify_hmac_sha256(
+        offline_signing,
+        loaded_offline["hmac_signature"],
+        secret_key=pair_data["hmac_secret"],
+    )
+    # Nếu trẻ tự xóa blocked_domains trong SQLite cục bộ -> HMAC phát hiện ngay
+    assert (
+        verify_hmac_sha256(
+            dict(offline_signing, blocked_domains=[]),
+            loaded_offline["hmac_signature"],
+            secret_key=pair_data["hmac_secret"],
+        )
+        is False
+    )
 
     # Cập nhật lần nữa không truyền trường tùy chọn -> version == 3
     upd_pol_3 = client.put(
