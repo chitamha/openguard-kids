@@ -59,6 +59,21 @@ DEFAULT_SEED_FILE: Path = (
 _BLOCKED_SEED_ACTIONS: frozenset[str] = frozenset(
     {"BLOCK_BY_DEFAULT", "BLOCK_DOH"}
 )
+# Các tên miền mặc định do SafeSearch CNAME quản lý (tránh sinkhole 0.0.0.0)
+_SAFESEARCH_MANAGED_SEED_DOMAINS: frozenset[str] = frozenset(
+    {
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "youtubei.googleapis.com",
+        "google.com",
+        "www.google.com",
+        "bing.com",
+        "www.bing.com",
+        "duckduckgo.com",
+        "www.duckduckgo.com",
+    }
+)
 
 router = APIRouter(prefix="/domains", tags=["Domain Categories & NT6"])
 
@@ -429,6 +444,8 @@ async def delete_domain_rule(
 def seed_domains_from_file(
     db: Session,
     seed_path: Path = DEFAULT_SEED_FILE,
+    *,
+    prefer_safesearch: bool = True,
 ) -> tuple[int, int]:
     """Nạp idempotent bộ dữ liệu mẫu (>= 200 domain + 7 NT6) vào DB."""
     if not seed_path.is_file():
@@ -467,12 +484,17 @@ def seed_domains_from_file(
         cat = str(entry.get("category", "")).strip().lower()
         action = str(entry.get("action", "")).strip().upper()
         is_nt6 = is_protected_nt6_domain(dom)
+        defer_to_safesearch = (
+            prefer_safesearch and dom in _SAFESEARCH_MANAGED_SEED_DOMAINS
+        )
         db.add(
             DomainRule(
                 domain=dom,
                 category=EMERGENCY_CATEGORY if is_nt6 else cat,
                 is_blocked=(
-                    False if is_nt6 else action in _BLOCKED_SEED_ACTIONS
+                    False
+                    if (is_nt6 or defer_to_safesearch)
+                    else action in _BLOCKED_SEED_ACTIONS
                 ),
                 is_whitelist=is_nt6,
                 notes=str(entry.get("description", ""))[:255],

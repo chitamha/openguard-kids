@@ -44,8 +44,11 @@ SUPPORTED_REMOTE_ACTIONS: frozenset[str] = frozenset(
         "GRANT_TIME",
         "EXTEND_TIME",
         "SYNC_POLICY",
+        "PURGE_LOCAL_DATA",
     }
 )
+_WS_AUTH_HTTP_CODES: frozenset[int] = frozenset({401, 403})
+_WS_AUTH_CLOSE_CODES: frozenset[int] = frozenset({1008, 4401, 4403})
 DEFAULT_PING_INTERVAL_SEC: float = 30.0
 DEFAULT_BACKOFF_BASE_SEC: float = 1.0
 DEFAULT_BACKOFF_MAX_SEC: float = 60.0
@@ -88,6 +91,19 @@ def _default_ws_connect(url: str, **kwargs: Any) -> Any:
     return ws_mod.connect(url, **kwargs)
 
 
+def _is_ws_auth_error(exc: Exception) -> bool:
+    """Nhận diện lỗi JWT hết hạn/từ chối (HTTP 401/403 hoặc WS 1008/4401)."""
+    if getattr(exc, "status_code", None) in _WS_AUTH_HTTP_CODES:
+        return True
+    response = getattr(exc, "response", None)
+    if getattr(response, "status_code", None) in _WS_AUTH_HTTP_CODES:
+        return True
+    rcvd = getattr(exc, "rcvd", None)
+    if getattr(rcvd, "code", None) in _WS_AUTH_CLOSE_CODES:
+        return True
+    return getattr(exc, "code", None) in _WS_AUTH_CLOSE_CODES
+
+
 class AgentWebSocketClient:
     """Client WebSocket thường trực nhận lệnh khẩn cấp từ Cloud VPS."""
 
@@ -104,6 +120,7 @@ class AgentWebSocketClient:
         backoff_factor: float = DEFAULT_BACKOFF_FACTOR,
         verify_tls: bool = True,
         tls_config: TlsPinningConfig | None = None,
+        refresh_token_fn: Callable[[], AgentConfig] | None = None,
         on_status_change: Callable[[str], None] | None = None,
         clock: Callable[[], float] = time.perf_counter,
     ) -> None:
@@ -131,6 +148,7 @@ class AgentWebSocketClient:
             else TlsPinningConfig(verify_tls=bool(verify_tls))
         )
         self._verify_tls = self._tls_config.verify_tls
+        self._refresh_token_fn = refresh_token_fn
         self._on_status_change = on_status_change
         self._clock = clock
 
@@ -294,6 +312,17 @@ class AgentWebSocketClient:
             if ack_frame is not None:
                 await ws.send(ack_frame)
 
+    async def _try_refresh_token(self) -> bool:
+        """Làm mới JWT qua refresh_token_fn khi WS bị từ chối xác thực."""
+        if self._refresh_token_fn is None:
+            return False
+        try:
+            await asyncio.to_thread(self._refresh_token_fn)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("WebSocket JWT refresh failed: %s", exc)
+            return False
+
     async def run(
         self,
         *,
@@ -304,6 +333,7 @@ class AgentWebSocketClient:
         evt = asyncio.Event() if stop_event is None else stop_event
         attempt = 0
         total_attempts = 0
+        auth_refreshed = False
 
         while not evt.is_set():
             if max_attempts is not None and total_attempts >= max_attempts:
@@ -322,10 +352,17 @@ class AgentWebSocketClient:
                     attempt = 0
                     self._set_status("CONNECTED")
                     await self._serve_connection(ws, evt)
+                    auth_refreshed = False
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "WebSocket connection error (%s): %s", ws_url, exc
                 )
+                if _is_ws_auth_error(exc) and not auth_refreshed:
+                    if await self._try_refresh_token():
+                        auth_refreshed = True
+                        attempt = 0
+                        continue
+                auth_refreshed = False
 
             if evt.is_set():
                 break

@@ -853,6 +853,12 @@ def test_ws_client_backoff_commands_ack_and_thread(
         assert slow_ack is not None
         assert json.loads(slow_ack)["execution_latency_ms"] == 6000.0
 
+        purge_ack = await async_client.process_raw_message(
+            json.dumps({"action": "PURGE_LOCAL_DATA", "command_id": "c4"})
+        )
+        assert purge_ack is not None
+        assert json.loads(purge_ack)["status"] == "EXECUTED"
+
     asyncio.run(_exercise_messages())
     assert received == ["LOCK_NOW", "UNLOCK"]
 
@@ -945,6 +951,120 @@ def test_ws_client_backoff_commands_ack_and_thread(
     time.sleep(0.03)
     bg_client.stop(timeout_sec=1.0)
     assert bg_client.is_running is False
+
+
+def test_ws_client_jwt_refresh_on_auth_rejection(tmp_path: Path) -> None:
+    """Kiểm tra nhận diện lỗi auth WS & tự động refresh JWT sau 15 phút."""
+    cfg_mgr = _make_cfg_manager(tmp_path)
+    cfg_mgr.save(
+        AgentConfig(
+            server_url="https://ogk.myvps.vn",
+            device_id="dev_ws_auth",
+            access_token="jwt_dev",
+            refresh_token="ref_old",
+        )
+    )
+
+    class _AuthErr(Exception):
+        def __init__(self, **attrs: Any) -> None:
+            super().__init__("auth rejected")
+            for key, val in attrs.items():
+                setattr(self, key, val)
+
+    assert ws_mod._is_ws_auth_error(_AuthErr(status_code=401)) is True
+    assert (
+        ws_mod._is_ws_auth_error(
+            _AuthErr(response=types.SimpleNamespace(status_code=403))
+        )
+        is True
+    )
+    assert (
+        ws_mod._is_ws_auth_error(
+            _AuthErr(rcvd=types.SimpleNamespace(code=1008))
+        )
+        is True
+    )
+    assert ws_mod._is_ws_auth_error(_AuthErr(code=4401)) is True
+    assert ws_mod._is_ws_auth_error(OSError("network")) is False
+
+    seen_ws_auth: list[str] = []
+    refresh_calls = {"n": 0}
+
+    def _rotate_ws_jwt() -> AgentConfig:
+        refresh_calls["n"] += 1
+        return cfg_mgr.update_tokens(
+            access_token="jwt_refreshed", refresh_token="ref_new"
+        )
+
+    async def _run_jwt_refresh_ws() -> None:
+        stop_auth = asyncio.Event()
+
+        class _AuthAwareWS:
+            async def recv(self) -> str:
+                stop_auth.set()
+                pending: asyncio.Future[str] = (
+                    asyncio.get_running_loop().create_future()
+                )
+                return await pending
+
+            async def send(self, _frame: str) -> None:
+                return None  # pragma: no cover
+
+        @contextlib.asynccontextmanager
+        async def _auth_connect(_url: str, **kw: Any) -> Any:
+            auth_hdr = str(
+                kw.get("additional_headers", {}).get("Authorization", "")
+            )
+            seen_ws_auth.append(auth_hdr)
+            if auth_hdr != "Bearer jwt_refreshed":
+                raise _AuthErr(rcvd=types.SimpleNamespace(code=1008))
+            yield _AuthAwareWS()
+
+        auth_client = AgentWebSocketClient(
+            cfg_mgr,
+            lambda _m: {"status": "EXECUTED"},
+            connect_fn=_auth_connect,
+            refresh_token_fn=_rotate_ws_jwt,
+            ping_interval_sec=0.05,
+            backoff_base_sec=0.005,
+            backoff_max_sec=0.01,
+        )
+        attempts = await auth_client.run(stop_event=stop_auth, max_attempts=3)
+        assert attempts == 2
+        assert refresh_calls["n"] == 1
+        assert seen_ws_auth == ["Bearer jwt_dev", "Bearer jwt_refreshed"]
+
+        # Nhánh refresh_token_fn=None và refresh_token_fn ném lỗi đều an toàn
+        @contextlib.asynccontextmanager
+        async def _always_1008(_url: str, **_kw: Any) -> Any:
+            raise _AuthErr(code=1008)
+            yield  # pragma: no cover
+
+        no_ref_client = AgentWebSocketClient(
+            cfg_mgr,
+            lambda _m: {"status": "EXECUTED"},
+            connect_fn=_always_1008,
+            ping_interval_sec=0.05,
+            backoff_base_sec=0.005,
+            backoff_max_sec=0.01,
+        )
+        assert await no_ref_client.run(max_attempts=1) == 1
+
+        def _broken_refresh() -> AgentConfig:
+            raise RuntimeError("refresh endpoint down")
+
+        err_ref_client = AgentWebSocketClient(
+            cfg_mgr,
+            lambda _m: {"status": "EXECUTED"},
+            connect_fn=_always_1008,
+            refresh_token_fn=_broken_refresh,
+            ping_interval_sec=0.05,
+            backoff_base_sec=0.005,
+            backoff_max_sec=0.01,
+        )
+        assert await err_ref_client.run(max_attempts=1) == 1
+
+    asyncio.run(_run_jwt_refresh_ws())
 
 
 def test_comm_end_to_end_against_fastapi_server(tmp_path: Path) -> None:

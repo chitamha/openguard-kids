@@ -457,6 +457,13 @@ def test_domain_mutations_bump_policy_version_and_dispatch_sync_ws(
     assert _current_version() == 5
     assert dispatched[-1]["params"]["policy_version"] == 5
 
+    # Seed mặc định nhường youtube.com cho SafeSearch (không chặn cứng)
+    pol_after_seed = client.get(
+        f"/api/v1/policy/{child_id}", headers=headers
+    ).json()
+    assert "youtube.com" not in pol_after_seed["blocked_domains"]
+    assert "tiktok.com" in pol_after_seed["blocked_domains"]
+
     count_before = len(dispatched)
     r_seed2 = client.post("/api/v1/domains/seed", headers=headers)
     assert r_seed2.status_code == 200
