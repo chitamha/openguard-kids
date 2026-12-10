@@ -1078,6 +1078,19 @@ def test_generate_pdf_m1_to_m6_and_m4_latency_benchmark(
     assert allowed_stats["p95_ms"] >= allowed_stats["p50_ms"]
     assert out_pdf.is_file() and out_pdf.read_bytes().startswith(b"%PDF-")
 
+    # Kiểm tra hằng số thống kê Reports F3 (clock/dns_tampered & web)
+    from server.app.api.v1.reports import (
+        ACTIVE_EVENT_TYPES,
+        APP_EVENT_TYPES,
+        SECURITY_ALERT_EVENT_TYPES,
+        WEB_EVENT_TYPES,
+    )
+
+    assert "dns_tampered" in SECURITY_ALERT_EVENT_TYPES
+    assert "domain_query" in WEB_EVENT_TYPES
+    assert "app_start" in APP_EVENT_TYPES
+    assert "app_stop" in ACTIVE_EVENT_TYPES
+
     # Phủ nhánh đăng ký TTF trên cả Linux CI (không có C:\Windows\Fonts)
     vera_dir = Path(reportlab.__file__).resolve().parent / "fonts"
     f_reg, f_bold, f_mono = pdf_mod._register_fonts(

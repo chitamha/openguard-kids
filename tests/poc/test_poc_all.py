@@ -124,8 +124,8 @@ class TestSeedsComplianceNT2NT6:
         assert counts["kids_entertainment"] == 30
         assert counts["social_media"] == 35
         assert counts["online_games"] == 35
-        assert counts["doh_bypass"] == 25
         assert counts["harmful_content"] == 40
+        assert counts["uncategorized"] == 25
 
     def test_nt2_fqdn_only(self, seed_data: dict[str, Any]) -> None:
         """

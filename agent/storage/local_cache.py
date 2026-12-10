@@ -187,6 +187,8 @@ class LocalCache:
                     blocked_app_hashes TEXT NOT NULL,
                     blocked_domains TEXT NOT NULL,
                     whitelist_domains TEXT NOT NULL,
+                    quota_limited_domains TEXT NOT NULL DEFAULT '[]',
+                    schedule_limited_domains TEXT NOT NULL DEFAULT '[]',
                     safesearch_enforced INTEGER NOT NULL,
                     hmac_signature TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -203,6 +205,18 @@ class LocalCache:
                 conn.execute(
                     "ALTER TABLE cached_policy "
                     "ADD COLUMN child_id INTEGER NOT NULL DEFAULT 0;"
+                )
+            if "quota_limited_domains" not in policy_cols:
+                conn.execute(
+                    "ALTER TABLE cached_policy "
+                    "ADD COLUMN quota_limited_domains TEXT NOT NULL "
+                    "DEFAULT '[]';"
+                )
+            if "schedule_limited_domains" not in policy_cols:
+                conn.execute(
+                    "ALTER TABLE cached_policy "
+                    "ADD COLUMN schedule_limited_domains TEXT NOT NULL "
+                    "DEFAULT '[]';"
                 )
             conn.execute(
                 """
@@ -282,6 +296,14 @@ class LocalCache:
             str(item).strip().lower()
             for item in policy.get("whitelist_domains", [])
         ]
+        quota_limited_domains = [
+            str(item).strip().lower()
+            for item in policy.get("quota_limited_domains", [])
+        ]
+        schedule_limited_domains = [
+            str(item).strip().lower()
+            for item in policy.get("schedule_limited_domains", [])
+        ]
         safesearch = bool(policy.get("safesearch_enforced", True))
         hmac_sig = str(policy.get("hmac_signature", ""))
         updated_at = str(policy.get("updated_at") or _utc_now_iso())
@@ -295,6 +317,8 @@ class LocalCache:
             "blocked_app_hashes": blocked_hashes,
             "blocked_domains": blocked_domains,
             "whitelist_domains": whitelist_domains,
+            "quota_limited_domains": quota_limited_domains,
+            "schedule_limited_domains": schedule_limited_domains,
             "safesearch_enforced": safesearch,
             "hmac_signature": hmac_sig,
             "updated_at": updated_at,
@@ -309,9 +333,10 @@ class LocalCache:
                     id, child_id, policy_version, daily_limit_minutes,
                     weekend_limit_minutes, schedule_matrix,
                     blocked_app_hashes, blocked_domains, whitelist_domains,
+                    quota_limited_domains, schedule_limited_domains,
                     safesearch_enforced, hmac_signature, updated_at
                 )
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     child_id = excluded.child_id,
                     policy_version = excluded.policy_version,
@@ -321,6 +346,9 @@ class LocalCache:
                     blocked_app_hashes = excluded.blocked_app_hashes,
                     blocked_domains = excluded.blocked_domains,
                     whitelist_domains = excluded.whitelist_domains,
+                    quota_limited_domains = excluded.quota_limited_domains,
+                    schedule_limited_domains =
+                        excluded.schedule_limited_domains,
                     safesearch_enforced = excluded.safesearch_enforced,
                     hmac_signature = excluded.hmac_signature,
                     updated_at = excluded.updated_at;
@@ -334,6 +362,8 @@ class LocalCache:
                     json.dumps(blocked_hashes),
                     json.dumps(blocked_domains),
                     json.dumps(whitelist_domains),
+                    json.dumps(quota_limited_domains),
+                    json.dumps(schedule_limited_domains),
                     1 if safesearch else 0,
                     hmac_sig,
                     updated_at,
@@ -361,6 +391,12 @@ class LocalCache:
                 "blocked_app_hashes": json.loads(row["blocked_app_hashes"]),
                 "blocked_domains": json.loads(row["blocked_domains"]),
                 "whitelist_domains": json.loads(row["whitelist_domains"]),
+                "quota_limited_domains": json.loads(
+                    row["quota_limited_domains"]
+                ),
+                "schedule_limited_domains": json.loads(
+                    row["schedule_limited_domains"]
+                ),
                 "safesearch_enforced": bool(row["safesearch_enforced"]),
                 "hmac_signature": str(row["hmac_signature"]),
                 "updated_at": str(row["updated_at"]),
@@ -666,6 +702,14 @@ class LocalCache:
         except ValueError:
             return None
         return parsed if math.isfinite(parsed) else None
+
+    def purge_queues(self) -> None:
+        """Xóa sạch hàng đợi sự kiện & yêu cầu chờ đồng bộ trên máy trạm."""
+        with self._lock, contextlib.closing(
+            sqlite3.connect(self._db_path, timeout=5.0)
+        ) as conn, conn:
+            conn.execute("DELETE FROM event_queue;")
+            conn.execute("DELETE FROM child_request_queue;")
 
     def purge_all_data(self) -> None:
         """Xóa toàn bộ dữ liệu cục bộ của trẻ theo yêu cầu F3."""

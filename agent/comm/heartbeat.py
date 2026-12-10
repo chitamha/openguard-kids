@@ -28,6 +28,7 @@ import requests
 from agent.comm.tls_pinning import (
     TlsPinningConfig,
     build_pinned_requests_session,
+    resolve_default_tls_config,
 )
 from agent.core.clock_guard import ClockCheckResult, ClockGuard
 from agent.core.config import AgentConfig, AgentConfigManager
@@ -88,6 +89,12 @@ def build_policy_signing_payload(policy: Mapping[str, Any]) -> dict[str, Any]:
         ],
         "whitelist_domains": [
             str(item) for item in policy.get("whitelist_domains", [])
+        ],
+        "quota_limited_domains": [
+            str(item) for item in policy.get("quota_limited_domains", [])
+        ],
+        "schedule_limited_domains": [
+            str(item) for item in policy.get("schedule_limited_domains", [])
         ],
         "safesearch_enforced": bool(policy["safesearch_enforced"]),
     }
@@ -172,12 +179,11 @@ class HeartbeatClient:
         )
         self._interval_sec = float(interval_sec)
         self._timeout_sec = float(timeout_sec)
-        self._tls_config = tls_config
-        self._verify_tls = (
-            tls_config.verify_tls
-            if tls_config is not None
-            else bool(verify_tls)
+        resolved_tls = resolve_default_tls_config(
+            tls_config, verify_tls=bool(verify_tls)
         )
+        self._tls_config = resolved_tls
+        self._verify_tls = resolved_tls.verify_tls
         self._require_hmac = bool(require_hmac)
         self._drop_invalid_batches = bool(drop_invalid_batches)
         self._device_fingerprint = (

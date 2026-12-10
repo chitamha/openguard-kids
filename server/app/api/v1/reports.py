@@ -26,20 +26,20 @@ from server.app.models.device import Device
 from server.app.models.event import Event
 from server.app.models.policy import Policy
 from server.app.models.user import User
+from server.app.schemas.event import (
+    ACTIVE_EVENT_TYPES,
+    APP_BLOCKED_EVENT_TYPES,
+    APP_EVENT_TYPES,
+    SECURITY_ALERT_EVENT_TYPES,
+    WEB_BLOCKED_EVENT_TYPES,
+    WEB_EVENT_TYPES,
+)
 from server.app.schemas.report import (
     ChildReportResponse,
     DailyUsagePoint,
     ReportPeriod,
     TopSubjectItem,
 )
-
-ACTIVE_EVENT_TYPES: frozenset[str] = frozenset(
-    {"app_usage", "app_active", "web_usage"}
-)
-APP_EVENT_TYPES: frozenset[str] = frozenset(
-    {"app_usage", "app_active", "app_blocked"}
-)
-WEB_EVENT_TYPES: frozenset[str] = frozenset({"web_usage", "web_blocked"})
 
 router = APIRouter(prefix="/reports", tags=["Reports & Analytics (F3)"])
 
@@ -166,6 +166,7 @@ def build_child_report(
     total_active_seconds = 0
     web_blocked_total = 0
     app_blocked_total = 0
+    tamper_alert_total = 0
 
     for ev in events:
         day_key = ev.timestamp.date().isoformat()
@@ -176,25 +177,27 @@ def build_child_report(
         if etype in ACTIVE_EVENT_TYPES:
             d_bucket[0] += dur
             total_active_seconds += dur
-        elif etype == "web_blocked":
+        elif etype in WEB_BLOCKED_EVENT_TYPES:
             d_bucket[1] += 1
             web_blocked_total += 1
-        elif etype == "app_blocked":
+        elif etype in APP_BLOCKED_EVENT_TYPES:
             d_bucket[2] += 1
             app_blocked_total += 1
+        elif etype in SECURITY_ALERT_EVENT_TYPES:
+            tamper_alert_total += 1
 
         if etype in APP_EVENT_TYPES:
             bucket = app_buckets.setdefault(ev.subject, [0, 0, 0])
             bucket[0] += dur
             bucket[1] += 1
-            if etype == "app_blocked":
+            if etype in APP_BLOCKED_EVENT_TYPES:
                 bucket[2] += 1
         elif etype in WEB_EVENT_TYPES:
             dom = ev.subject.lower()
             bucket = domain_buckets.setdefault(dom, [0, 0, 0])
             bucket[0] += dur
             bucket[1] += 1
-            if etype == "web_blocked":
+            if etype in WEB_BLOCKED_EVENT_TYPES:
                 bucket[2] += 1
                 b_dom = blocked_domain_buckets.setdefault(dom, [0, 0, 0])
                 b_dom[1] += 1
@@ -228,6 +231,7 @@ def build_child_report(
         total_blocked=web_blocked_total + app_blocked_total,
         web_blocked_count=web_blocked_total,
         app_blocked_count=app_blocked_total,
+        tamper_alert_count=tamper_alert_total,
         total_events=len(events),
         daily_limit_minutes=daily_limit,
         weekend_limit_minutes=weekend_limit,

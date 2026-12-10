@@ -500,6 +500,24 @@ class LocalDNSProxy:
                 domains, True, include_subdomains=True
             )
 
+    def replace_quota_limited_domains(self, domains: Iterable[str]) -> None:
+        """Cập nhật danh sách tên miền giới hạn theo quota hằng ngày."""
+        with self._lock:
+            self._quota_matcher.clear()
+            self._quota_matcher.add_many(
+                domains, True, include_subdomains=True
+            )
+
+    def replace_schedule_limited_domains(
+        self, domains: Iterable[str]
+    ) -> None:
+        """Cập nhật danh sách tên miền giới hạn theo lịch khung giờ."""
+        with self._lock:
+            self._schedule_matcher.clear()
+            self._schedule_matcher.add_many(
+                domains, True, include_subdomains=True
+            )
+
     def drain_blocked_events(self) -> list[BlockedDomainEvent]:
         """Lấy và làm sạch hàng đợi sự kiện web_blocked để gửi theo lô."""
         with self._lock:

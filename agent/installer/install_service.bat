@@ -38,10 +38,17 @@ if exist "%REPO_ROOT%\.venv\Scripts\python.exe" (
 
 echo [1/5] Tao va khoa quyen thu muc du lieu Windows ACL truoc khi ghi cau hinh...
 if not exist "%DATA_DIR%" mkdir "%DATA_DIR%"
-icacls "%DATA_DIR%" /inheritance:r /remove:g "*S-1-5-32-545" "*S-1-5-11" "*S-1-1-0" /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /T >nul
+icacls "%DATA_DIR%" /inheritance:r /remove:g "*S-1-5-32-545" "*S-1-5-11" "*S-1-1-0" /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" >nul
 if %errorlevel% neq 0 (
     echo [LOI] Khong the khoa ACL qua icacls cho %DATA_DIR%!
     exit /b 1
+)
+if exist "%DATA_DIR%\*" (
+    icacls "%DATA_DIR%\*" /reset /T >nul
+    if %errorlevel% neq 0 (
+        echo [LOI] Khong the dong bo ACL cho du lieu trong %DATA_DIR%!
+        exit /b 1
+    )
 )
 
 echo [2/5] Thiet lap bien moi truong OGK_SERVER_URL=%TARGET_URL% va luu config...

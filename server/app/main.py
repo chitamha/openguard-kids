@@ -29,14 +29,19 @@ from server.app.core.cleanup_tasks import run_periodic_cleanup
 from server.app.core.config import ROOT_DIR, settings
 from server.app.core.security import extract_client_ip
 from server.app.db.base import Base
-from server.app.db.session import engine, get_db
+from server.app.db.session import (
+    engine,
+    ensure_domain_rules_migration,
+    get_db,
+)
 
 DASHBOARD_DIR = ROOT_DIR / "dashboard"
 TEMPLATES_DIR = DASHBOARD_DIR / "templates"
 STATIC_DIR = DASHBOARD_DIR / "static"
 
-# Ensure all database tables exist
+# Ensure all database tables exist and upgrade legacy schema
 Base.metadata.create_all(bind=engine)
+ensure_domain_rules_migration(engine)
 
 
 @asynccontextmanager

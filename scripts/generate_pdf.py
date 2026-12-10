@@ -29,7 +29,7 @@ import time
 from typing import Any
 
 from dnslib import QTYPE, RCODE, RR, A, DNSRecord
-from reportlab.graphics.shapes import Drawing, Rect, String
+from reportlab.graphics.shapes import Drawing, Line, Rect, String
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle
@@ -469,6 +469,121 @@ def _build_section_table(
     return tbl
 
 
+def _build_m1_packet_flow_diagram(font_reg: str, font_bold: str) -> Drawing:
+    """Vẽ sơ đồ vector luồng xử lý gói tin DNS UDP:53 qua LocalDNSProxy."""
+    drawing = Drawing(520, 142)
+    nodes = [
+        (8, 56, 98, 36, "#eff6ff", "#1d4ed8", "Trình duyệt / OS", "Query :53"),
+        (
+            134,
+            56,
+            114,
+            36,
+            "#f0fdf4",
+            "#15803d",
+            "LocalDNSProxy",
+            "127.0.0.1:53",
+        ),
+        (
+            286,
+            102,
+            224,
+            28,
+            "#ecfeff",
+            "#0e7490",
+            "NT6 Whitelist (111.vn)",
+            "Forward Upstream 1.1.1.1",
+        ),
+        (
+            286,
+            70,
+            224,
+            28,
+            "#fef2f2",
+            "#b91c1c",
+            "Blacklist / DoH / Quota",
+            "Sinkhole 0.0.0.0 / ::",
+        ),
+        (
+            286,
+            38,
+            224,
+            28,
+            "#fefce8",
+            "#a16207",
+            "SafeSearch (Google/YT)",
+            "CNAME 216.239.38.120",
+        ),
+        (
+            286,
+            6,
+            224,
+            28,
+            "#f8fafc",
+            "#475569",
+            "Canary DoH (Mozilla)",
+            "NXDOMAIN (tắt DoH)",
+        ),
+    ]
+    for x, y, w, h, bg, stroke, title, sub in nodes:
+        drawing.add(
+            Rect(
+                x,
+                y,
+                w,
+                h,
+                fillColor=colors.HexColor(bg),
+                strokeColor=colors.HexColor(stroke),
+                strokeWidth=1.0,
+                rx=4,
+                ry=4,
+            )
+        )
+        drawing.add(
+            String(
+                x + 6,
+                y + h - 12,
+                title,
+                fontName=font_bold,
+                fontSize=7.4,
+                fillColor=colors.HexColor(stroke),
+            )
+        )
+        drawing.add(
+            String(
+                x + 6,
+                y + 6,
+                sub,
+                fontName=font_reg,
+                fontSize=6.8,
+                fillColor=colors.HexColor("#1e293b"),
+            )
+        )
+
+    drawing.add(
+        Line(
+            106,
+            74,
+            134,
+            74,
+            strokeColor=colors.HexColor("#334155"),
+            strokeWidth=1.2,
+        )
+    )
+    for target_y in (116, 84, 52, 20):
+        drawing.add(
+            Line(
+                248,
+                74,
+                286,
+                target_y,
+                strokeColor=colors.HexColor("#64748b"),
+                strokeWidth=0.9,
+            )
+        )
+    return drawing
+
+
 def _build_m4_bar_chart(m4: dict[str, Any], font_reg: str) -> Drawing:
     """Vẽ biểu đồ vector so sánh p50 và p95 độ trễ DNS (ms)."""
     drawing = Drawing(520, 118)
@@ -869,19 +984,75 @@ def build_pdf(
             body_style,
         )
     )
+    story.append(Spacer(1, 6))
+    story.append(_build_m1_packet_flow_diagram(font_reg, font_bold))
     story.append(PageBreak())
     story.append(
         Paragraph(
-            "M2. Kiểm thử Tích hợp Lọc Tên miền 6 Nhóm &amp; Whitelist NT6",
+            "M2. So sánh 4 Phương pháp Lọc Web &amp; Kiểm thử Tích hợp NT6",
             h1_style,
         )
     )
     story.append(
         Paragraph(
-            "Kiểm chứng end-to-end trong "
-            "<code>tests/integration/test_dns_filter_flow.py</code> trên bộ "
-            "dữ liệu <b>217 tên miền chuẩn</b> (210 miền thuộc 6 nhóm + 7 "
-            "miền cứu nạn NT6 trong <code>sample_domains.json</code>):",
+            "Đánh giá kỹ thuật 4 phương pháp chặn web trên Windows theo "
+            "5 tiêu chí cốt lõi để lý giải lựa chọn <b>Local DNS Proxy + "
+            "Firewall/Registry DoH Block</b> cho OpenGuard Kids:",
+            body_style,
+        )
+    )
+    m2_comp_rows = [
+        [
+            "Phương pháp lọc",
+            "Triển khai & Quyền",
+            "Wildcard & Subdomain",
+            "SafeSearch & DoH",
+            "Độ ổn định & NT2",
+        ],
+        [
+            "1. Sửa file Hosts",
+            "Trung bình (ghi Admin); dễ bị phần mềm quét",
+            "Kém (không hỗ trợ *.domain)",
+            "Không CNAME SafeSearch; dễ bypass bằng DoH",
+            "Ổn định nhưng giới hạn < 50KB tệp",
+        ],
+        [
+            "2. Local DNS Proxy (OpenGuard)",
+            "Dễ (Service SYSTEM port 53 + AdapterGuard)",
+            "Tốt (Trie ngược wildcard *.tiktok.com)",
+            "Chuẩn (CNAME rewrite + canary NXDOMAIN)",
+            "Latency < 2ms; chỉ lưu FQDN (đạt NT2)",
+        ],
+        [
+            "3. WFP / Kernel Driver",
+            "Rất khó (yêu cầu ký EV Driver, dễ BSOD)",
+            "Tốt ở lớp L3/L4 nhưng phức tạp SNI",
+            "Khó rewrite CNAME động cấp DNS",
+            "Rủi ro crash kernel cao khi update Windows",
+        ],
+        [
+            "4. HTTPS MITM Proxy",
+            "Khó (cài Root CA vào máy + mọi trình duyệt)",
+            "Tốt nhưng phá TLS Certificate Pinning",
+            "Cưỡng chế được nhưng lỗi app ngân hàng/game",
+            "Giải mã toàn URL -> rủi ro vi phạm NT2",
+        ],
+    ]
+    story.append(
+        _build_section_table(
+            m2_comp_rows,
+            [95, 105, 100, 115, 125],
+            font_reg,
+            font_bold,
+            "#0f766e",
+        )
+    )
+    story.append(Spacer(1, 6))
+    story.append(
+        Paragraph(
+            "Kết quả kiểm chứng end-to-end trong "
+            "<code>tests/integration/test_dns_filter_flow.py</code> trên "
+            "<b>217 tên miền chuẩn</b> (210 miền 6 nhóm + 7 miền NT6):",
             body_style,
         )
     )
@@ -948,8 +1119,8 @@ def build_pdf(
             "Đổi Wi-Fi/Ethernet DNS -> 8.8.8.8 hoặc DHCP",
             "AdapterGuard (poll 2s) khôi phục 127.0.0.1 + "
             "flushdns (SLA <= 5s)",
-            "Unit test pass 100%; xem bảng đo Admin tại "
-            "M1_M3_NETWORK_EXPERIMENTS.md",
+            "Unit test pass 100% (test_adapter_guard.py); chạy "
+            "setup_dns.ps1 quyền Admin để khóa thực địa",
         ],
         [
             "2. DoH / DoT (443, 853)",

@@ -104,6 +104,8 @@ def build_policy_signing_payload(
     safesearch_enforced: bool,
     blocked_domains: list[str] | None = None,
     whitelist_domains: list[str] | None = None,
+    quota_limited_domains: list[str] | None = None,
+    schedule_limited_domains: list[str] | None = None,
 ) -> dict[str, Any]:
     """Tạo cấu trúc dữ liệu chuẩn để ký và xác minh HMAC-SHA256."""
     return {
@@ -118,6 +120,16 @@ def build_policy_signing_payload(
         ),
         "whitelist_domains": (
             list(whitelist_domains) if whitelist_domains is not None else []
+        ),
+        "quota_limited_domains": (
+            list(quota_limited_domains)
+            if quota_limited_domains is not None
+            else []
+        ),
+        "schedule_limited_domains": (
+            list(schedule_limited_domains)
+            if schedule_limited_domains is not None
+            else []
         ),
         "safesearch_enforced": safesearch_enforced,
     }
@@ -135,6 +147,7 @@ class ChildCreateRequest(BaseModel):
 
     name: str = Field(..., min_length=1, max_length=100)
     age: int = Field(..., ge=1, le=18)
+    auto_seed_domains: bool = False
 
     @field_validator("name")
     @classmethod
@@ -217,6 +230,8 @@ class PolicyResponse(BaseModel):
     updated_at: datetime
     blocked_domains: list[str] = Field(default_factory=list)
     whitelist_domains: list[str] = Field(default_factory=list)
+    quota_limited_domains: list[str] = Field(default_factory=list)
+    schedule_limited_domains: list[str] = Field(default_factory=list)
     sync_dispatch: list[dict[str, Any]] = Field(default_factory=list)
 
 

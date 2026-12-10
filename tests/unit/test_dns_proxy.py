@@ -1130,6 +1130,13 @@ class TestLocalDNSProxyUnit:
                     data_v6, _ = cli_v6.recvfrom(4096)
                 v6_resp = DNSRecord.parse(data_v6)
                 assert str(v6_resp.rr[0].rdata) == "::"
+                # 6. Dynamic quota/schedule domain replacement & clear
+                live_proxy.replace_quota_limited_domains(["roblox.com"])
+                live_proxy.replace_schedule_limited_domains(["twitch.tv"])
+                live_proxy.set_quota_exceeded(True)
+                live_proxy.set_schedule_restricted(True)
+                assert live_proxy.is_blocked("roblox.com") is True
+                assert live_proxy.is_blocked("twitch.tv") is True
             finally:
                 live_proxy.stop()
                 proxy_thread.join(timeout=2.0)

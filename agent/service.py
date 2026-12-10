@@ -21,6 +21,7 @@ import importlib
 import json
 import logging
 from pathlib import Path
+import sqlite3
 import sys
 import threading
 import time
@@ -34,6 +35,16 @@ _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 if _REPO_ROOT not in sys.path:  # pragma: no cover
     sys.path.insert(0, _REPO_ROOT)
 
+from agent.comm import (  # noqa: E402
+    AgentWebSocketClient,
+    EnrollClient,
+    EnrollmentError,
+    HeartbeatClient,
+    TlsPinningConfig,
+    build_pinned_requests_session,
+    compute_device_fingerprint,
+    resolve_default_tls_config,
+)
 from agent.core.clock_guard import ClockCheckResult, ClockGuard  # noqa: E402
 from agent.core.config import (  # noqa: E402
     DEFAULT_SERVER_URL,
@@ -52,6 +63,10 @@ from agent.enforcers.lock import LockResult, ScreenLocker  # noqa: E402
 from agent.ipc.pipe_server import (  # noqa: E402
     IpcNotification,
     NamedPipeServer,
+)
+from agent.network.adapter_guard import (  # noqa: E402
+    AdapterCheckRecord,
+    AdapterGuard,
 )
 from agent.network.dns_proxy import LocalDNSProxy  # noqa: E402
 from agent.storage.acl_manager import apply_directory_acl  # noqa: E402
@@ -145,6 +160,14 @@ class AgentServiceCoordinator:
         comm_sync_fn: (
             Callable[[AgentConfig], Mapping[str, Any] | None] | None
         ) = None,
+        tls_config: TlsPinningConfig | None = None,
+        enroll_client: EnrollClient | None = None,
+        heartbeat_client: HeartbeatClient | None = None,
+        ws_client: AgentWebSocketClient | None = None,
+        adapter_guard: AdapterGuard | None = None,
+        manage_comm: bool = True,
+        manage_adapter_guard: bool = False,
+        device_fingerprint: str | None = None,
         fallback_lock_fn: Callable[[], bool] = wts_disconnect_active_session,
         acl_applier: Callable[[str | Path], Any] | None = None,
         manage_dns_proxy: bool = True,
@@ -166,16 +189,23 @@ class AgentServiceCoordinator:
         self._data_dir = (
             default_data_dir() if data_dir is None else Path(data_dir)
         )
+        self._acl_applier = (
+            apply_directory_acl if acl_applier is None else acl_applier
+        )
         self._config_manager = (
             config_manager
             if config_manager is not None
             else AgentConfigManager(self._data_dir / "config.json")
         )
-        self._cache = (
-            cache
-            if cache is not None
-            else LocalCache(self._data_dir / "agent.db")
-        )
+        if cache is not None:
+            self._cache = cache
+        else:
+            db_path = self._data_dir / "agent.db"
+            try:
+                self._cache = LocalCache(db_path)
+            except sqlite3.OperationalError:
+                self._acl_applier(self._data_dir)
+                self._cache = LocalCache(db_path)
         self._state_flush_interval_sec = float(state_flush_interval_sec)
         self._clock_guard = (
             clock_guard
@@ -201,10 +231,19 @@ class AgentServiceCoordinator:
         )
         self._http_get = requests.get if http_get is None else http_get
         self._comm_sync_fn = comm_sync_fn
-        self._fallback_lock_fn = fallback_lock_fn
-        self._acl_applier = (
-            apply_directory_acl if acl_applier is None else acl_applier
+        self._tls_config = resolve_default_tls_config(tls_config)
+        self._enroll_client = enroll_client
+        self._heartbeat_client = heartbeat_client
+        self._ws_client = ws_client
+        self._adapter_guard = adapter_guard
+        self._manage_comm = bool(manage_comm)
+        self._manage_adapter_guard = bool(manage_adapter_guard)
+        self._device_fingerprint = (
+            device_fingerprint.strip().lower()
+            if device_fingerprint
+            else None
         )
+        self._fallback_lock_fn = fallback_lock_fn
         self._manage_dns_proxy = bool(manage_dns_proxy)
         self._user_session_ttl_sec = float(user_session_ttl_sec)
         self._tamper_relock_cooldown_sec = float(tamper_relock_cooldown_sec)
@@ -556,6 +595,29 @@ class AgentServiceCoordinator:
                 if str(domain).strip()
             ]
             self._dns_proxy.replace_blocked_domains(blocked)
+        quota_domains = normalized.get("quota_limited_domains")
+        if quota_domains is not None:
+            self._dns_proxy.replace_quota_limited_domains(
+                [
+                    str(d).strip().lower()
+                    for d in quota_domains
+                    if str(d).strip()
+                ]
+            )
+        sched_domains = normalized.get("schedule_limited_domains")
+        if sched_domains is not None:
+            self._dns_proxy.replace_schedule_limited_domains(
+                [
+                    str(d).strip().lower()
+                    for d in sched_domains
+                    if str(d).strip()
+                ]
+            )
+        self._dns_proxy.set_schedule_restricted(
+            not self._schedule.is_allowed_at(
+                self._clock_guard.effective_local_now()
+            )
+        )
 
         return normalized
 
@@ -607,6 +669,88 @@ class AgentServiceCoordinator:
                 )
             )
 
+    def _get_device_fingerprint(self) -> str:
+        if self._device_fingerprint is None:
+            self._device_fingerprint = compute_device_fingerprint()
+        return self._device_fingerprint
+
+    def _get_enroll_client(self) -> EnrollClient:
+        if self._enroll_client is None:
+            self._enroll_client = EnrollClient(
+                self._config_manager, tls_config=self._tls_config
+            )
+        return self._enroll_client
+
+    def _on_hb_policy_updated(self, policy: dict[str, Any]) -> None:
+        self.apply_policy(policy, persist=True)
+
+    def _get_heartbeat_client(self) -> HeartbeatClient:
+        if self._heartbeat_client is None:
+            self._heartbeat_client = HeartbeatClient(
+                self._config_manager,
+                self._cache,
+                clock_guard=self._clock_guard,
+                tls_config=self._tls_config,
+                device_fingerprint=self._get_device_fingerprint(),
+                refresh_token_fn=lambda: (
+                    self._get_enroll_client().refresh_tokens()
+                ),
+                on_policy_updated=self._on_hb_policy_updated,
+            )
+        return self._heartbeat_client
+
+    def _get_ws_client(self) -> AgentWebSocketClient:
+        if self._ws_client is None:
+            self._ws_client = AgentWebSocketClient(
+                self._config_manager,
+                self.handle_remote_command,
+                clock_guard=self._clock_guard,
+                tls_config=self._tls_config,
+                device_fingerprint=self._get_device_fingerprint(),
+                refresh_token_fn=lambda: (
+                    self._get_enroll_client().refresh_tokens()
+                ),
+            )
+        return self._ws_client
+
+    def _on_dns_tamper(self, record: AdapterCheckRecord) -> None:
+        """Ghi sự kiện dns_tampered (NT4) và đẩy cảnh báo tới Tray UI."""
+        payload = record.to_event_payload()
+        self._cache.enqueue_event(
+            str(payload["event_type"]),
+            str(payload["subject"]),
+            duration_sec=0,
+            timestamp=str(payload["timestamp"]),
+        )
+        self._pipe_server.push_notification(
+            IpcNotification(
+                kind="dns_tampered",
+                title="Cảnh báo DNS bị thay đổi",
+                message=(
+                    f"Phát hiện DNS trên {record.adapter_name} bị đổi "
+                    "trái phép và đã tự khôi phục về 127.0.0.1."
+                ),
+                actor="Hệ thống OpenGuard Kids",
+            )
+        )
+
+    def _get_adapter_guard(self) -> AdapterGuard:
+        if self._adapter_guard is None:
+            self._adapter_guard = AdapterGuard(on_tamper=self._on_dns_tamper)
+        return self._adapter_guard
+
+    def _probe_health_response(
+        self, cfg: AgentConfig, health_url: str
+    ) -> Any:
+        if (
+            self._http_get is requests.get
+            and cfg.is_https
+            and self._tls_config.has_custom_tls
+        ):
+            with build_pinned_requests_session(self._tls_config) as sess:
+                return sess.get(health_url, timeout=5.0)
+        return self._http_get(health_url, timeout=5.0)
+
     def sync_cloud_health(self) -> bool:
         """Kiểm tra /health từ Cloud VPS, đồng bộ UTC và kích hoạt comm."""
         cfg = (
@@ -619,7 +763,7 @@ class AgentServiceCoordinator:
         health_url = f"{cfg.server_url}/health"
 
         try:
-            resp = self._http_get(health_url, timeout=5.0)
+            resp = self._probe_health_response(cfg, health_url)
             if int(resp.status_code) != 200:
                 raise OSError(f"Unexpected status code: {resp.status_code}")
             payload = resp.json()
@@ -645,10 +789,14 @@ class AgentServiceCoordinator:
         online_utc = self._clock_guard.effective_utc_now().timestamp()
         self._cache.set_float_state(STATE_KEY_LAST_ONLINE_UTC, online_utc)
 
+        new_policy: Mapping[str, Any] | None = None
         if self._comm_sync_fn is not None:
             new_policy = self._comm_sync_fn(cfg)
-            if new_policy is not None:
-                self.apply_policy(new_policy, persist=True)
+        elif cfg.is_enrolled:
+            hb_client = self._get_heartbeat_client()
+            new_policy = hb_client.as_comm_sync_callback()(cfg)
+        if new_policy is not None:
+            self.apply_policy(new_policy, persist=True)
 
         return True
 
@@ -774,6 +922,9 @@ class AgentServiceCoordinator:
         snapshot = self._time_tracker.tick()
         now_local = self._clock_guard.effective_local_now()
         self._dns_proxy.set_quota_exceeded(snapshot.is_limit_exceeded)
+        self._dns_proxy.set_schedule_restricted(
+            not self._schedule.is_allowed_at(now_local)
+        )
 
         events = self._warning_manager.evaluate_policy(
             schedule=self._schedule,
@@ -919,6 +1070,26 @@ class AgentServiceCoordinator:
                 status = "EXECUTED"
         elif action == "SYNC_POLICY":
             status = "EXECUTED" if self.sync_cloud_health() else "FAILED"
+        elif action == "PURGE_LOCAL_DATA":
+            scope = (
+                str(params.get("scope", message.get("scope", "queues_only")))
+                .strip()
+                .lower()
+            )
+            if scope == "all":
+                self._cache.purge_all_data()
+                self._time_tracker.reset_daily()
+                self._schedule = ScheduleMatrix.allow_all()
+                self._app_blocker.update_blocked_hashes([])
+                self._dns_proxy.replace_blocked_domains([])
+                self._dns_proxy.replace_quota_limited_domains([])
+                self._dns_proxy.replace_schedule_limited_domains([])
+                status = "EXECUTED"
+            elif scope == "queues_only":
+                self._cache.purge_queues()
+                status = "EXECUTED"
+            else:
+                status = "FAILED"
         else:
             status = "FAILED"
 
@@ -967,14 +1138,40 @@ class AgentServiceCoordinator:
 
         return cycles
 
+    def _start_auxiliary_services(self) -> None:
+        cfg = (
+            self._config
+            if self._config is not None
+            else self._config_manager.load()
+        )
+        self._config = cfg
+        self.start_dns_proxy()
+        self._pipe_server.start()
+        if (
+            self._manage_comm
+            and self._comm_sync_fn is None
+            and cfg.is_enrolled
+        ):
+            self._get_ws_client().start()
+        if self._manage_adapter_guard:
+            self._get_adapter_guard().start()
+
+    def _stop_auxiliary_services(self, timeout_sec: float = 3.0) -> None:
+        if self._adapter_guard is not None:
+            self._adapter_guard.stop(timeout_sec=timeout_sec)
+        if self._ws_client is not None:
+            self._ws_client.stop(timeout_sec=timeout_sec)
+        self._pipe_server.stop(timeout_sec=timeout_sec)
+        self.stop_dns_proxy(timeout_sec=timeout_sec)
+        self.flush_state()
+
     def start_background(self, *, interval_sec: float = 1.0) -> None:
-        """Khởi chạy DNS Proxy, Pipe Server và vòng lặp điều phối nền."""
+        """Khởi chạy DNS Proxy, Pipe Server, WS/AdapterGuard & vòng lặp."""
         with self._lock:
             if self._loop_thread is not None and self._loop_thread.is_alive():
                 return
             self._stop_event.clear()
-            self.start_dns_proxy()
-            self._pipe_server.start()
+            self._start_auxiliary_services()
             self._loop_thread = threading.Thread(
                 target=self.run_loop,
                 kwargs={
@@ -994,9 +1191,7 @@ class AgentServiceCoordinator:
             self._loop_thread = None
         if thread is not None and thread.is_alive():
             thread.join(timeout=timeout_sec)
-        self._pipe_server.stop(timeout_sec=timeout_sec)
-        self.stop_dns_proxy(timeout_sec=timeout_sec)
-        self.flush_state()
+        self._stop_auxiliary_services(timeout_sec=timeout_sec)
 
 
 class WindowsServiceRunner:
@@ -1032,8 +1227,7 @@ class WindowsServiceRunner:
     ) -> int:
         """Chạy dịch vụ trong SvcDoRun tới khi nhận tín hiệu SvcStop."""
         self._stop_event.clear()
-        self._coordinator.start_dns_proxy()
-        self._coordinator.pipe_server.start()
+        self._coordinator._start_auxiliary_services()
         try:
             cycles = self._coordinator.run_loop(
                 interval_sec=interval_sec,
@@ -1041,9 +1235,7 @@ class WindowsServiceRunner:
                 max_cycles=max_cycles,
             )
         finally:
-            self._coordinator.pipe_server.stop()
-            self._coordinator.stop_dns_proxy()
-            self._coordinator.flush_state()
+            self._coordinator._stop_auxiliary_services()
         return cycles
 
 
@@ -1084,7 +1276,9 @@ def create_win32_service_class(
         def __init__(self, args: Any) -> None:
             """Khởi tạo ServiceFramework và bộ chạy WindowsServiceRunner."""
             super().__init__(args)
-            self._runner = WindowsServiceRunner()
+            self._runner = WindowsServiceRunner(
+                AgentServiceCoordinator(manage_adapter_guard=True)
+            )
 
         def SvcStop(self) -> None:
             """Báo SCM trạng thái STOP_PENDING và dừng coordinator."""
@@ -1147,6 +1341,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Lưu OGK_SERVER_URL vào config.json cục bộ rồi thoát",
     )
     parser.add_argument(
+        "--pair",
+        default=None,
+        help="Ghép đôi thiết bị bằng mã PIN 8 số từ Dashboard rồi thoát",
+    )
+    parser.add_argument(
         "--data-dir",
         default=None,
         help="Thư mục dữ liệu cục bộ thay cho ProgramData",
@@ -1161,6 +1360,36 @@ def main(argv: Sequence[str] | None = None) -> int:
         current = url_cfg_mgr.load()
         current.server_url = normalize_server_url(args.configure_url)
         url_cfg_mgr.save(current)
+        return 0
+
+    if args.pair:
+        cfg_dir = Path(args.data_dir) if args.data_dir else default_data_dir()
+        apply_directory_acl(cfg_dir)
+        env_override = (
+            {"OGK_SERVER_URL": args.server_url} if args.server_url else None
+        )
+        pair_cfg_mgr = AgentConfigManager(
+            cfg_dir / "config.json", env=env_override
+        )
+        enroll = EnrollClient(
+            pair_cfg_mgr, tls_config=resolve_default_tls_config()
+        )
+        try:
+            pair_res = enroll.pair(args.pair, server_url=args.server_url)
+        except EnrollmentError as exc:
+            print(f"Pair failed: {exc}", file=sys.stderr)
+            return 1
+        print(
+            json.dumps(
+                {
+                    "status": "paired",
+                    "device_id": pair_res.device_id,
+                    "child_id": pair_res.child_id,
+                    "server_url": pair_res.server_url,
+                },
+                ensure_ascii=False,
+            )
+        )
         return 0
 
     if args.console or args.once:
@@ -1178,10 +1407,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             if env_override is not None or data_dir is not None
             else None
         )
+        effective_cfg = (
+            cfg_mgr.load()
+            if cfg_mgr is not None
+            else AgentConfigManager(
+                default_data_dir() / "config.json"
+            ).load()
+        )
         coordinator = AgentServiceCoordinator(
             data_dir=data_dir,
             config_manager=cfg_mgr,
             manage_dns_proxy=not args.once,
+            manage_adapter_guard=bool(
+                not args.once and effective_cfg.is_enrolled
+            ),
         )
         if args.once:
             coordinator.bootstrap()
@@ -1191,14 +1430,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             coordinator.flush_state()
             print(json.dumps(summary, ensure_ascii=False))
             return 0
-        coordinator.start_dns_proxy()
-        coordinator.pipe_server.start()
+        coordinator._start_auxiliary_services()
         try:
             coordinator.run_loop(interval_sec=0.0, max_cycles=args.cycles)
         finally:
-            coordinator.pipe_server.stop()
-            coordinator.stop_dns_proxy()
-            coordinator.flush_state()
+            coordinator._stop_auxiliary_services()
         return 0
 
     try:

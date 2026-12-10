@@ -70,36 +70,20 @@ def build_icacls_command(
     )
     if allow_users_read:
         cmd.append(f"{SID_USERS}:(OI)(CI)R")
-    cmd.append("/T")
     return cmd
 
 
-def apply_directory_acl(
-    target_dir: str | Path,
-    *,
-    allow_users_read: bool = False,
-    runner: Callable[..., Any] = subprocess.run,
-    os_name: str | None = None,
+def build_icacls_reset_children_command(target_dir: str | Path) -> list[str]:
+    """Tạo lệnh đồng bộ kế thừa ACL cho tệp/thư mục con hiện có."""
+    return ["icacls", str(Path(target_dir) / "*"), "/reset", "/T"]
+
+
+def _execute_icacls(
+    cmd: list[str],
+    target_path: Path,
+    runner: Callable[..., Any],
 ) -> AclResult:
-    """Tạo thư mục đích và áp dụng ACL chỉ cho phép SYSTEM/Admin ghi."""
-    target_path = Path(target_dir)
-    target_path.mkdir(parents=True, exist_ok=True)
-    effective_os = os.name if os_name is None else os_name
-
-    if effective_os != "nt":
-        # Trên POSIX (Linux CI), đặt chmod 0700 để mô phỏng cô lập quyền ghi
-        os.chmod(target_path, 0o700)
-        return AclResult(
-            applied=True,
-            target_dir=str(target_path),
-            command=("chmod", "700", str(target_path)),
-            returncode=0,
-            message="POSIX chmod 0700 applied on non-Windows host.",
-        )
-
-    cmd = build_icacls_command(
-        target_path, allow_users_read=allow_users_read
-    )
+    """Thực thi một câu lệnh icacls và chuẩn hóa kết quả trả về."""
     try:
         proc = runner(
             cmd,
@@ -131,7 +115,6 @@ def apply_directory_acl(
             returncode=returncode,
             message=output or f"icacls exited with {returncode}",
         )
-
     return AclResult(
         applied=True,
         target_dir=str(target_path),
@@ -141,26 +124,57 @@ def apply_directory_acl(
     )
 
 
+def apply_directory_acl(
+    target_dir: str | Path,
+    *,
+    allow_users_read: bool = False,
+    runner: Callable[..., Any] = subprocess.run,
+    os_name: str | None = None,
+) -> AclResult:
+    """Tạo thư mục đích và áp dụng ACL chỉ cho phép SYSTEM/Admin ghi."""
+    target_path = Path(target_dir)
+    target_path.mkdir(parents=True, exist_ok=True)
+    effective_os = os.name if os_name is None else os_name
+
+    if effective_os != "nt":
+        # Trên POSIX (Linux CI), đặt chmod 0700 để mô phỏng cô lập quyền ghi
+        os.chmod(target_path, 0o700)
+        return AclResult(
+            applied=True,
+            target_dir=str(target_path),
+            command=("chmod", "700", str(target_path)),
+            returncode=0,
+            message="POSIX chmod 0700 applied on non-Windows host.",
+        )
+
+    cmd = build_icacls_command(
+        target_path, allow_users_read=allow_users_read
+    )
+    dir_result = _execute_icacls(cmd, target_path, runner)
+    if not dir_result.applied:
+        return dir_result
+
+    # Chỉ đồng bộ kế thừa con sau khi thư mục cha đã có (OI)(CI)F để
+    # tránh icacls /T tước nhầm ACE của tệp có sẵn (như agent.db).
+    if any(target_path.iterdir()):
+        reset_cmd = build_icacls_reset_children_command(target_path)
+        reset_result = _execute_icacls(reset_cmd, target_path, runner)
+        if not reset_result.applied:
+            return reset_result
+
+    return dir_result
+
+
 def _posix_mode(path: Path) -> int:
     """Trả về st_mode của thư mục trên hệ điều hành POSIX."""
     return path.stat().st_mode
 
 
-def verify_directory_acl(
-    target_dir: str | Path,
-    *,
-    runner: Callable[..., Any] = subprocess.run,
-    os_name: str | None = None,
+def _verify_single_nt_acl(
+    target_path: Path,
+    runner: Callable[..., Any],
 ) -> bool:
-    """Kiểm tra thư mục không cấp quyền ghi/sửa/toàn quyền cho Users."""
-    target_path = Path(target_dir)
-    if not target_path.exists():
-        return False
-
-    effective_os = os.name if os_name is None else os_name
-    if effective_os != "nt":
-        return (_posix_mode(target_path) & 0o077) == 0
-
+    """Xác minh một đường dẫn Windows có DACL hợp lệ và không hở Users."""
     try:
         proc = runner(
             ["icacls", str(target_path)],
@@ -184,12 +198,14 @@ def verify_directory_acl(
     dangerous_tokens = frozenset(
         {"f", "m", "w", "wd", "ad", "gw", "ga", "d", "dc", "wdac", "wo"}
     )
+    ace_count = 0
     for line in lines:
         lowered = line.lower()
         if lowered.startswith(target_prefix):
             lowered = lowered[len(target_prefix):].strip()
         if ":" not in lowered:
             continue
+        ace_count += 1
         principal, perms = lowered.split(":", 1)
         perm_tokens = {
             tok.strip()
@@ -210,4 +226,31 @@ def verify_directory_acl(
         if is_user_principal and (perm_tokens & dangerous_tokens):
             return False
 
+    return ace_count > 0
+
+
+def verify_directory_acl(
+    target_dir: str | Path,
+    *,
+    runner: Callable[..., Any] = subprocess.run,
+    os_name: str | None = None,
+) -> bool:
+    """Kiểm tra thư mục và tệp nhạy cảm không cấp quyền ghi cho Users."""
+    target_path = Path(target_dir)
+    if not target_path.exists():
+        return False
+
+    effective_os = os.name if os_name is None else os_name
+    if effective_os != "nt":
+        return (_posix_mode(target_path) & 0o077) == 0
+
+    if not _verify_single_nt_acl(target_path, runner):
+        return False
+
+    for name in ("agent.db", "agent.db-wal", "config.json"):
+        child_path = target_path / name
+        if child_path.exists() and not _verify_single_nt_acl(
+            child_path, runner
+        ):
+            return False
     return True

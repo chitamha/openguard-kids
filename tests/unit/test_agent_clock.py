@@ -392,6 +392,43 @@ def test_local_cache_policy_nt2_events_requests_and_purge(
     cache.set_float_state("quota_used", 123.5)
     assert cache.get_float_state("quota_used") == pytest.approx(123.5)
 
+    # Kiểm tra migration thêm quota/schedule_limited_domains & purge_queues
+    legacy_db = tmp_path / "legacy_cache.db"
+    with contextlib.closing(sqlite3.connect(legacy_db)) as conn, conn:
+        conn.execute(
+            """
+            CREATE TABLE cached_policy (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                policy_version INTEGER NOT NULL,
+                daily_limit_minutes INTEGER NOT NULL,
+                weekend_limit_minutes INTEGER NOT NULL,
+                schedule_matrix TEXT NOT NULL,
+                blocked_app_hashes TEXT NOT NULL,
+                blocked_domains TEXT NOT NULL,
+                whitelist_domains TEXT NOT NULL,
+                safesearch_enforced INTEGER NOT NULL,
+                hmac_signature TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+    migrated = LocalCache(legacy_db)
+    migrated.save_policy(
+        {
+            "policy_version": 2,
+            "quota_limited_domains": ["roblox.com"],
+            "schedule_limited_domains": ["youtube.com"],
+        }
+    )
+    loaded_m = migrated.load_policy()
+    assert loaded_m is not None
+    assert loaded_m["quota_limited_domains"] == ["roblox.com"]
+    migrated.enqueue_event("web_blocked", "tiktok.com")
+    migrated.enqueue_child_request("more_time", "Need 10m")
+    migrated.purge_queues()
+    assert migrated.count_pending_events() == 0
+    assert migrated.count_pending_requests() == 0
+
     cache.purge_all_data()
     assert cache.load_policy() is None
     assert cache.count_pending_events() == 0
@@ -418,12 +455,11 @@ def test_acl_manager_icacls_posix_and_verification(
         "/grant:r",
         f"{SID_SYSTEM}:(OI)(CI)F",
         f"{SID_ADMINISTRATORS}:(OI)(CI)F",
-        "/T",
     ]
     cmd_read = build_icacls_command(target_dir, allow_users_read=True)
     assert f"{SID_USERS}:(OI)(CI)R" in cmd_read
     assert "/remove:g" not in cmd_read
-    assert cmd_read[-1] == "/T"
+    assert "/T" not in cmd_read
 
     # Nhánh POSIX (Linux CI): giả lập _posix_mode để chạy chuẩn trên mọi OS
     posix_res = apply_directory_acl(target_dir, os_name="posix")
@@ -545,6 +581,64 @@ def test_acl_manager_icacls_posix_and_verification(
         verify_directory_acl(target_dir, runner=_timeout_runner, os_name="nt")
         is False
     )
+
+    # Phát hiện DACL rỗng trên agent.db và đồng bộ quyền con khi có tệp
+    (target_dir / "agent.db").write_text("sqlite", encoding="utf-8")
+
+    def _empty_dacl_child_runner(
+        cmd: list[str], **_kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
+        if cmd[1].endswith("agent.db"):
+            stdout = (
+                f"{target_dir / 'agent.db'} \n"
+                "Successfully processed 1 files; Failed processing 0 files\n"
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout, "")
+        return _ok_runner(cmd)
+
+    assert (
+        verify_directory_acl(
+            target_dir, runner=_empty_dacl_child_runner, os_name="nt"
+        )
+        is False
+    )
+
+    captured_cmds.clear()
+    with_child_res = apply_directory_acl(
+        target_dir, runner=_ok_runner, os_name="nt"
+    )
+    assert with_child_res.applied is True
+    assert len(captured_cmds) == 2
+    assert "/reset" in captured_cmds[1] and "/T" in captured_cmds[1]
+
+    def _child_ok_runner(
+        cmd: list[str], **_kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
+        if cmd[1].endswith("agent.db"):
+            stdout = (
+                f"{target_dir / 'agent.db'} "
+                "NT AUTHORITY\\SYSTEM:(I)(F)\n"
+                "    BUILTIN\\Administrators:(I)(F)\n"
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout, "")
+        return _ok_runner(cmd)
+
+    assert verify_directory_acl(
+        target_dir, runner=_child_ok_runner, os_name="nt"
+    )
+
+    def _reset_fail_runner(
+        cmd: list[str], **_kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
+        if "/reset" in cmd:
+            return subprocess.CompletedProcess(cmd, 5, "", "Reset denied")
+        return subprocess.CompletedProcess(cmd, 0, "Successfully", "")
+
+    reset_fail = apply_directory_acl(
+        target_dir, runner=_reset_fail_runner, os_name="nt"
+    )
+    assert reset_fail.applied is False
+    assert reset_fail.returncode == 5
 
 
 def test_config_urls_dpapi_and_manager_persistence(

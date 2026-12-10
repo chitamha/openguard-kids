@@ -30,6 +30,7 @@ from agent.comm.tls_pinning import (
     TlsPinningConfig,
     build_pinned_ws_connection_class,
     build_ssl_context,
+    resolve_default_tls_config,
     verify_websocket_tls_pin,
 )
 from agent.core.clock_guard import ClockGuard
@@ -120,6 +121,7 @@ class AgentWebSocketClient:
         backoff_factor: float = DEFAULT_BACKOFF_FACTOR,
         verify_tls: bool = True,
         tls_config: TlsPinningConfig | None = None,
+        device_fingerprint: str | None = None,
         refresh_token_fn: Callable[[], AgentConfig] | None = None,
         on_status_change: Callable[[str], None] | None = None,
         clock: Callable[[], float] = time.perf_counter,
@@ -135,6 +137,7 @@ class AgentWebSocketClient:
         self._config_manager = config_manager
         self._command_handler = command_handler
         self._clock_guard = clock_guard
+        self._custom_connect = connect_fn is not None
         self._connect_fn = (
             _default_ws_connect if connect_fn is None else connect_fn
         )
@@ -142,12 +145,16 @@ class AgentWebSocketClient:
         self._backoff_base_sec = float(backoff_base_sec)
         self._backoff_max_sec = float(backoff_max_sec)
         self._backoff_factor = float(backoff_factor)
-        self._tls_config = (
-            tls_config
-            if tls_config is not None
-            else TlsPinningConfig(verify_tls=bool(verify_tls))
+        self._explicit_tls_config = tls_config is not None
+        self._tls_config = resolve_default_tls_config(
+            tls_config, verify_tls=bool(verify_tls)
         )
         self._verify_tls = self._tls_config.verify_tls
+        self._device_fingerprint = (
+            device_fingerprint.strip().lower()
+            if device_fingerprint
+            else None
+        )
         self._refresh_token_fn = refresh_token_fn
         self._on_status_change = on_status_change
         self._clock = clock
@@ -195,9 +202,12 @@ class AgentWebSocketClient:
             "proxy": None,
         }
         if cfg.access_token:
-            kwargs["additional_headers"] = {
+            headers: dict[str, str] = {
                 "Authorization": f"Bearer {cfg.access_token}"
             }
+            if self._device_fingerprint:
+                headers["X-Device-Fingerprint"] = self._device_fingerprint
+            kwargs["additional_headers"] = headers
         if ws_url.startswith("wss://"):
             ssl_ctx = build_ssl_context(self._tls_config)
             kwargs["ssl"] = ssl_ctx
@@ -347,7 +357,9 @@ class AgentWebSocketClient:
 
             try:
                 async with self._connect_fn(ws_url, **kwargs) as ws:
-                    if ws_url.startswith("wss://"):
+                    if ws_url.startswith("wss://") and (
+                        not self._custom_connect or self._explicit_tls_config
+                    ):
                         verify_websocket_tls_pin(ws, self._tls_config)
                     attempt = 0
                     self._set_status("CONNECTED")

@@ -47,6 +47,7 @@ erDiagram
     CHILDREN ||--o{ POLICIES : "áp dụng (1:N)"
     CHILDREN ||--o{ EVENTS : "phát sinh (1:N)"
     CHILDREN ||--o{ CHILD_REQUESTS : "gửi yêu cầu (1:N)"
+    CHILDREN ||--o{ DOMAIN_RULES : "áp dụng luật web (1:N)"
     DEVICES ||--o{ EVENTS : "ghi nhận (1:N)"
 
     USERS {
@@ -93,8 +94,11 @@ erDiagram
 
     DOMAIN_RULES {
         int id PK "Khóa chính tự tăng"
-        string domain UK "Tên miền (Index, Unique, vd: tiktok.com)"
-        string category "Nhóm: social, gaming, adult, education, etc."
+        int parent_id FK "Khóa ngoại USERS.id (CASCADE DELETE)"
+        int child_id FK "Khóa ngoại CHILDREN.id (CASCADE DELETE)"
+        string domain "Tên miền FQDN (UNIQUE cùng child_id)"
+        string category "6 nhóm: education, kids_entertainment, social_media, online_games, harmful_content, uncategorized"
+        string access_mode "allow | block | whitelist | quota_limited | schedule_limited"
         bool is_blocked "Chặn truy cập qua DNS (0.0.0.0)"
         bool is_whitelist "Danh sách cho phép khẩn cấp"
         string notes "Ghi chú phân loại"
@@ -167,8 +171,8 @@ erDiagram
   * `hmac_signature`: Chữ ký số HMAC-SHA256 tính toán từ nội dung policy và secret key của Server. Agent xác thực chữ ký này trước khi áp dụng nhằm chống trẻ am hiểu CNTT tự sửa file policy trên máy trạm.
 
 ### 3.5. Bảng `domain_rules` (Bộ quy tắc Phân loại Tên miền Web)
-* **Mục đích:** Cung cấp cơ sở dữ liệu lọc web cho DNS Proxy (M1, M2).
-* **Phân loại:** Lưu trữ tên miền chuẩn FQDN, danh mục 6 nhóm tuổi (`education`, `social`, `gaming`, `entertainment`, `adult`, `suspicious`) và chỉ thị cấm (`is_blocked`) hoặc miễn trừ khẩn cấp (`is_whitelist`).
+* **Mục đích:** Cung cấp cơ sở dữ liệu lọc web riêng cho từng hồ sơ trẻ em (`child_id`) và từng phụ huynh (`parent_id`) cho DNS Proxy (M1, M2).
+* **Phân loại:** Lưu trữ tên miền chuẩn FQDN, danh mục 6 nhóm chuẩn F2 (`education`, `kids_entertainment`, `social_media`, `online_games`, `harmful_content`, `uncategorized`) + `emergency_nt6`, chế độ `access_mode` (`allow`, `block`, `whitelist`, `quota_limited`, `schedule_limited`) và chỉ thị cấm (`is_blocked`) hoặc miễn trừ khẩn cấp (`is_whitelist`).
 
 ### 3.6. Bảng `events` (Nhật ký Hoạt động Máy trạm)
 * **Mục đích:** Tiếp nhận và lưu trữ báo cáo định kỳ 60s từ Agent.
@@ -237,8 +241,11 @@ erDiagram
 | Cột | Kiểu dữ liệu (SQLAlchemy / SQLite) | Ràng buộc & Mặc định | Khóa / Chỉ mục (Index) | Mô tả |
 | :--- | :--- | :--- | :--- | :--- |
 | `id` | `Integer` | `NOT NULL`, `AUTOINCREMENT` | **PK**, `ix_domain_rules_id` | Khóa chính tự tăng |
-| `domain` | `String(255)` | `NOT NULL`, `UNIQUE` | `UNIQUE`, `ix_domain_rules_domain` | Tên miền FQDN |
-| `category` | `String(50)` | `NOT NULL` | — | Nhóm nội dung (`social`, `gaming`, `adult`, ...) |
+| `parent_id` | `Integer` | `NULL` | **FK** → `users.id` (`ON DELETE CASCADE`), `ix_domain_rules_parent_id` | Phụ huynh sở hữu luật |
+| `child_id` | `Integer` | `NULL` | **FK** → `children.id` (`ON DELETE CASCADE`), `ix_domain_rules_child_id` | Hồ sơ trẻ áp dụng luật |
+| `domain` | `String(255)` | `NOT NULL` | `UNIQUE(child_id, domain)`, `ix_domain_rules_domain` | Tên miền FQDN |
+| `category` | `String(50)` | `NOT NULL` | — | Nhóm nội dung (6 nhóm F2 + `emergency_nt6`) |
+| `access_mode` | `String(24)` | `NOT NULL`, `DEFAULT 'block'` | — | `allow` / `block` / `whitelist` / `quota_limited` / `schedule_limited` |
 | `is_blocked` | `Boolean` | `NOT NULL`, `DEFAULT True` | — | Cờ chặn qua DNS |
 | `is_whitelist` | `Boolean` | `NOT NULL`, `DEFAULT False` | — | Cờ danh sách trắng ưu tiên |
 | `notes` | `String(255)` | `NOT NULL`, `DEFAULT ''` | — | Ghi chú phân loại |

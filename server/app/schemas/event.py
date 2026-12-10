@@ -23,14 +23,48 @@ ALLOWED_EVENT_TYPES: frozenset[str] = frozenset(
     {
         "app_usage",
         "app_active",
+        "app_start",
+        "app_stop",
         "app_blocked",
+        "blocked_app",
         "web_blocked",
+        "blocked_domain",
         "web_usage",
+        "domain_query",
+        "quota_warning",
         "screen_locked",
+        "locked",
+        "unlock_request",
+        "override_granted",
         "clock_tampered",
+        "dns_tampered",
     }
 )
-WEB_EVENT_TYPES: frozenset[str] = frozenset({"web_blocked", "web_usage"})
+ACTIVE_EVENT_TYPES: frozenset[str] = frozenset(
+    {"app_usage", "app_active", "app_stop", "web_usage", "domain_query"}
+)
+APP_EVENT_TYPES: frozenset[str] = frozenset(
+    {
+        "app_usage",
+        "app_active",
+        "app_start",
+        "app_stop",
+        "app_blocked",
+        "blocked_app",
+    }
+)
+APP_BLOCKED_EVENT_TYPES: frozenset[str] = frozenset(
+    {"app_blocked", "blocked_app"}
+)
+WEB_EVENT_TYPES: frozenset[str] = frozenset(
+    {"web_blocked", "blocked_domain", "web_usage", "domain_query"}
+)
+WEB_BLOCKED_EVENT_TYPES: frozenset[str] = frozenset(
+    {"web_blocked", "blocked_domain"}
+)
+SECURITY_ALERT_EVENT_TYPES: frozenset[str] = frozenset(
+    {"clock_tampered", "dns_tampered"}
+)
 
 FORBIDDEN_NT2_KEYS: frozenset[str] = frozenset(
     {

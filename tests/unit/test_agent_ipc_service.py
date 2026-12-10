@@ -24,7 +24,7 @@ import pytest
 import requests
 
 from agent.core.clock_guard import ClockGuard
-from agent.core.config import AgentConfigManager
+from agent.core.config import AgentConfig, AgentConfigManager
 from agent.core.schedule_matrix import BLOCKS_PER_DAY, DAYS_PER_WEEK
 from agent.core.time_tracker import TimeTracker
 from agent.core.warning import WarningEvent, WarningManager
@@ -1468,3 +1468,234 @@ def test_install_service_bat_contains_required_scm_and_acl_rules() -> None:
             block_depth += 1
     assert block_depth == 0
     assert goto_targets <= defined_labels
+
+
+def test_service_comm_tls_acl_recovery_purge_and_cli_pair(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Phủ nhánh phục hồi ACL SQLite, comm/TLS, PURGE_LOCAL_DATA và --pair."""
+    # 1. OperationalError khi mở LocalCache -> tự gọi acl_applier và mở lại
+    orig_cache_cls = service_mod.LocalCache
+    cache_calls = {"n": 0}
+
+    def _flaky_cache(path: Path) -> Any:
+        cache_calls["n"] += 1
+        if cache_calls["n"] == 1:
+            raise sqlite3.OperationalError("unable to open database file")
+        return orig_cache_cls(path)
+
+    acl_fix_calls: list[Path] = []
+
+    def _record_acl(d: str | Path) -> AclResult:
+        acl_fix_calls.append(Path(d))
+        return AclResult(True, str(d), ("icacls",), 0, "ok")
+
+    monkeypatch.setattr(service_mod, "LocalCache", _flaky_cache)
+    recovered = AgentServiceCoordinator(
+        data_dir=tmp_path / "acl_recover",
+        acl_applier=_record_acl,
+        manage_dns_proxy=False,
+    )
+    assert len(acl_fix_calls) == 1
+    assert recovered.cache is not None
+    monkeypatch.undo()
+
+    # 2. Lazily constructed comm/adapter clients, _probe_health_response HTTPS,
+    #    _on_dns_tamper, apply_policy quota/schedule & PURGE_LOCAL_DATA
+    from agent.comm import EnrollResult, TlsPinningConfig
+    from agent.network.adapter_guard import AdapterCheckRecord
+
+    cfg_dir = tmp_path / "enrolled_svc"
+    cfg_mgr = AgentConfigManager(
+        cfg_dir / "config.json",
+        env={"OGK_SERVER_URL": "https://ogk.example.com"},
+    )
+    cfg_mgr.save(
+        AgentConfig(
+            server_url="https://ogk.example.com",
+            device_id="dev_svc_1",
+            access_token="tok_1",
+            refresh_token="ref_1",
+            hmac_secret="a" * 64,
+        )
+    )
+    coord = AgentServiceCoordinator(
+        data_dir=cfg_dir,
+        config_manager=cfg_mgr,
+        dns_proxy=LocalDNSProxy(
+            port=0,
+            resolve_safesearch_target=False,
+            auto_whitelist_server=False,
+        ),
+        tls_config=TlsPinningConfig.for_letsencrypt_cloud(),
+        acl_applier=lambda d: AclResult(True, str(d), ("icacls",), 0, "ok"),
+        manage_dns_proxy=False,
+    )
+    assert len(coord._get_device_fingerprint()) == 64
+    assert coord._get_enroll_client() is not None
+    assert coord._get_heartbeat_client() is not None
+    assert coord._get_ws_client() is not None
+    assert coord._get_adapter_guard() is not None
+
+    monkeypatch.setattr(
+        coord._enroll_client,
+        "refresh_tokens",
+        lambda: cfg_mgr.load(),
+    )
+    hb_refresh = coord._get_heartbeat_client()._refresh_token_fn
+    assert hb_refresh is not None
+    assert hb_refresh() == cfg_mgr.load()
+    ws_refresh = coord._get_ws_client()._refresh_token_fn
+    assert ws_refresh is not None
+    assert ws_refresh() == cfg_mgr.load()
+
+    coord._on_hb_policy_updated(
+        {
+            "child_id": 1,
+            "policy_version": 2,
+            "daily_limit_minutes": 60,
+            "weekend_limit_minutes": 90,
+            "quota_limited_domains": ["roblox.com"],
+            "schedule_limited_domains": ["twitch.tv"],
+        }
+    )
+    assert "roblox.com" in coord.dns_proxy.quota_limited
+    assert "twitch.tv" in coord.dns_proxy.schedule_limited
+
+    # _probe_health_response với build_pinned_requests_session giả lập
+    @contextlib.contextmanager
+    def _fake_sess(_tls: Any) -> Any:
+        yield types.SimpleNamespace(
+            get=lambda _u, timeout=5.0: _FakeHttpResponse(
+                200, {"status": "healthy"}
+            )
+        )
+
+    monkeypatch.setattr(
+        service_mod, "build_pinned_requests_session", _fake_sess
+    )
+    monkeypatch.setattr(
+        coord._heartbeat_client,
+        "as_comm_sync_callback",
+        lambda: (lambda _cfg: {"policy_version": 3, "blocked_domains": []}),
+    )
+    assert coord.sync_cloud_health() is True
+
+    # _on_dns_tamper
+    coord._on_dns_tamper(
+        AdapterCheckRecord(
+            adapter_name="Wi-Fi",
+            observed_dns=("8.8.8.8",),
+            expected_dns="127.0.0.1",
+            tampered=True,
+            restored=True,
+            recovery_ms=50.0,
+            within_sla=True,
+            timestamp="2026-12-10T00:00:00Z",
+        )
+    )
+    assert coord.cache.count_pending_events() >= 1
+    assert any(
+        n.kind == "dns_tampered" for n in coord.pipe_server._notifications
+    )
+
+    # PURGE_LOCAL_DATA (queues_only / all / invalid)
+    assert (
+        coord.handle_remote_command(
+            {"action": "PURGE_LOCAL_DATA", "params": {"scope": "bad"}}
+        )["status"]
+        == "FAILED"
+    )
+    assert (
+        coord.handle_remote_command(
+            {"action": "PURGE_LOCAL_DATA", "params": {"scope": "queues_only"}}
+        )["status"]
+        == "EXECUTED"
+    )
+    assert coord.cache.count_pending_events() == 0
+    coord.cache.save_policy({"policy_version": 3})
+    assert (
+        coord.handle_remote_command(
+            {"action": "PURGE_LOCAL_DATA", "params": {"scope": "all"}}
+        )["status"]
+        == "EXECUTED"
+    )
+    assert coord.cache.load_policy() is None
+
+    # Vòng đời _start_auxiliary_services khi bật manage_adapter_guard=True
+    started: list[str] = []
+    coord._manage_adapter_guard = True
+    monkeypatch.setattr(
+        coord._ws_client, "start", lambda: started.append("ws_start")
+    )
+    monkeypatch.setattr(
+        coord._ws_client,
+        "stop",
+        lambda **_kw: started.append("ws_stop"),
+    )
+    monkeypatch.setattr(
+        coord._adapter_guard, "start", lambda: started.append("ag_start")
+    )
+    monkeypatch.setattr(
+        coord._adapter_guard,
+        "stop",
+        lambda **_kw: started.append("ag_stop"),
+    )
+    monkeypatch.setattr(coord.pipe_server, "start", lambda: None)
+    monkeypatch.setattr(coord.pipe_server, "stop", lambda **_kw: None)
+    coord._start_auxiliary_services()
+    coord._stop_auxiliary_services(timeout_sec=0.1)
+    assert started == ["ws_start", "ag_start", "ag_stop", "ws_stop"]
+
+    # CLI --pair thành công & thất bại
+    pair_dir = tmp_path / "cli_pair"
+    monkeypatch.setattr(
+        service_mod,
+        "apply_directory_acl",
+        lambda d: AclResult(True, str(d), ("icacls",), 0, "ok"),
+    )
+
+    class _FakeEnroll:
+        def __init__(self, *_a: Any, **_kw: Any) -> None:
+            pass
+
+        def pair(
+            self, pin: str, server_url: str | None = None
+        ) -> EnrollResult:
+            if pin == "00000000":
+                raise service_mod.EnrollmentError("Invalid PIN")
+            return EnrollResult(
+                device_id="dev_pair",
+                child_id=5,
+                hostname="WIN-PC",
+                os_version="Windows 11",
+                access_token="t",
+                refresh_token="r",
+                expires_in=900,
+                policy_version=1,
+                server_url=server_url or "https://ogk.example.com",
+                device_fingerprint="a" * 64,
+                hmac_secret="h" * 64,
+            )
+
+    monkeypatch.setattr(service_mod, "EnrollClient", _FakeEnroll)
+    assert (
+        service_mod.main(
+            [
+                "--pair",
+                "12345678",
+                "--server-url",
+                "https://ogk.example.com",
+                "--data-dir",
+                str(pair_dir),
+            ]
+        )
+        == 0
+    )
+    assert (
+        service_mod.main(
+            ["--pair", "00000000", "--data-dir", str(pair_dir)]
+        )
+        == 1
+    )

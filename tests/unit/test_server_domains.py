@@ -9,6 +9,8 @@ Bộ kiểm thử đơn vị cho API /api/v1/domains (TV2 - 05/12/2026 - F2, NT2
 from __future__ import annotations
 
 from collections.abc import Iterator
+import contextlib
+import json
 from pathlib import Path
 from typing import Any
 
@@ -476,4 +478,353 @@ def test_domain_mutations_bump_policy_version_and_dispatch_sync_ws(
     assert html_res.status_code == 200
     assert "emergency_nt6" in html_res.text
     assert "emergency_whitelist" not in html_res.text
+    enrollment_pin_store.clear()
+
+
+def test_domain_per_child_access_modes_migration_and_age_defaults(
+    domains_env: tuple[TestClient, sessionmaker[Session], dict[str, str]],
+    tmp_path: Path,
+) -> None:
+    """Phủ nhánh access_mode, cô lập theo trẻ/nhà, độ tuổi 6-11 & migration."""
+    import sqlite3 as _sqlite3
+    from server.app.core.domain_seed import default_policy_limits_for_age
+    from server.app.db.session import ensure_domain_rules_migration
+    from server.app.models.child import Child
+    from server.app.models.domain_rule import DomainRule
+    from server.app.schemas.domain import resolve_access_mode_and_flags
+
+    client, SessionLocalTest, h1 = domains_env
+
+    assert default_policy_limits_for_age(8) == (60, 90)
+    assert default_policy_limits_for_age(14) == (120, 180)
+    assert resolve_access_mode_and_flags(
+        access_mode="whitelist", is_blocked=False, is_whitelist=False
+    ) == ("whitelist", False, True)
+    assert resolve_access_mode_and_flags(
+        access_mode="block", is_blocked=False, is_whitelist=False
+    ) == ("block", True, False)
+    assert resolve_access_mode_and_flags(
+        access_mode=None, is_blocked=False, is_whitelist=True
+    ) == ("whitelist", False, True)
+    assert resolve_access_mode_and_flags(
+        access_mode=None, is_blocked=False, is_whitelist=False
+    ) == ("allow", False, False)
+    with pytest.raises(ValueError, match="CONFLICTING_DOMAIN_FLAGS"):
+        resolve_access_mode_and_flags(
+            access_mode=None, is_blocked=True, is_whitelist=True
+        )
+
+    # Tạo 2 con (9 tuổi và 14 tuổi) + phụ huynh khác để test IDOR & xung đột
+    c_kid = int(
+        client.post(
+            "/api/v1/policy/children",
+            json={"name": "Be Nho", "age": 9},
+            headers=h1,
+        ).json()["id"]
+    )
+    c_teen = int(
+        client.post(
+            "/api/v1/policy/children",
+            json={"name": "Anh Lon", "age": 14},
+            headers=h1,
+        ).json()["id"]
+    )
+
+    assert (
+        client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "other_dom@ogk.vn",
+                "password": "StrongPassword123!",
+                "full_name": "Other Parent",
+            },
+        ).status_code
+        == 201
+    )
+    t2 = client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "other_dom@ogk.vn",
+            "password": "StrongPassword123!",
+        },
+    ).json()["access_token"]
+    client.cookies.clear()
+    h2 = {"Authorization": f"Bearer {t2}"}
+
+    # Query child_id lệch body child_id -> 422
+    assert (
+        client.post(
+            f"/api/v1/domains?child_id={c_kid}",
+            json={
+                "child_id": c_teen,
+                "domain": "x.example",
+                "category": "education",
+            },
+            headers=h1,
+        ).status_code
+        == 422
+    )
+    # access_mode mâu thuẫn flag -> 422
+    assert (
+        client.post(
+            "/api/v1/domains",
+            json={
+                "child_id": c_kid,
+                "domain": "m1.example",
+                "category": "education",
+                "access_mode": "whitelist",
+                "is_blocked": True,
+            },
+            headers=h1,
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/v1/domains",
+            json={
+                "child_id": c_kid,
+                "domain": "m2.example",
+                "category": "education",
+                "access_mode": "block",
+                "is_whitelist": True,
+            },
+            headers=h1,
+        ).status_code
+        == 422
+    )
+
+    r_q = client.post(
+        "/api/v1/domains",
+        json={
+            "child_id": c_teen,
+            "domain": "quota-site.example",
+            "category": "online_games",
+            "access_mode": "quota_limited",
+        },
+        headers=h1,
+    )
+    assert r_q.status_code == 201
+    rid_q = r_q.json()["id"]
+    assert r_q.json()["access_mode"] == "quota_limited"
+
+    r_s = client.post(
+        "/api/v1/domains",
+        json={
+            "child_id": c_teen,
+            "domain": "sched-site.example",
+            "category": "kids_entertainment",
+            "access_mode": "schedule_limited",
+        },
+        headers=h1,
+    )
+    assert r_s.status_code == 201
+
+    # Lọc theo access_mode + cập nhật giữ nguyên mode + xung đột flag/domain
+    filtered = client.get(
+        f"/api/v1/domains?child_id={c_teen}&access_mode=quota_limited",
+        headers=h1,
+    )
+    assert filtered.status_code == 200 and len(filtered.json()) == 1
+
+    assert (
+        client.put(
+            f"/api/v1/domains/{rid_q}",
+            json={"notes": "Keep quota_limited"},
+            headers=h1,
+        ).json()["access_mode"]
+        == "quota_limited"
+    )
+    assert (
+        client.put(
+            f"/api/v1/domains/{rid_q}",
+            json={"access_mode": "block", "is_blocked": False},
+            headers=h1,
+        ).status_code
+        == 422
+    )
+    assert (
+        client.put(
+            f"/api/v1/domains/{rid_q}",
+            json={"access_mode": "whitelist", "is_whitelist": False},
+            headers=h1,
+        ).status_code
+        == 422
+    )
+    assert (
+        client.put(
+            f"/api/v1/domains/{rid_q}",
+            json={"domain": "sched-site.example"},
+            headers=h1,
+        ).status_code
+        == 409
+    )
+    # parent_id=None trên rule gắn child_id vẫn phải bị chặn IDOR (403)
+    assert client.get(f"/api/v1/domains/{rid_q}", headers=h2).status_code == (
+        403
+    )
+
+    with SessionLocalTest() as db:
+        r_null_p = db.query(DomainRule).filter(DomainRule.id == rid_q).first()
+        assert r_null_p is not None
+        r_null_p.parent_id = None
+        db.commit()
+    assert client.get(f"/api/v1/domains/{rid_q}", headers=h2).status_code == (
+        403
+    )
+
+    # Xóa child_id của rule (global fallback của parent) & test rename conflict
+    r_g1 = client.post(
+        "/api/v1/domains",
+        json={
+            "child_id": c_kid,
+            "domain": "global1.example",
+            "category": "education",
+            "access_mode": "allow",
+        },
+        headers=h1,
+    ).json()
+    r_g2 = client.post(
+        "/api/v1/domains",
+        json={
+            "child_id": c_kid,
+            "domain": "global2.example",
+            "category": "education",
+            "access_mode": "allow",
+        },
+        headers=h1,
+    ).json()
+    with SessionLocalTest() as db:
+        for gid in (r_g1["id"], r_g2["id"]):
+            row = db.query(DomainRule).filter(DomainRule.id == gid).first()
+            assert row is not None
+            row.child_id = None
+        db.commit()
+    assert (
+        client.put(
+            f"/api/v1/domains/{r_g1['id']}",
+            json={"domain": "global2.example", "access_mode": "block"},
+            headers=h1,
+        ).status_code
+        == 409
+    )
+
+    # Seed riêng độ tuổi 6-11 vs 12+ và test seed_domains_from_file trực tiếp
+    custom_seed = tmp_path / "mini_seed.json"
+    custom_seed.write_text(
+        json.dumps(
+            {
+                "permanent_whitelist": [{"domain": "111.vn"}],
+                "test_domains": [
+                    {
+                        "domain": "u1.example",
+                        "category": "uncategorized",
+                        "action": "ALLOW",
+                    },
+                    {
+                        "domain": "u2.example",
+                        "category": "uncategorized",
+                        "action": "BLOCK_BY_DEFAULT",
+                    },
+                    {
+                        "domain": "ed.example",
+                        "category": "education",
+                        "action": "ALLOW",
+                    },
+                    {
+                        "domain": "sub.111.vn",
+                        "category": "education",
+                        "action": "BLOCK_BY_DEFAULT",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with SessionLocalTest() as db:
+        ins_null, skip_null = seed_domains_from_file(db, custom_seed)
+        assert (ins_null, skip_null) == (5, 0)
+        db.commit()
+        ins_kid, _ = seed_domains_from_file(
+            db, custom_seed, child_id=c_kid, child_age=9
+        )
+        assert ins_kid == 5
+        db.commit()
+        kid_u1 = (
+            db.query(DomainRule)
+            .filter(
+                DomainRule.child_id == c_kid, DomainRule.domain == "u1.example"
+            )
+            .first()
+        )
+        assert kid_u1 is not None and kid_u1.is_blocked is True
+
+    # Test ensure_domain_rules_migration trên SQLite bảng cũ & bảng đã nâng cấp
+    mig_db_path = tmp_path / "legacy_domains.db"
+    with (
+        contextlib.closing(_sqlite3.connect(mig_db_path)) as raw_conn,
+        raw_conn,
+    ):
+        raw_conn.execute(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT)"
+        )
+        raw_conn.execute(
+            "CREATE TABLE children (id INTEGER PRIMARY KEY AUTOINCREMENT)"
+        )
+        raw_conn.execute(
+            "CREATE TABLE domain_rules ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "domain VARCHAR(255) NOT NULL UNIQUE,"
+            "category VARCHAR(50) NOT NULL,"
+            "is_blocked BOOLEAN NOT NULL DEFAULT 1,"
+            "is_whitelist BOOLEAN NOT NULL DEFAULT 0,"
+            "notes VARCHAR(255) NOT NULL DEFAULT '',"
+            "created_at DATETIME NOT NULL"
+            ")"
+        )
+        raw_conn.execute(
+            "INSERT INTO domain_rules (domain, category, is_blocked, "
+            "is_whitelist, notes, created_at) VALUES "
+            "('dns.google', 'doh_bypass', 1, 0, 'doh', '2026-12-01T00:00:00'),"
+            "('111.vn', 'emergency_nt6', 0, 1, 'nt6', '2026-12-01T00:00:00'),"
+            "('ok.example', 'education', 0, 0, 'ok', '2026-12-01T00:00:00')"
+        )
+        raw_conn.commit()
+    mig_engine = create_engine(f"sqlite:///{mig_db_path}")
+    ensure_domain_rules_migration(mig_engine)
+    # Chạy lần 2 -> không đụng bảng đã nâng cấp (trả về ngay)
+    ensure_domain_rules_migration(mig_engine)
+    # Kiểm tra nhánh fallback autoindex cũ khi chỉ thiếu bỏ UNIQUE(domain)
+    legacy_u_path = tmp_path / "legacy_unique_cols.db"
+    with (
+        contextlib.closing(_sqlite3.connect(legacy_u_path)) as raw_conn2,
+        raw_conn2,
+    ):
+        raw_conn2.execute(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT)"
+        )
+        raw_conn2.execute(
+            "CREATE TABLE children (id INTEGER PRIMARY KEY AUTOINCREMENT)"
+        )
+        raw_conn2.execute(
+            "CREATE TABLE domain_rules ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "parent_id INTEGER, child_id INTEGER,"
+            "domain VARCHAR(255) NOT NULL UNIQUE,"
+            "category VARCHAR(50) NOT NULL,"
+            "access_mode VARCHAR(24) NOT NULL DEFAULT 'block',"
+            "is_blocked BOOLEAN NOT NULL DEFAULT 1,"
+            "is_whitelist BOOLEAN NOT NULL DEFAULT 0,"
+            "notes VARCHAR(255) NOT NULL DEFAULT '',"
+            "created_at DATETIME NOT NULL)"
+        )
+        raw_conn2.commit()
+    mig_engine2 = create_engine(f"sqlite:///{legacy_u_path}")
+    ensure_domain_rules_migration(mig_engine2)
+    # Bảng không tồn tại -> no-op
+    empty_engine = create_engine(f"sqlite:///{tmp_path / 'empty_mig.db'}")
+    ensure_domain_rules_migration(empty_engine)
+    for e in (mig_engine, mig_engine2, empty_engine):
+        e.dispose()
+    _ = Child  # satisfy flake8 if needed
     enrollment_pin_store.clear()

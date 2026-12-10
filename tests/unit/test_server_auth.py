@@ -169,6 +169,13 @@ def test_auth_schema_validation_edge_cases() -> None:
     with pytest.raises(ValidationError):
         LoginRequest.model_validate({"email": 12345, "password": "secret"})
 
+    with pytest.raises(ValidationError):
+        RegisterRequest(
+            email="parent@example.com",
+            password="ShortPass",  # 9 ký tự < chuẩn F5 tối thiểu 10 ký tự
+            full_name="Parent",
+        )
+
 
 def test_register_and_duplicate_email_rejection(
     auth_client: TestClient,

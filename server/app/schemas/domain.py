@@ -8,22 +8,30 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-# 6 nhóm danh mục tên miền chuẩn khớp server/app/seeds/sample_domains.json
+# 6 nhóm danh mục tên miền chuẩn F2 khớp server/app/seeds/sample_domains.json
 DOMAIN_CATEGORIES: tuple[str, ...] = (
     "education",
     "kids_entertainment",
     "social_media",
     "online_games",
-    "doh_bypass",
     "harmful_content",
+    "uncategorized",
 )
 # Nhóm hệ thống dành riêng cho 7 tên miền Whitelist tối thượng NT6
 EMERGENCY_CATEGORY: str = "emergency_nt6"
 VALID_DOMAIN_CATEGORIES: frozenset[str] = frozenset(
     (*DOMAIN_CATEGORIES, EMERGENCY_CATEGORY)
 )
+VALID_ACCESS_MODES: frozenset[str] = frozenset(
+    {"allow", "block", "whitelist", "quota_limited", "schedule_limited"}
+)
+AccessModeType = Literal[
+    "allow", "block", "whitelist", "quota_limited", "schedule_limited"
+]
 
 # Đúng 7 tên miền cứu nạn khẩn cấp bất biến (Nguyên tắc NT6)
 PERMANENT_NT6_WHITELIST: frozenset[str] = frozenset(
@@ -43,8 +51,8 @@ CATEGORY_LABELS: dict[str, str] = {
     "kids_entertainment": "Giải trí thiếu nhi (ALLOW_WITH_SCHEDULE)",
     "social_media": "Mạng xã hội & Video ngắn (BLOCK_BY_DEFAULT)",
     "online_games": "Trò chơi trực tuyến (QUOTA_LIMITED)",
-    "doh_bypass": "Máy chủ DNS-over-HTTPS (BLOCK_DOH)",
-    "harmful_content": "Nội dung độc hại / cờ bạc / 18+ (BLOCK_BY_DEFAULT)",
+    "harmful_content": "Nội dung độc hại / lừa đảo / DoH (BLOCK_BY_DEFAULT)",
+    "uncategorized": "Chưa phân loại (Chặn mặc định với trẻ 6-11 tuổi)",
     EMERGENCY_CATEGORY: "Whitelist cứu nạn khẩn cấp NT6 (Bất biến)",
 }
 
@@ -88,13 +96,41 @@ def is_protected_nt6_domain(domain_pattern: str) -> bool:
     return False
 
 
+def resolve_access_mode_and_flags(
+    *,
+    access_mode: str | None,
+    is_blocked: bool,
+    is_whitelist: bool,
+) -> tuple[str, bool, bool]:
+    """Chuẩn hóa bộ (access_mode, is_blocked, is_whitelist) nhất quán."""
+    if is_blocked and is_whitelist:
+        raise ValueError(
+            "CONFLICTING_DOMAIN_FLAGS: Một tên miền không thể vừa "
+            "is_blocked=true vừa is_whitelist=true."
+        )
+    if access_mode is not None:
+        cleaned = access_mode.strip().lower()
+        if cleaned == "whitelist":
+            return ("whitelist", False, True)
+        if cleaned == "block":
+            return ("block", True, False)
+        return (cleaned, False, False)
+    if is_whitelist:
+        return ("whitelist", False, True)
+    if is_blocked:
+        return ("block", True, False)
+    return ("allow", False, False)
+
+
 class DomainRuleCreateRequest(BaseModel):
-    """Dữ liệu tạo mới một luật tên miền (F2)."""
+    """Dữ liệu tạo mới một luật tên miền theo từng trẻ (F2)."""
 
     model_config = ConfigDict(extra="forbid")
 
+    child_id: int | None = Field(default=None, gt=0)
     domain: str = Field(..., min_length=3, max_length=255)
     category: str = Field(..., min_length=1, max_length=50)
+    access_mode: AccessModeType | None = None
     is_blocked: bool = True
     is_whitelist: bool = False
     notes: str = Field(default="", max_length=255)
@@ -128,6 +164,7 @@ class DomainRuleUpdateRequest(BaseModel):
 
     domain: str | None = Field(default=None, min_length=3, max_length=255)
     category: str | None = Field(default=None, min_length=1, max_length=50)
+    access_mode: AccessModeType | None = None
     is_blocked: bool | None = None
     is_whitelist: bool | None = None
     notes: str | None = Field(default=None, max_length=255)
@@ -161,8 +198,10 @@ class DomainRuleResponse(BaseModel):
     """Phản hồi chi tiết một luật tên miền."""
 
     id: int
+    child_id: int | None = None
     domain: str
     category: str
+    access_mode: str = "block"
     is_blocked: bool
     is_whitelist: bool
     is_nt6_protected: bool = False

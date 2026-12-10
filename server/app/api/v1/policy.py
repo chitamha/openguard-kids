@@ -21,6 +21,11 @@ from server.app.api.v1.auth import (
     record_audit_log,
 )
 from server.app.api.v1.ws import manager
+from server.app.core.domain_seed import (
+    collect_child_domain_lists,
+    default_policy_limits_for_age,
+    seed_domains_from_file,
+)
 from server.app.core.security import (
     derive_child_hmac_secret,
     extract_client_ip,
@@ -31,7 +36,6 @@ from server.app.db.session import get_db
 from server.app.models.audit_log import AuditLog
 from server.app.models.child import Child
 from server.app.models.device import Device
-from server.app.models.domain_rule import DomainRule
 from server.app.models.policy import Policy
 from server.app.models.user import User
 from server.app.schemas.policy import (
@@ -108,7 +112,7 @@ def create_signed_policy_row(
 
 
 def ensure_latest_policy(db: Session, child_id: int) -> Policy:
-    """Lấy bản Policy mới nhất hoặc khởi tạo bản mặc định đã ký cho trẻ."""
+    """Lấy bản Policy mới nhất hoặc khởi tạo bản mặc định theo tuổi trẻ."""
     policy = (
         db.query(Policy)
         .filter(Policy.child_id == child_id)
@@ -116,7 +120,16 @@ def ensure_latest_policy(db: Session, child_id: int) -> Policy:
         .first()
     )
     if policy is None:
-        policy = create_signed_policy_row(db, child_id=child_id)
+        child = db.query(Child).filter(Child.id == child_id).first()
+        daily_limit, weekend_limit = default_policy_limits_for_age(
+            child.age if child is not None else None
+        )
+        policy = create_signed_policy_row(
+            db,
+            child_id=child_id,
+            daily_limit_minutes=daily_limit,
+            weekend_limit_minutes=weekend_limit,
+        )
         db.commit()
         db.refresh(policy)
     return policy
@@ -142,11 +155,12 @@ def _verify_and_build_policy_response(
             },
         )
 
-    rules = db.query(DomainRule).order_by(DomainRule.domain.asc()).all()
-    blocked_domains = [
-        r.domain for r in rules if r.is_blocked and not r.is_whitelist
-    ]
-    whitelist_domains = [r.domain for r in rules if r.is_whitelist]
+    (
+        blocked_domains,
+        whitelist_domains,
+        quota_limited_domains,
+        schedule_limited_domains,
+    ) = collect_child_domain_lists(db, policy.child_id)
     wire_payload = build_policy_signing_payload(
         child_id=policy.child_id,
         policy_version=policy.version,
@@ -156,6 +170,8 @@ def _verify_and_build_policy_response(
         blocked_app_hashes=snapshot["blocked_app_hashes"],
         blocked_domains=blocked_domains,
         whitelist_domains=whitelist_domains,
+        quota_limited_domains=quota_limited_domains,
+        schedule_limited_domains=schedule_limited_domains,
         safesearch_enforced=policy.safesearch_enforced,
     )
     wire_signature = sign_hmac_sha256(wire_payload, secret_key=child_secret)
@@ -176,6 +192,8 @@ def _verify_and_build_policy_response(
         updated_at=policy.updated_at,
         blocked_domains=blocked_domains,
         whitelist_domains=whitelist_domains,
+        quota_limited_domains=quota_limited_domains,
+        schedule_limited_domains=schedule_limited_domains,
         sync_dispatch=sync_dispatch or [],
     )
 
@@ -200,7 +218,21 @@ def create_child_profile(
     db.add(child)
     db.flush()
 
-    create_signed_policy_row(db, child_id=child.id, version=1)
+    daily_limit, weekend_limit = default_policy_limits_for_age(child.age)
+    create_signed_policy_row(
+        db,
+        child_id=child.id,
+        version=1,
+        daily_limit_minutes=daily_limit,
+        weekend_limit_minutes=weekend_limit,
+    )
+    if payload.auto_seed_domains:
+        seed_domains_from_file(
+            db,
+            child_id=child.id,
+            parent_id=current_user.id,
+            child_age=child.age,
+        )
     record_audit_log(
         db,
         actor_id=current_user.id,

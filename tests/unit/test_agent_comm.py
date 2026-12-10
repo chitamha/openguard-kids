@@ -1161,6 +1161,28 @@ def test_comm_end_to_end_against_fastapi_server(tmp_path: Path) -> None:
             cached_pol = cache.load_policy()
             assert cached_pol is not None
             assert "tiktok.com" in cached_pol["blocked_domains"]
+
+            # Kiểm tra resolve_default_tls_config và X-Device-Fingerprint WS
+            from agent.comm.tls_pinning import resolve_default_tls_config
+
+            assert resolve_default_tls_config(verify_tls=False).verify_tls is (
+                False
+            )
+            env_tls = resolve_default_tls_config(
+                env={"OGK_TLS_PIN_MODE": "strict_peer"}
+            )
+            assert env_tls.pin_mode == "strict_peer"
+            fp_ws = AgentWebSocketClient(
+                cfg_mgr,
+                lambda _m: {"status": "EXECUTED"},
+                device_fingerprint="AA" * 32,
+            )
+            fp_kw = fp_ws.build_connect_kwargs(
+                cfg_mgr.load(), cfg_mgr.load().ws_commands_url()
+            )
+            assert fp_kw["additional_headers"]["X-Device-Fingerprint"] == (
+                "aa" * 32
+            )
     finally:
         login_rate_limiter.clear()
         enrollment_pin_store.clear()

@@ -494,8 +494,8 @@ def test_dns_proxy_tv2_patches_and_200_plus_seeds(
         "kids_entertainment",
         "social_media",
         "online_games",
-        "doh_bypass",
         "harmful_content",
+        "uncategorized",
     }
     assert set(counts.keys()) == expected_cats
     assert all(counts[cat] >= 25 for cat in expected_cats)

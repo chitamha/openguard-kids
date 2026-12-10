@@ -204,7 +204,27 @@
     'use strict';
 
     const TOKEN_KEY = 'ogk_access_token';
+    const CHILD_STORAGE_KEY = 'ogk_selected_child_id';
     const toastContainer = document.getElementById('toast-container');
+
+    function getSavedChildId() {
+        const param = new URLSearchParams(window.location.search).get('child_id');
+        if (param && Number(param) > 0) {
+            return Number(param);
+        }
+        const stored = localStorage.getItem(CHILD_STORAGE_KEY);
+        return stored && Number(stored) > 0 ? Number(stored) : null;
+    }
+
+    function persistSelectedChildId(childId) {
+        if (!childId) {
+            return;
+        }
+        localStorage.setItem(CHILD_STORAGE_KEY, String(childId));
+        const url = new URL(window.location.href);
+        url.searchParams.set('child_id', String(childId));
+        window.history.replaceState({}, '', url.pathname + url.search);
+    }
     const childSelect = document.getElementById('report-child-select');
     const dateInput = document.getElementById('report-date-input');
     const emptyState = document.getElementById('reports-empty-state');
@@ -433,12 +453,19 @@
             workspace.classList.add('hidden');
             return;
         }
+        const savedId = getSavedChildId();
+        let selectedId = children[0].id;
         children.forEach((child) => {
             const opt = document.createElement('option');
             opt.value = String(child.id);
             opt.textContent = child.name + ' (' + child.age + ' tuổi)';
+            if (savedId && Number(savedId) === child.id) {
+                selectedId = child.id;
+            }
             childSelect.appendChild(opt);
         });
+        childSelect.value = String(selectedId);
+        persistSelectedChildId(selectedId);
         emptyState.classList.add('hidden');
         workspace.classList.remove('hidden');
         await loadReport();
@@ -454,7 +481,10 @@
         });
     });
 
-    childSelect.addEventListener('change', loadReport);
+    childSelect.addEventListener('change', () => {
+        persistSelectedChildId(childSelect.value);
+        loadReport();
+    });
     dateInput.addEventListener('change', loadReport);
     document.getElementById('btn-refresh-report').addEventListener('click', loadReport);
     document.getElementById('btn-export-csv').addEventListener('click', () => downloadExport('csv'));

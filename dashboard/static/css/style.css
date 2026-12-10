@@ -1016,6 +1016,11 @@ textarea {
     color: #991b1b;
 }
 
+.pill-warn {
+    background: #fef3c7;
+    color: #92400e;
+}
+
 .ml-xs {
     margin-left: 0.35rem;
 }

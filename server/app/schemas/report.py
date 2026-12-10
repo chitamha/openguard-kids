@@ -54,6 +54,7 @@ class ChildReportResponse(BaseModel):
     total_blocked: int = Field(default=0, ge=0)
     web_blocked_count: int = Field(default=0, ge=0)
     app_blocked_count: int = Field(default=0, ge=0)
+    tamper_alert_count: int = Field(default=0, ge=0)
     total_events: int = Field(default=0, ge=0)
     daily_limit_minutes: int = Field(default=120, ge=0)
     weekend_limit_minutes: int = Field(default=180, ge=0)

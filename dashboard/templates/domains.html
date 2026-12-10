@@ -17,6 +17,26 @@
 
 {% block content %}
 <div class="dashboard-shell">
+    <!-- Thanh chọn hồ sơ trẻ & SafeSearch -->
+    <section class="card safesearch-card">
+        <div class="safesearch-row">
+            <div>
+                <h3>Quản lý Tên miền &amp; SafeSearch theo Hồ sơ trẻ</h3>
+                <p id="safesearch-meta" class="muted">Mỗi hồ sơ trẻ có bộ luật tên miền 6 nhóm và cấu hình SafeSearch riêng (ký HMAC-SHA256).</p>
+            </div>
+            <div class="safesearch-controls">
+                <select id="ss-child-select" class="select-input" aria-label="Chọn hồ sơ trẻ cấu hình tên miền và SafeSearch">
+                    <option value="">-- Đang tải hồ sơ --</option>
+                </select>
+                <label class="switch-label" for="ss-toggle-input">
+                    <input id="ss-toggle-input" type="checkbox" disabled>
+                    <span id="ss-toggle-text">SafeSearch: --</span>
+                </label>
+                <button type="button" id="btn-save-safesearch" class="btn btn-primary btn-sm" disabled>Lưu SafeSearch</button>
+            </div>
+        </div>
+    </section>
+
     <!-- Banner bảo vệ Whitelist tối thượng NT6 (111.vn) -->
     <section class="card nt6-shield-card" aria-label="Bảo vệ Whitelist khẩn cấp NT6">
         <div class="nt6-header">
@@ -29,26 +49,6 @@
             <span class="pill pill-safe">Bất biến • 7 miền</span>
         </div>
         <div id="nt6-chip-list" class="nt6-chip-list"></div>
-    </section>
-
-    <!-- SafeSearch toggle theo hồ sơ trẻ -->
-    <section class="card safesearch-card">
-        <div class="safesearch-row">
-            <div>
-                <h3>Cưỡng chế SafeSearch (Google / Bing / YouTube / DuckDuckGo)</h3>
-                <p id="safesearch-meta" class="muted">Chọn hồ sơ trẻ để bật/tắt SafeSearch (ký HMAC-SHA256).</p>
-            </div>
-            <div class="safesearch-controls">
-                <select id="ss-child-select" class="select-input" aria-label="Chọn hồ sơ trẻ cấu hình SafeSearch">
-                    <option value="">-- Đang tải hồ sơ --</option>
-                </select>
-                <label class="switch-label" for="ss-toggle-input">
-                    <input id="ss-toggle-input" type="checkbox" disabled>
-                    <span id="ss-toggle-text">SafeSearch: --</span>
-                </label>
-                <button type="button" id="btn-save-safesearch" class="btn btn-primary btn-sm" disabled>Lưu SafeSearch</button>
-            </div>
-        </div>
     </section>
 
     <!-- 6 nhóm danh mục tên miền chuẩn -->
@@ -90,15 +90,17 @@
                     <option value="kids_entertainment">Giải trí lành mạnh (kids_entertainment)</option>
                     <option value="social_media">Mạng xã hội (social_media)</option>
                     <option value="online_games">Trò chơi trực tuyến (online_games)</option>
-                    <option value="doh_bypass">DNS-over-HTTPS / Bypass (doh_bypass)</option>
-                    <option value="harmful_content">Nội dung độc hại (harmful_content)</option>
+                    <option value="harmful_content">Nội dung độc hại / DoH (harmful_content)</option>
+                    <option value="uncategorized">Chưa phân loại (uncategorized)</option>
                 </select>
             </div>
             <div class="form-group">
                 <label for="input-mode">Trạng thái xử lý DNS</label>
                 <select id="input-mode" class="select-input">
-                    <option value="blocked">Chặn (DNS Sinkhole 0.0.0.0 / ::)</option>
+                    <option value="block">Chặn (DNS Sinkhole 0.0.0.0 / ::)</option>
                     <option value="allow">Cho phép bình thường</option>
+                    <option value="quota_limited">Giới hạn theo Quota ngày</option>
+                    <option value="schedule_limited">Giới hạn theo Lịch giờ</option>
                     <option value="whitelist">Ưu tiên Whitelist</option>
                 </select>
             </div>
@@ -119,9 +121,11 @@
             <input id="filter-search" type="search" class="select-input search-input" placeholder="Tìm theo tên miền (vd: tiktok, 111.vn)...">
             <select id="filter-status" class="select-input" aria-label="Lọc theo trạng thái">
                 <option value="all">Mọi trạng thái</option>
-                <option value="blocked">Đang chặn (Sinkhole)</option>
+                <option value="block">Đang chặn (Sinkhole)</option>
                 <option value="whitelist">Whitelist ưu tiên</option>
-                <option value="allowed">Đang cho phép</option>
+                <option value="quota_limited">Giới hạn theo Quota</option>
+                <option value="schedule_limited">Giới hạn theo Lịch</option>
+                <option value="allow">Đang cho phép</option>
             </select>
             <button type="button" id="btn-clear-filters" class="btn btn-outline btn-sm">Xóa lọc</button>
             <span id="rules-count-pill" class="pill pill-neutral tabular-nums">0 luật</span>
@@ -151,7 +155,27 @@
     'use strict';
 
     const TOKEN_KEY = 'ogk_access_token';
+    const CHILD_STORAGE_KEY = 'ogk_selected_child_id';
     const toastContainer = document.getElementById('toast-container');
+
+    function getSavedChildId() {
+        const param = new URLSearchParams(window.location.search).get('child_id');
+        if (param && Number(param) > 0) {
+            return Number(param);
+        }
+        const stored = localStorage.getItem(CHILD_STORAGE_KEY);
+        return stored && Number(stored) > 0 ? Number(stored) : null;
+    }
+
+    function persistSelectedChildId(childId) {
+        if (!childId) {
+            return;
+        }
+        localStorage.setItem(CHILD_STORAGE_KEY, String(childId));
+        const url = new URL(window.location.href);
+        url.searchParams.set('child_id', String(childId));
+        window.history.replaceState({}, '', url.pathname + url.search);
+    }
     const nt6ChipList = document.getElementById('nt6-chip-list');
     const categoryGrid = document.getElementById('category-cards-grid');
     const tbody = document.getElementById('tbody-domain-rules');
@@ -283,7 +307,12 @@
     }
 
     async function loadCategories() {
-        const res = await apiFetch('/api/v1/domains/categories');
+        const params = new URLSearchParams();
+        if (ssChildSelect.value) {
+            params.set('child_id', ssChildSelect.value);
+        }
+        const qs = params.toString() ? '?' + params.toString() : '';
+        const res = await apiFetch('/api/v1/domains/categories' + qs);
         if (!res.ok) {
             showToast('Không thể tải danh mục tên miền.', 'error');
             return;
@@ -349,6 +378,9 @@
     async function loadRules() {
         const params = new URLSearchParams();
         params.set('limit', '500');
+        if (ssChildSelect.value) {
+            params.set('child_id', ssChildSelect.value);
+        }
         if (selectedCategory) {
             params.set('category', selectedCategory);
         }
@@ -357,13 +389,8 @@
             params.set('search', q);
         }
         const st = statusFilter.value;
-        if (st === 'blocked') {
-            params.set('is_blocked', 'true');
-        } else if (st === 'whitelist') {
-            params.set('is_whitelist', 'true');
-        } else if (st === 'allowed') {
-            params.set('is_blocked', 'false');
-            params.set('is_whitelist', 'false');
+        if (st && st !== 'all') {
+            params.set('access_mode', st);
         }
 
         const res = await apiFetch('/api/v1/domains?' + params.toString());
@@ -410,12 +437,19 @@
 
             const tdStatus = document.createElement('td');
             const pill = document.createElement('span');
-            if (rule.is_whitelist) {
+            const mode = rule.access_mode || (rule.is_whitelist ? 'whitelist' : (rule.is_blocked ? 'block' : 'allow'));
+            if (mode === 'whitelist' || rule.is_whitelist) {
                 pill.className = 'pill pill-safe';
                 pill.textContent = 'Whitelist';
-            } else if (rule.is_blocked) {
+            } else if (mode === 'block' || rule.is_blocked) {
                 pill.className = 'pill pill-danger';
                 pill.textContent = 'Đang chặn';
+            } else if (mode === 'quota_limited') {
+                pill.className = 'pill pill-warn';
+                pill.textContent = 'Theo Quota';
+            } else if (mode === 'schedule_limited') {
+                pill.className = 'pill pill-warn';
+                pill.textContent = 'Theo Lịch';
             } else {
                 pill.className = 'pill pill-neutral';
                 pill.textContent = 'Cho phép';
@@ -472,7 +506,7 @@
             (selectedCategory && selectedCategory !== 'emergency_nt6')
                 ? selectedCategory
                 : 'social_media';
-        document.getElementById('input-mode').value = 'blocked';
+        document.getElementById('input-mode').value = 'block';
         document.getElementById('input-notes').value = '';
         formCard.classList.remove('hidden');
         document.getElementById('input-domain').focus();
@@ -483,9 +517,9 @@
         document.getElementById('domain-form-title').textContent = 'Cập nhật luật: ' + rule.domain;
         document.getElementById('input-domain').value = rule.domain;
         document.getElementById('input-category').value = rule.category;
-        document.getElementById('input-mode').value = rule.is_whitelist
-            ? 'whitelist'
-            : (rule.is_blocked ? 'blocked' : 'allow');
+        document.getElementById('input-mode').value = rule.access_mode || (
+            rule.is_whitelist ? 'whitelist' : (rule.is_blocked ? 'block' : 'allow')
+        );
         document.getElementById('input-notes').value = rule.notes || '';
         formCard.classList.remove('hidden');
         document.getElementById('input-domain').focus();
@@ -538,11 +572,13 @@
         const payload = {
             domain: rawDomain,
             category: document.getElementById('input-category').value,
-            is_blocked: mode === 'blocked',
-            is_whitelist: mode === 'whitelist',
+            access_mode: mode,
             notes: document.getElementById('input-notes').value.trim()
         };
         const editingId = editingIdInput.value;
+        if (!editingId && ssChildSelect.value) {
+            payload.child_id = Number(ssChildSelect.value);
+        }
         const url = editingId ? '/api/v1/domains/' + encodeURIComponent(editingId) : '/api/v1/domains';
         const method = editingId ? 'PUT' : 'POST';
 
@@ -561,7 +597,10 @@
     });
 
     document.getElementById('btn-seed-domains').addEventListener('click', async () => {
-        const res = await apiFetch('/api/v1/domains/seed', { method: 'POST' });
+        const qs = ssChildSelect.value
+            ? '?child_id=' + encodeURIComponent(ssChildSelect.value)
+            : '';
+        const res = await apiFetch('/api/v1/domains/seed' + qs, { method: 'POST' });
         if (!res.ok) {
             showToast(await extractErrorMessage(res, 'Nạp seed thất bại'), 'error');
             return;
@@ -590,7 +629,11 @@
         searchTimer = setTimeout(loadRules, 220);
     });
     statusFilter.addEventListener('change', loadRules);
-    ssChildSelect.addEventListener('change', loadSafeSearchForChild);
+    ssChildSelect.addEventListener('change', async () => {
+        persistSelectedChildId(ssChildSelect.value);
+        selectedCategory = '';
+        await Promise.all([loadSafeSearchForChild(), loadCategories(), loadRules()]);
+    });
     ssToggle.addEventListener('change', updateSafeSearchLabel);
     ssSaveBtn.addEventListener('click', saveSafeSearch);
 
@@ -615,12 +658,19 @@
         if (childRes.ok) {
             const children = await childRes.json();
             if (Array.isArray(children) && children.length > 0) {
+                const savedId = getSavedChildId();
+                let selectedId = children[0].id;
                 children.forEach((child) => {
                     const opt = document.createElement('option');
                     opt.value = String(child.id);
                     opt.textContent = child.name + ' (' + child.age + ' tuổi)';
+                    if (savedId && Number(savedId) === child.id) {
+                        selectedId = child.id;
+                    }
                     ssChildSelect.appendChild(opt);
                 });
+                ssChildSelect.value = String(selectedId);
+                persistSelectedChildId(selectedId);
             }
         }
         await Promise.all([loadSafeSearchForChild(), loadCategories(), loadRules()]);

@@ -336,31 +336,31 @@
     },
     {
       "domain": "cloudflare-dns.com",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "Máy chủ phân giải DNS qua HTTPS (DoH) Cloudflare 1.1.1.1"
     },
     {
       "domain": "dns.google",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "Máy chủ phân giải DNS qua HTTPS (DoH) Google 8.8.8.8"
     },
     {
       "domain": "dns.quad9.net",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "Máy chủ phân giải DNS qua HTTPS (DoH) Quad9 9.9.9.9"
     },
     {
       "domain": "doh.opendns.com",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "Máy chủ phân giải DNS qua HTTPS (DoH) Cisco OpenDNS"
     },
     {
       "domain": "dns.nextdns.io",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "Máy chủ phân giải DNS qua HTTPS (DoH) NextDNS"
     },
@@ -966,121 +966,121 @@
     },
     {
       "domain": "one.one.one.one",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH/DoT Cloudflare 1.1.1.1"
     },
     {
       "domain": "mozilla.cloudflare-dns.com",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH Cloudflare cho Firefox"
     },
     {
       "domain": "chrome.cloudflare-dns.com",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH Cloudflare cho Chrome"
     },
     {
       "domain": "security.cloudflare-dns.com",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH Cloudflare Security"
     },
     {
       "domain": "family.cloudflare-dns.com",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH Cloudflare Family"
     },
     {
       "domain": "dns64.dns.google",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH Google Public DNS64"
     },
     {
       "domain": "dns9.quad9.net",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH dự phòng Quad9"
     },
     {
       "domain": "dns10.quad9.net",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH không lọc Quad9"
     },
     {
       "domain": "dns11.quad9.net",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH ECS Quad9"
     },
     {
       "domain": "doh.familyshield.opendns.com",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH OpenDNS FamilyShield"
     },
     {
       "domain": "doh.umbrella.com",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH Cisco Umbrella"
     },
     {
       "domain": "dns.adguard-dns.com",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH AdGuard DNS"
     },
     {
       "domain": "unfiltered.adguard-dns.com",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH không lọc AdGuard DNS"
     },
     {
       "domain": "family.adguard-dns.com",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH AdGuard Family"
     },
     {
       "domain": "doh.cleanbrowsing.org",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH CleanBrowsing"
     },
     {
       "domain": "dns.mullvad.net",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH Mullvad"
     },
     {
       "domain": "doh.mullvad.net",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH dự phòng Mullvad"
     },
     {
       "domain": "freedns.controld.com",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH Control D"
     },
     {
       "domain": "doh.dns.sb",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH DNS.SB"
     },
     {
       "domain": "dns.alidns.com",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "DoH Alibaba DNS"
     },
@@ -1103,48 +1103,6 @@
       "description": "Mô phỏng trang cá cược/cờ bạc trực tuyến #03 (RFC 2606 .example an toàn)"
     },
     {
-      "domain": "gambling-sim-04.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang cá cược/cờ bạc trực tuyến #04 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "gambling-sim-05.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang cá cược/cờ bạc trực tuyến #05 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "gambling-sim-06.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang cá cược/cờ bạc trực tuyến #06 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "gambling-sim-07.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang cá cược/cờ bạc trực tuyến #07 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "gambling-sim-08.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang cá cược/cờ bạc trực tuyến #08 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "gambling-sim-09.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang cá cược/cờ bạc trực tuyến #09 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "gambling-sim-10.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang cá cược/cờ bạc trực tuyến #10 (RFC 2606 .example an toàn)"
-    },
-    {
       "domain": "adult-sim-01.example",
       "category": "harmful_content",
       "action": "BLOCK_BY_DEFAULT",
@@ -1161,48 +1119,6 @@
       "category": "harmful_content",
       "action": "BLOCK_BY_DEFAULT",
       "description": "Mô phỏng trang nội dung 18+ không phù hợp trẻ em #03 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "adult-sim-04.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang nội dung 18+ không phù hợp trẻ em #04 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "adult-sim-05.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang nội dung 18+ không phù hợp trẻ em #05 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "adult-sim-06.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang nội dung 18+ không phù hợp trẻ em #06 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "adult-sim-07.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang nội dung 18+ không phù hợp trẻ em #07 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "adult-sim-08.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang nội dung 18+ không phù hợp trẻ em #08 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "adult-sim-09.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang nội dung 18+ không phù hợp trẻ em #09 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "adult-sim-10.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang nội dung 18+ không phù hợp trẻ em #10 (RFC 2606 .example an toàn)"
     },
     {
       "domain": "violence-sim-01.example",
@@ -1223,36 +1139,6 @@
       "description": "Mô phỏng trang nội dung bạo lực/kích động #03 (RFC 2606 .example an toàn)"
     },
     {
-      "domain": "violence-sim-04.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang nội dung bạo lực/kích động #04 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "violence-sim-05.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang nội dung bạo lực/kích động #05 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "violence-sim-06.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang nội dung bạo lực/kích động #06 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "violence-sim-07.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang nội dung bạo lực/kích động #07 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "violence-sim-08.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang nội dung bạo lực/kích động #08 (RFC 2606 .example an toàn)"
-    },
-    {
       "domain": "phishing-sim-01.example",
       "category": "harmful_content",
       "action": "BLOCK_BY_DEFAULT",
@@ -1269,24 +1155,6 @@
       "category": "harmful_content",
       "action": "BLOCK_BY_DEFAULT",
       "description": "Mô phỏng trang lừa đảo đánh cắp tài khoản #03 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "phishing-sim-04.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang lừa đảo đánh cắp tài khoản #04 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "phishing-sim-05.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang lừa đảo đánh cắp tài khoản #05 (RFC 2606 .example an toàn)"
-    },
-    {
-      "domain": "phishing-sim-06.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang lừa đảo đánh cắp tài khoản #06 (RFC 2606 .example an toàn)"
     },
     {
       "domain": "malware-sim-01.example",
@@ -1307,22 +1175,154 @@
       "description": "Mô phỏng trang phát tán mã độc/tải lậu #03 (RFC 2606 .example an toàn)"
     },
     {
-      "domain": "malware-sim-04.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang phát tán mã độc/tải lậu #04 (RFC 2606 .example an toàn)"
+      "domain": "uncategorized-01.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #01 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
     },
     {
-      "domain": "malware-sim-05.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang phát tán mã độc/tải lậu #05 (RFC 2606 .example an toàn)"
+      "domain": "uncategorized-02.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #02 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
     },
     {
-      "domain": "malware-sim-06.example",
-      "category": "harmful_content",
-      "action": "BLOCK_BY_DEFAULT",
-      "description": "Mô phỏng trang phát tán mã độc/tải lậu #06 (RFC 2606 .example an toàn)"
+      "domain": "uncategorized-03.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #03 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-04.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #04 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-05.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #05 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-06.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #06 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-07.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #07 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-08.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #08 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-09.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #09 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-10.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #10 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-11.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #11 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-12.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #12 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-13.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #13 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-14.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #14 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-15.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #15 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-16.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #16 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-17.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #17 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-18.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #18 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-19.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #19 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-20.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #20 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-21.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #21 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-22.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #22 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-23.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #23 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-24.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #24 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-25.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #25 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
     }
   ]
 }

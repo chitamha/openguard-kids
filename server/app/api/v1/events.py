@@ -36,6 +36,9 @@ from server.app.models.event_batch import EventBatch
 from server.app.models.request import ChildRequest
 from server.app.models.user import User
 from server.app.schemas.event import (
+    ACTIVE_EVENT_TYPES,
+    APP_BLOCKED_EVENT_TYPES,
+    WEB_BLOCKED_EVENT_TYPES,
     ChildEventsSummaryResponse,
     EraseChildDataResponse,
     EventBatchRequest,
@@ -189,7 +192,7 @@ def get_child_events_summary(
         db.query(func.coalesce(func.sum(Event.duration_sec), 0))
         .filter(
             Event.child_id == child_id,
-            Event.event_type.in_(("app_usage", "app_active", "web_usage")),
+            Event.event_type.in_(ACTIVE_EVENT_TYPES),
         )
         .scalar()
         or 0
@@ -198,7 +201,9 @@ def get_child_events_summary(
         db.query(Event)
         .filter(
             Event.child_id == child_id,
-            Event.event_type.in_(("web_blocked", "app_blocked")),
+            Event.event_type.in_(
+                WEB_BLOCKED_EVENT_TYPES | APP_BLOCKED_EVENT_TYPES
+            ),
         )
         .count()
     )

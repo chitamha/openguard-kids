@@ -28,6 +28,7 @@ import requests
 from agent.comm.tls_pinning import (
     TlsPinningConfig,
     build_pinned_requests_session,
+    resolve_default_tls_config,
 )
 from agent.core.config import (
     AgentConfig,
@@ -167,12 +168,11 @@ class EnrollClient:
         self._custom_http_post = http_post is not None
         self._http_post = requests.post if http_post is None else http_post
         self._timeout_sec = float(timeout_sec)
-        self._tls_config = tls_config
-        self._verify_tls = (
-            tls_config.verify_tls
-            if tls_config is not None
-            else bool(verify_tls)
+        resolved_tls = resolve_default_tls_config(
+            tls_config, verify_tls=bool(verify_tls)
         )
+        self._tls_config = resolved_tls
+        self._verify_tls = resolved_tls.verify_tls
         self._fingerprint_fn = fingerprint_fn
         self._hostname_fn = hostname_fn
         self._os_version_fn = os_version_fn

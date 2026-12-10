@@ -333,6 +333,32 @@ class TlsPinningConfig:
         )
 
 
+def resolve_default_tls_config(
+    tls_config: TlsPinningConfig | None = None,
+    *,
+    verify_tls: bool = True,
+    env: Mapping[str, str] | None = None,
+) -> TlsPinningConfig:
+    """Ưu tiên TLS config chỉ định, OGK_* env hoặc mặc định Let's Encrypt."""
+    if tls_config is not None:
+        return tls_config
+    if not verify_tls:
+        return TlsPinningConfig(verify_tls=False)
+    source = os.environ if env is None else env
+    has_tls_env = any(
+        source.get(key)
+        for key in (
+            "OGK_CA_BUNDLE",
+            "OGK_TLS_SPKI_PINS",
+            "OGK_VERIFY_TLS",
+            "OGK_TLS_PIN_MODE",
+        )
+    )
+    if has_tls_env:
+        return TlsPinningConfig.from_env(source)
+    return TlsPinningConfig.for_letsencrypt_cloud()
+
+
 class PinnedSSLContext(ssl.SSLContext):
     """SSLContext kiểm tra SPKI SHA-256 ngay khi hoàn tất handshake TLS."""
 
