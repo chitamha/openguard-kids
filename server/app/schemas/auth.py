@@ -11,7 +11,7 @@ class RegisterRequest(BaseModel):
     """Dữ liệu đầu vào khi đăng ký tài khoản phụ huynh."""
 
     email: EmailStr
-    password: str = Field(..., min_length=8, max_length=128)
+    password: str = Field(..., min_length=10, max_length=128)
     full_name: str = Field(..., min_length=1, max_length=100)
 
     @field_validator("email", mode="before")

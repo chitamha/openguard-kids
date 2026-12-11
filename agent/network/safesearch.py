@@ -9,9 +9,9 @@ Tuân thủ:
     * Bing       -> strict.bing.com
     * YouTube    -> restrict.youtube.com (hoặc restrictmoderate.youtube.com)
     * DuckDuckGo -> safe.duckduckgo.com
-- Chỉ áp dụng đúng các hostname tìm kiếm (không dùng wildcard *.google.com
-  quá rộng gây lỗi Maps/Forms/Gemini/Photos), đồng thời giữ danh sách ngoại
-  trừ phủ cả subdomain cho trường hợp cấu hình luật wildcard tùy chỉnh.
+- Hỗ trợ wildcard *.google.com và *.google.com.vn kết hợp danh sách ngoại trừ
+  phủ cả subdomain (Maps/Forms/Gemini/Photos/Classroom/Docs...) để không làm
+  gián đoạn dịch vụ học tập.
 - NT2: Chỉ ghi log tên miền thuần (FQDN), không thu thập từ khóa tìm kiếm.
 """
 
@@ -77,13 +77,15 @@ def build_default_rules(youtube_mode: str = "strict") -> dict[str, str]:
         )
 
     return {
-        # Google Search (theo tài liệu chính thức của Google SafeSearch VIP)
+        # Google Search (wildcard *.google.com kèm ngoại trừ dịch vụ học tập)
         "google.com": GOOGLE_SAFESEARCH_TARGET,
+        "*.google.com": GOOGLE_SAFESEARCH_TARGET,
         "www.google.com": GOOGLE_SAFESEARCH_TARGET,
         "images.google.com": GOOGLE_SAFESEARCH_TARGET,
         "video.google.com": GOOGLE_SAFESEARCH_TARGET,
         "encrypted.google.com": GOOGLE_SAFESEARCH_TARGET,
         "google.com.vn": GOOGLE_SAFESEARCH_TARGET,
+        "*.google.com.vn": GOOGLE_SAFESEARCH_TARGET,
         "www.google.com.vn": GOOGLE_SAFESEARCH_TARGET,
         "images.google.com.vn": GOOGLE_SAFESEARCH_TARGET,
         # Bing Search

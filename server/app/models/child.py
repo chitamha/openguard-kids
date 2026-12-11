@@ -36,3 +36,6 @@ class Child(Base):
     requests = relationship(
         "ChildRequest", back_populates="child", cascade="all, delete-orphan"
     )
+    domain_rules = relationship(
+        "DomainRule", back_populates="child", cascade="all, delete-orphan"
+    )

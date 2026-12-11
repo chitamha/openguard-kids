@@ -1,0 +1,190 @@
+{% extends "base.html" %}
+
+{% block title %}Đăng nhập Phụ huynh — OpenGuard Kids{% endblock %}
+
+{% block header_actions %}
+<span class="pill pill-neutral">HTTPS / WSS Ready</span>
+{% endblock %}
+
+{% block content %}
+<section class="auth-wrapper">
+    <div class="card auth-card">
+        <div class="auth-header">
+            <h1>Quản lý thiết bị của con mọi nơi</h1>
+            <p class="muted">
+                Đăng nhập bằng tài khoản phụ huynh (Argon2id + JWT HttpOnly) để điều khiển máy tính từ PC hoặc điện thoại qua 4G/Wi-Fi.
+            </p>
+        </div>
+
+        <div class="tab-bar" role="tablist" aria-label="Tài khoản phụ huynh">
+            <button type="button" class="tab-btn active" id="tab-login" role="tab" aria-selected="true">
+                Đăng nhập
+            </button>
+            <button type="button" class="tab-btn" id="tab-register" role="tab" aria-selected="false">
+                Đăng ký mới
+            </button>
+        </div>
+
+        <div id="auth-alert" class="alert hidden" role="alert"></div>
+
+        <form id="login-form" class="stack-form">
+            <div class="form-group">
+                <label for="login-email">Email phụ huynh</label>
+                <input id="login-email" type="email" autocomplete="email" required placeholder="parent@example.com">
+            </div>
+            <div class="form-group">
+                <label for="login-password">Mật khẩu</label>
+                <input id="login-password" type="password" autocomplete="current-password" required placeholder="Nhập mật khẩu">
+            </div>
+            <button type="submit" id="login-submit" class="btn btn-primary btn-block">
+                Đăng nhập vào Dashboard
+            </button>
+        </form>
+
+        <form id="register-form" class="stack-form hidden">
+            <div class="form-group">
+                <label for="reg-name">Họ và tên phụ huynh</label>
+                <input id="reg-name" type="text" autocomplete="name" required maxlength="100" placeholder="Nguyễn Văn Tâm">
+            </div>
+            <div class="form-group">
+                <label for="reg-email">Email đăng ký</label>
+                <input id="reg-email" type="email" autocomplete="email" required placeholder="parent@example.com">
+            </div>
+            <div class="form-group">
+                <label for="reg-password">Mật khẩu (tối thiểu 10 ký tự)</label>
+                <input id="reg-password" type="password" autocomplete="new-password" required minlength="10" placeholder="Tạo mật khẩu mạnh (từ 10 ký tự)">
+            </div>
+            <button type="submit" id="register-submit" class="btn btn-primary btn-block">
+                Tạo tài khoản Phụ huynh
+            </button>
+        </form>
+
+        <div class="auth-footnote">
+            <small class="muted">
+                Bảo vệ chống brute-force: khóa tạm 15 phút nếu nhập sai quá 5 lần liên tiếp.
+            </small>
+        </div>
+    </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    const TOKEN_KEY = 'ogk_access_token';
+    const tabLogin = document.getElementById('tab-login');
+    const tabRegister = document.getElementById('tab-register');
+    const loginForm = document.getElementById('login-form');
+    const registerForm = document.getElementById('register-form');
+    const alertBox = document.getElementById('auth-alert');
+
+    function showAlert(message, type) {
+        alertBox.textContent = message;
+        alertBox.className = 'alert ' + (type === 'success' ? 'alert-success' : 'alert-error');
+    }
+
+    function clearAlert() {
+        alertBox.textContent = '';
+        alertBox.className = 'alert hidden';
+    }
+
+    function switchTab(mode) {
+        clearAlert();
+        const isLogin = mode === 'login';
+        tabLogin.classList.toggle('active', isLogin);
+        tabRegister.classList.toggle('active', !isLogin);
+        tabLogin.setAttribute('aria-selected', String(isLogin));
+        tabRegister.setAttribute('aria-selected', String(!isLogin));
+        loginForm.classList.toggle('hidden', !isLogin);
+        registerForm.classList.toggle('hidden', isLogin);
+    }
+
+    tabLogin.addEventListener('click', () => switchTab('login'));
+    tabRegister.addEventListener('click', () => switchTab('register'));
+
+    async function checkExistingSession() {
+        const stored = sessionStorage.getItem(TOKEN_KEY);
+        const headers = stored ? { Authorization: 'Bearer ' + stored } : {};
+        try {
+            const res = await fetch('/api/v1/auth/me', {
+                credentials: 'include',
+                headers
+            });
+            if (res.ok) {
+                window.location.replace('/dashboard');
+            }
+        } catch (_err) {
+            // Stay on login page if offline
+        }
+    }
+
+    loginForm.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        clearAlert();
+        const submitBtn = document.getElementById('login-submit');
+        submitBtn.disabled = true;
+        try {
+            const res = await fetch('/api/v1/auth/login', {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    email: document.getElementById('login-email').value,
+                    password: document.getElementById('login-password').value
+                })
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                const detail = data && data.detail;
+                const msg = (detail && detail.message) || 'Đăng nhập thất bại.';
+                showAlert(msg, 'error');
+                return;
+            }
+            if (data.access_token) {
+                sessionStorage.setItem(TOKEN_KEY, data.access_token);
+            }
+            window.location.replace('/dashboard');
+        } catch (_err) {
+            showAlert('Không thể kết nối máy chủ. Kiểm tra mạng và thử lại.', 'error');
+        } finally {
+            submitBtn.disabled = false;
+        }
+    });
+
+    registerForm.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        clearAlert();
+        const submitBtn = document.getElementById('register-submit');
+        submitBtn.disabled = true;
+        try {
+            const res = await fetch('/api/v1/auth/register', {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    full_name: document.getElementById('reg-name').value,
+                    email: document.getElementById('reg-email').value,
+                    password: document.getElementById('reg-password').value
+                })
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                const detail = data && data.detail;
+                const msg = (detail && detail.message) || 'Không thể đăng ký tài khoản.';
+                showAlert(msg, 'error');
+                return;
+            }
+            document.getElementById('login-email').value = document.getElementById('reg-email').value;
+            switchTab('login');
+            showAlert('Tạo tài khoản thành công! Vui lòng đăng nhập.', 'success');
+        } catch (_err) {
+            showAlert('Không thể kết nối máy chủ. Kiểm tra mạng và thử lại.', 'error');
+        } finally {
+            submitBtn.disabled = false;
+        }
+    });
+
+    checkExistingSession();
+})();
+</script>
+{% endblock %}

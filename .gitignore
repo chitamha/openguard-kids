@@ -53,3 +53,7 @@ htmlcov/
 .coverage
 server/data/
 .agents/
+
+# Local scratch review notes (not repository deliverables)
+docs/BAO_CAO_KIEM_TRA_TV1_TONG_HOP.md
+docs/REVIEW_CODE_CU_EM_THUC.md

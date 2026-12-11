@@ -1,0 +1,33 @@
+# OpenGuard Kids (OGK) Caddy Reverse Proxy Configuration
+# Automatic Let's Encrypt HTTPS (TLS 1.2+), WSS WebSocket Upgrade, & Timeout > 60s
+#
+# For Docker Compose:
+#   OGK_DOMAIN=your-domain.com OGK_UPSTREAM=openguard-server:8000
+# For Ubuntu systemd + host Caddy:
+#   OGK_DOMAIN=your-domain.com OGK_UPSTREAM=127.0.0.1:8000
+
+{$OGK_DOMAIN:ogk.example.com} {
+    encode gzip zstd
+
+    tls {
+        protocols tls1.2 tls1.3
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    reverse_proxy {$OGK_UPSTREAM:127.0.0.1:8000} {
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+        transport http {
+            read_timeout 300s
+            write_timeout 300s
+            dial_timeout 10s
+        }
+    }
+}

@@ -4,7 +4,7 @@
     "NT2_FQDN_ONLY",
     "NT6_PERMANENT_EMERGENCY_WHITELIST"
   ],
-  "description": "Bộ 57 tên miền chuẩn hóa phục vụ kiểm thử OpenGuard Kids: 7 tên miền Whitelist cứu nạn bất biến (NT6) và 50 tên miền kiểm thử phân loại 5 nhóm (NT2 FQDN thuần)",
+  "description": "Bộ 217 tên miền chuẩn hóa OpenGuard Kids: 7 tên miền Whitelist cứu nạn bất biến (NT6) và 210 tên miền phân loại 6 nhóm (NT2 FQDN thuần, nhóm harmful_content dùng tên miền mô phỏng .example)",
   "permanent_whitelist": [
     {
       "domain": "111.vn",
@@ -336,33 +336,993 @@
     },
     {
       "domain": "cloudflare-dns.com",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "Máy chủ phân giải DNS qua HTTPS (DoH) Cloudflare 1.1.1.1"
     },
     {
       "domain": "dns.google",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "Máy chủ phân giải DNS qua HTTPS (DoH) Google 8.8.8.8"
     },
     {
       "domain": "dns.quad9.net",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "Máy chủ phân giải DNS qua HTTPS (DoH) Quad9 9.9.9.9"
     },
     {
       "domain": "doh.opendns.com",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "Máy chủ phân giải DNS qua HTTPS (DoH) Cisco OpenDNS"
     },
     {
       "domain": "dns.nextdns.io",
-      "category": "doh_bypass",
+      "category": "harmful_content",
       "action": "BLOCK_DOH",
       "description": "Máy chủ phân giải DNS qua HTTPS (DoH) NextDNS"
+    },
+    {
+      "domain": "vnuhcm.edu.vn",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Đại học Quốc gia TP.HCM"
+    },
+    {
+      "domain": "hust.edu.vn",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Đại học Bách khoa Hà Nội"
+    },
+    {
+      "domain": "hcmut.edu.vn",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Trường ĐH Bách khoa - ĐHQG TP.HCM"
+    },
+    {
+      "domain": "uit.edu.vn",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Trường ĐH CNTT - ĐHQG TP.HCM"
+    },
+    {
+      "domain": "vnu.edu.vn",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Đại học Quốc gia Hà Nội"
+    },
+    {
+      "domain": "moet.gov.vn",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Bộ Giáo dục và Đào tạo Việt Nam"
+    },
+    {
+      "domain": "udemy.com",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Nền tảng khóa học trực tuyến Udemy"
+    },
+    {
+      "domain": "freecodecamp.org",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Học lập trình miễn phí freeCodeCamp"
+    },
+    {
+      "domain": "codecademy.com",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Học lập trình tương tác Codecademy"
+    },
+    {
+      "domain": "leetcode.com",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Luyện thuật toán LeetCode"
+    },
+    {
+      "domain": "hackerrank.com",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Thực hành lập trình HackerRank"
+    },
+    {
+      "domain": "codeforces.com",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Lập trình thi đấu Codeforces"
+    },
+    {
+      "domain": "vnoi.info",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Cộng đồng Olympic Tin học Việt Nam VNOI"
+    },
+    {
+      "domain": "developer.mozilla.org",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Tài liệu web MDN Web Docs"
+    },
+    {
+      "domain": "python.org",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Trang chủ ngôn ngữ Python"
+    },
+    {
+      "domain": "docs.python.org",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Tài liệu chính thức Python"
+    },
+    {
+      "domain": "britannica.com",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Bách khoa toàn thư Britannica"
+    },
+    {
+      "domain": "wolframalpha.com",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Công cụ toán tri thức Wolfram Alpha"
+    },
+    {
+      "domain": "ted.com",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Kho bài diễn thuyết giáo dục TED"
+    },
+    {
+      "domain": "ed.ted.com",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Bài giảng hoạt hình giáo dục TED-Ed"
+    },
+    {
+      "domain": "nasa.gov",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Cơ quan Hàng không Vũ trụ NASA"
+    },
+    {
+      "domain": "oxfordlearnersdictionaries.com",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Từ điển Oxford Learners"
+    },
+    {
+      "domain": "memrise.com",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Ứng dụng học từ vựng Memrise"
+    },
+    {
+      "domain": "kahoot.it",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Trắc nghiệm học tập Kahoot"
+    },
+    {
+      "domain": "quizizz.com",
+      "category": "education",
+      "action": "ALLOW",
+      "description": "Luyện tập trắc nghiệm Quizizz"
+    },
+    {
+      "domain": "nick.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Giải trí thiếu nhi Nickelodeon"
+    },
+    {
+      "domain": "cartoonnetwork.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Hoạt hình Cartoon Network"
+    },
+    {
+      "domain": "lego.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Sáng tạo lắp ráp LEGO"
+    },
+    {
+      "domain": "kids.lego.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Cổng thiếu nhi LEGO Kids"
+    },
+    {
+      "domain": "crayola.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Mỹ thuật và tô màu Crayola"
+    },
+    {
+      "domain": "storylineonline.net",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Kể chuyện tiếng Anh thiếu nhi"
+    },
+    {
+      "domain": "oxfordowl.co.uk",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Sách đọc và toán Oxford Owl"
+    },
+    {
+      "domain": "getepic.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Thư viện sách điện tử Epic"
+    },
+    {
+      "domain": "turtlediary.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Trò chơi học tập Turtle Diary"
+    },
+    {
+      "domain": "mathplayground.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Toán tư duy Math Playground"
+    },
+    {
+      "domain": "prodigygame.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Trò chơi học toán Prodigy"
+    },
+    {
+      "domain": "brainpop.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Video giáo dục BrainPOP"
+    },
+    {
+      "domain": "jr.brainpop.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Video tiểu học BrainPOP Jr."
+    },
+    {
+      "domain": "natgeokids.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Khoa học tự nhiên NatGeo Kids"
+    },
+    {
+      "domain": "spaceplace.nasa.gov",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Khám phá vũ trụ NASA Space Place"
+    },
+    {
+      "domain": "timeforkids.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Báo tin tức học sinh TIME for Kids"
+    },
+    {
+      "domain": "dogonews.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Tin khoa học thiếu nhi DOGOnews"
+    },
+    {
+      "domain": "sciencekids.co.nz",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Thí nghiệm vui Science Kids"
+    },
+    {
+      "domain": "chesskid.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Học cờ vua an toàn ChessKid"
+    },
+    {
+      "domain": "tynker.com",
+      "category": "kids_entertainment",
+      "action": "ALLOW_WITH_SCHEDULE",
+      "description": "Học lập trình qua trò chơi Tynker"
+    },
+    {
+      "domain": "fb.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Tên miền rút gọn Facebook"
+    },
+    {
+      "domain": "messenger.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Nhắn tin Facebook Messenger"
+    },
+    {
+      "domain": "threads.net",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mạng xã hội Threads (Meta)"
+    },
+    {
+      "domain": "x.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mạng xã hội X (Twitter)"
+    },
+    {
+      "domain": "twitter.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mạng xã hội Twitter"
+    },
+    {
+      "domain": "snapchat.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mạng xã hội Snapchat"
+    },
+    {
+      "domain": "telegram.org",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Ứng dụng nhắn tin Telegram"
+    },
+    {
+      "domain": "web.telegram.org",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Trình duyệt web Telegram"
+    },
+    {
+      "domain": "t.me",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Liên kết rút gọn Telegram"
+    },
+    {
+      "domain": "whatsapp.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Ứng dụng nhắn tin WhatsApp"
+    },
+    {
+      "domain": "web.whatsapp.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Trình duyệt web WhatsApp"
+    },
+    {
+      "domain": "tumblr.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mạng xã hội blog Tumblr"
+    },
+    {
+      "domain": "quora.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Diễn đàn hỏi đáp Quora"
+    },
+    {
+      "domain": "linkedin.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mạng xã hội nghề nghiệp LinkedIn"
+    },
+    {
+      "domain": "weibo.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mạng xã hội Weibo"
+    },
+    {
+      "domain": "douyin.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mạng xã hội video ngắn Douyin"
+    },
+    {
+      "domain": "kwai.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mạng xã hội video ngắn Kwai"
+    },
+    {
+      "domain": "likee.video",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mạng xã hội video ngắn Likee"
+    },
+    {
+      "domain": "bigo.tv",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Phát trực tiếp Bigo Live"
+    },
+    {
+      "domain": "nimo.tv",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Livestream NimoTV"
+    },
+    {
+      "domain": "kick.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Phát trực tiếp Kick"
+    },
+    {
+      "domain": "vimeo.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Chia sẻ video Vimeo"
+    },
+    {
+      "domain": "dailymotion.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Chia sẻ video Dailymotion"
+    },
+    {
+      "domain": "bilibili.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Chia sẻ video Bilibili"
+    },
+    {
+      "domain": "vk.com",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mạng xã hội VKontakte"
+    },
+    {
+      "domain": "mastodon.social",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mạng xã hội Mastodon"
+    },
+    {
+      "domain": "bsky.app",
+      "category": "social_media",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mạng xã hội Bluesky"
+    },
+    {
+      "domain": "steamcommunity.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Cộng đồng Steam Community"
+    },
+    {
+      "domain": "playvalorant.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Trò chơi Valorant"
+    },
+    {
+      "domain": "fortnite.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Trò chơi Fortnite"
+    },
+    {
+      "domain": "ea.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Nhà phát hành Electronic Arts"
+    },
+    {
+      "domain": "ubisoft.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Nhà phát hành Ubisoft"
+    },
+    {
+      "domain": "blizzard.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Nhà phát hành Blizzard"
+    },
+    {
+      "domain": "battle.net",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Cổng game Battle.net"
+    },
+    {
+      "domain": "hoyoverse.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Nhà phát hành HoYoverse"
+    },
+    {
+      "domain": "genshin.hoyoverse.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Trò chơi Genshin Impact"
+    },
+    {
+      "domain": "hsr.hoyoverse.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Trò chơi Honkai: Star Rail"
+    },
+    {
+      "domain": "supercell.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Nhà phát hành Supercell"
+    },
+    {
+      "domain": "pubg.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Trò chơi PUBG"
+    },
+    {
+      "domain": "pubgmobile.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Trò chơi PUBG Mobile"
+    },
+    {
+      "domain": "ff.garena.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Trò chơi Garena Free Fire"
+    },
+    {
+      "domain": "lienquan.garena.vn",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Trò chơi Liên Quân Mobile"
+    },
+    {
+      "domain": "vnggames.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Cổng game VNGGames"
+    },
+    {
+      "domain": "zingplay.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Cổng trò chơi ZingPlay"
+    },
+    {
+      "domain": "poki.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Cổng game web Poki"
+    },
+    {
+      "domain": "crazygames.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Cổng game web CrazyGames"
+    },
+    {
+      "domain": "y8.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Cổng game web Y8"
+    },
+    {
+      "domain": "friv.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Cổng game web Friv"
+    },
+    {
+      "domain": "miniclip.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Cổng game Miniclip"
+    },
+    {
+      "domain": "kongregate.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Cổng game Kongregate"
+    },
+    {
+      "domain": "itch.io",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Phân phối game độc lập itch.io"
+    },
+    {
+      "domain": "gog.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Cửa hàng trò chơi GOG"
+    },
+    {
+      "domain": "xbox.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Cổng game Microsoft Xbox"
+    },
+    {
+      "domain": "playstation.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Cổng game Sony PlayStation"
+    },
+    {
+      "domain": "nintendo.com",
+      "category": "online_games",
+      "action": "QUOTA_LIMITED",
+      "description": "Cổng game Nintendo"
+    },
+    {
+      "domain": "one.one.one.one",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH/DoT Cloudflare 1.1.1.1"
+    },
+    {
+      "domain": "mozilla.cloudflare-dns.com",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH Cloudflare cho Firefox"
+    },
+    {
+      "domain": "chrome.cloudflare-dns.com",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH Cloudflare cho Chrome"
+    },
+    {
+      "domain": "security.cloudflare-dns.com",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH Cloudflare Security"
+    },
+    {
+      "domain": "family.cloudflare-dns.com",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH Cloudflare Family"
+    },
+    {
+      "domain": "dns64.dns.google",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH Google Public DNS64"
+    },
+    {
+      "domain": "dns9.quad9.net",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH dự phòng Quad9"
+    },
+    {
+      "domain": "dns10.quad9.net",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH không lọc Quad9"
+    },
+    {
+      "domain": "dns11.quad9.net",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH ECS Quad9"
+    },
+    {
+      "domain": "doh.familyshield.opendns.com",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH OpenDNS FamilyShield"
+    },
+    {
+      "domain": "doh.umbrella.com",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH Cisco Umbrella"
+    },
+    {
+      "domain": "dns.adguard-dns.com",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH AdGuard DNS"
+    },
+    {
+      "domain": "unfiltered.adguard-dns.com",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH không lọc AdGuard DNS"
+    },
+    {
+      "domain": "family.adguard-dns.com",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH AdGuard Family"
+    },
+    {
+      "domain": "doh.cleanbrowsing.org",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH CleanBrowsing"
+    },
+    {
+      "domain": "dns.mullvad.net",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH Mullvad"
+    },
+    {
+      "domain": "doh.mullvad.net",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH dự phòng Mullvad"
+    },
+    {
+      "domain": "freedns.controld.com",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH Control D"
+    },
+    {
+      "domain": "doh.dns.sb",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH DNS.SB"
+    },
+    {
+      "domain": "dns.alidns.com",
+      "category": "harmful_content",
+      "action": "BLOCK_DOH",
+      "description": "DoH Alibaba DNS"
+    },
+    {
+      "domain": "gambling-sim-01.example",
+      "category": "harmful_content",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mô phỏng trang cá cược/cờ bạc trực tuyến #01 (RFC 2606 .example an toàn)"
+    },
+    {
+      "domain": "gambling-sim-02.example",
+      "category": "harmful_content",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mô phỏng trang cá cược/cờ bạc trực tuyến #02 (RFC 2606 .example an toàn)"
+    },
+    {
+      "domain": "gambling-sim-03.example",
+      "category": "harmful_content",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mô phỏng trang cá cược/cờ bạc trực tuyến #03 (RFC 2606 .example an toàn)"
+    },
+    {
+      "domain": "adult-sim-01.example",
+      "category": "harmful_content",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mô phỏng trang nội dung 18+ không phù hợp trẻ em #01 (RFC 2606 .example an toàn)"
+    },
+    {
+      "domain": "adult-sim-02.example",
+      "category": "harmful_content",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mô phỏng trang nội dung 18+ không phù hợp trẻ em #02 (RFC 2606 .example an toàn)"
+    },
+    {
+      "domain": "adult-sim-03.example",
+      "category": "harmful_content",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mô phỏng trang nội dung 18+ không phù hợp trẻ em #03 (RFC 2606 .example an toàn)"
+    },
+    {
+      "domain": "violence-sim-01.example",
+      "category": "harmful_content",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mô phỏng trang nội dung bạo lực/kích động #01 (RFC 2606 .example an toàn)"
+    },
+    {
+      "domain": "violence-sim-02.example",
+      "category": "harmful_content",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mô phỏng trang nội dung bạo lực/kích động #02 (RFC 2606 .example an toàn)"
+    },
+    {
+      "domain": "violence-sim-03.example",
+      "category": "harmful_content",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mô phỏng trang nội dung bạo lực/kích động #03 (RFC 2606 .example an toàn)"
+    },
+    {
+      "domain": "phishing-sim-01.example",
+      "category": "harmful_content",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mô phỏng trang lừa đảo đánh cắp tài khoản #01 (RFC 2606 .example an toàn)"
+    },
+    {
+      "domain": "phishing-sim-02.example",
+      "category": "harmful_content",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mô phỏng trang lừa đảo đánh cắp tài khoản #02 (RFC 2606 .example an toàn)"
+    },
+    {
+      "domain": "phishing-sim-03.example",
+      "category": "harmful_content",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mô phỏng trang lừa đảo đánh cắp tài khoản #03 (RFC 2606 .example an toàn)"
+    },
+    {
+      "domain": "malware-sim-01.example",
+      "category": "harmful_content",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mô phỏng trang phát tán mã độc/tải lậu #01 (RFC 2606 .example an toàn)"
+    },
+    {
+      "domain": "malware-sim-02.example",
+      "category": "harmful_content",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mô phỏng trang phát tán mã độc/tải lậu #02 (RFC 2606 .example an toàn)"
+    },
+    {
+      "domain": "malware-sim-03.example",
+      "category": "harmful_content",
+      "action": "BLOCK_BY_DEFAULT",
+      "description": "Mô phỏng trang phát tán mã độc/tải lậu #03 (RFC 2606 .example an toàn)"
+    },
+    {
+      "domain": "uncategorized-01.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #01 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-02.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #02 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-03.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #03 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-04.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #04 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-05.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #05 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-06.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #06 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-07.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #07 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-08.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #08 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-09.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #09 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-10.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #10 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-11.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #11 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-12.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #12 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-13.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #13 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-14.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #14 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-15.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #15 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-16.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #16 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-17.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #17 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-18.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #18 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-19.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #19 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-20.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #20 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-21.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #21 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-22.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #22 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-23.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #23 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-24.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #24 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
+    },
+    {
+      "domain": "uncategorized-25.example",
+      "category": "uncategorized",
+      "action": "ALLOW",
+      "description": "Tên miền chưa phân loại #25 (chặn mặc định 6-11 tuổi, RFC 2606 .example)"
     }
   ]
 }

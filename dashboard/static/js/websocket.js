@@ -20,15 +20,21 @@ class OpenGuardWebSocketClient {
         this.serverUrl = options.serverUrl || this._getDefaultServerUrl();
         this.reconnectIntervalMs = options.reconnectIntervalMs || 3000;
         this.maxReconnectAttempts = options.maxReconnectAttempts || 10;
+        this.refreshUrl = options.refreshUrl || '/api/v1/auth/refresh';
         this.reconnectAttempts = 0;
+        this.consecutiveAuthCloses = 0;
+        this.isRefreshingAuth = false;
         this.socket = null;
         this.isConnected = false;
         this.heartbeatTimer = null;
+        this.reconnectTimer = null;
+        this.manualClose = false;
 
         // Event callbacks
         this.onStatusChange = options.onStatusChange || this._defaultStatusHandler.bind(this);
         this.onDispatchResult = options.onDispatchResult || this._defaultDispatchHandler.bind(this);
         this.onAgentAck = options.onAgentAck || this._defaultAckHandler.bind(this);
+        this.onAuthExpired = options.onAuthExpired || null;
         this.onError = options.onError || console.error;
     }
 
@@ -47,37 +53,58 @@ class OpenGuardWebSocketClient {
         if (deviceId) {
             this.deviceId = deviceId;
         }
+        this._clearReconnectTimer();
+        this._closeCurrentSocket();
+        this.manualClose = false;
 
         const wsEndpoint = `${this.serverUrl}/ws/commands?client_type=dashboard&device_id=${encodeURIComponent(this.deviceId)}`;
         console.log(`[OGK-WS] Connecting to WebSocket: ${wsEndpoint}`);
         this.onStatusChange('CONNECTING', { deviceId: this.deviceId });
 
         try {
-            this.socket = new WebSocket(wsEndpoint);
+            const ws = new WebSocket(wsEndpoint);
+            this.socket = ws;
 
-            this.socket.onopen = (event) => {
+            ws.onopen = (event) => {
+                if (this.socket !== ws) {
+                    return;
+                }
                 console.log('[OGK-WS] WebSocket connection established successfully.');
                 this.isConnected = true;
                 this.reconnectAttempts = 0;
+                this.consecutiveAuthCloses = 0;
                 this.onStatusChange('CONNECTED', { deviceId: this.deviceId, event });
                 this._startHeartbeat();
             };
 
-            this.socket.onmessage = (event) => {
-                this._handleMessage(event.data);
+            ws.onmessage = (event) => {
+                if (this.socket === ws) {
+                    this._handleMessage(event.data);
+                }
             };
 
-            this.socket.onerror = (error) => {
-                console.error('[OGK-WS] WebSocket error:', error);
-                this.onError(error);
+            ws.onerror = (error) => {
+                if (this.socket === ws) {
+                    console.error('[OGK-WS] WebSocket error:', error);
+                    this.onError(error);
+                }
             };
 
-            this.socket.onclose = (event) => {
+            ws.onclose = (event) => {
+                if (this.socket !== ws) {
+                    return;
+                }
                 console.warn(`[OGK-WS] WebSocket disconnected (Code: ${event.code}, Reason: ${event.reason || 'None'}).`);
                 this.isConnected = false;
                 this._stopHeartbeat();
                 this.onStatusChange('DISCONNECTED', { code: event.code, reason: event.reason });
-                this._scheduleReconnect();
+                if (!this.manualClose) {
+                    if (event.code === 1008 || event.code === 4401 || event.code === 4403) {
+                        this._handleAuthCloseAndReconnect(event);
+                    } else {
+                        this._scheduleReconnect();
+                    }
+                }
             };
         } catch (err) {
             console.error('[OGK-WS] Failed to initiate WebSocket connection:', err);
@@ -86,10 +113,113 @@ class OpenGuardWebSocketClient {
         }
     }
 
+    _clearReconnectTimer() {
+        if (this.reconnectTimer) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+        }
+    }
+
+    _closeCurrentSocket() {
+        this._stopHeartbeat();
+        if (this.socket) {
+            const oldSocket = this.socket;
+            this.socket = null;
+            this.isConnected = false;
+            try {
+                oldSocket.close(1000, 'Switching device or reconnecting');
+            } catch (_err) {
+                // Ignore close errors on already-closed sockets
+            }
+        }
+    }
+
+    _getCsrfToken() {
+        if (typeof document === 'undefined' || !document.cookie) {
+            return '';
+        }
+        const match = document.cookie.match(/(?:^|;\s*)ogk_csrf_token=([^;]+)/);
+        return match ? decodeURIComponent(match[1]) : '';
+    }
+
+    async _refreshAuthSession() {
+        if (typeof fetch !== 'function') {
+            return 'error';
+        }
+        try {
+            const headers = {};
+            const csrf = this._getCsrfToken();
+            if (csrf) {
+                headers['X-CSRF-Token'] = csrf;
+            }
+            const res = await fetch(this.refreshUrl, {
+                method: 'POST',
+                credentials: 'include',
+                headers
+            });
+            if (res.ok) {
+                try {
+                    const data = await res.json();
+                    if (data && data.access_token && typeof sessionStorage !== 'undefined') {
+                        sessionStorage.setItem('ogk_access_token', data.access_token);
+                    }
+                } catch (_jsonErr) {
+                    // HttpOnly cookie refresh already succeeded
+                }
+                return 'refreshed';
+            }
+            if (res.status === 401 || res.status === 403) {
+                return 'expired';
+            }
+            return 'error';
+        } catch (err) {
+            console.error('[OGK-WS] Auth refresh request failed:', err);
+            return 'error';
+        }
+    }
+
+    async _handleAuthCloseAndReconnect(event) {
+        if (this.manualClose || this.isRefreshingAuth) {
+            return;
+        }
+        this.consecutiveAuthCloses += 1;
+        if (this.consecutiveAuthCloses > 2) {
+            this._scheduleReconnect();
+            return;
+        }
+        this.isRefreshingAuth = true;
+        this.onStatusChange('RECONNECTING', { reason: 'auth_refresh', code: event.code });
+        try {
+            const outcome = await this._refreshAuthSession();
+            if (this.manualClose) {
+                return;
+            }
+            if (outcome === 'refreshed') {
+                this.reconnectAttempts = 0;
+                this.connect();
+                return;
+            }
+            if (outcome === 'expired') {
+                this.manualClose = true;
+                this.onStatusChange('AUTH_EXPIRED', { code: event.code });
+                if (typeof this.onAuthExpired === 'function') {
+                    this.onAuthExpired(event);
+                }
+                return;
+            }
+            this._scheduleReconnect();
+        } finally {
+            this.isRefreshingAuth = false;
+        }
+    }
+
     /**
      * Reconnect logic with exponential backoff
      */
     _scheduleReconnect() {
+        if (this.manualClose) {
+            return;
+        }
         if (this.reconnectAttempts >= this.maxReconnectAttempts) {
             console.error('[OGK-WS] Max reconnect attempts reached. Giving up.');
             this.onStatusChange('FAILED', { attempts: this.reconnectAttempts });
@@ -101,7 +231,9 @@ class OpenGuardWebSocketClient {
         console.log(`[OGK-WS] Reconnecting in ${Math.round(delay / 1000)}s (Attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts})...`);
         this.onStatusChange('RECONNECTING', { attempt: this.reconnectAttempts, delayMs: delay });
 
-        setTimeout(() => {
+        this._clearReconnectTimer();
+        this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null;
             this.connect();
         }, delay);
     }
@@ -140,6 +272,10 @@ class OpenGuardWebSocketClient {
                 case 'PONG':
                     // Keep-alive response
                     break;
+                case 'ERROR':
+                    this.onError(message);
+                    this.onStatusChange('ERROR', message);
+                    break;
                 default:
                     console.log('[OGK-WS] Unknown frame type:', message);
             }
@@ -177,10 +313,10 @@ class OpenGuardWebSocketClient {
     /**
      * Emergency Action 1: Lock workstation immediately
      * @param {string} [reason="Đã đến giờ nghỉ ngơi theo lịch của phụ huynh"]
-     * @param {number} [gracePeriodSec=30] - Grace period in seconds
+     * @param {number} [gracePeriodSec=0] - Grace period in seconds (0 = immediate)
      * @param {string} [deviceId]
      */
-    lockNow(reason = 'Đã đến giờ nghỉ ngơi theo lịch của phụ huynh', gracePeriodSec = 30, deviceId = null) {
+    lockNow(reason = 'Đã đến giờ nghỉ ngơi theo lịch của phụ huynh', gracePeriodSec = 0, deviceId = null) {
         return this.sendEmergencyCommand('LOCK_NOW', {
             reason: reason,
             grace_period_sec: gracePeriodSec,
@@ -244,10 +380,13 @@ class OpenGuardWebSocketClient {
      * Close connection gracefully
      */
     disconnect() {
+        this.manualClose = true;
+        this._clearReconnectTimer();
         this._stopHeartbeat();
         if (this.socket) {
-            this.socket.close(1000, 'User navigated away');
+            const oldSocket = this.socket;
             this.socket = null;
+            oldSocket.close(1000, 'User navigated away');
         }
         this.isConnected = false;
         this.onStatusChange('DISCONNECTED', { manual: true });

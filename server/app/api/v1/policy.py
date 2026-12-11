@@ -1,0 +1,506 @@
+"""
+API Quản lý Hồ sơ Trẻ em & Chính sách ký số HMAC-SHA256 (F1, F4, F5, NT5):
+- CRUD hồ sơ trẻ em gắn kiểm tra quyền sở hữu chống IDOR ở tầng DB
+- Cập nhật Quota ngày thường/cuối tuần, Ma trận 7x48 (336-bit) nén/giải nén
+- Tăng policy_version, ký/xác minh HMAC-SHA256 chống giả mạo
+- Ghi nhận audit_logs (NT5) kèm IP thực từ X-Forwarded-For
+- Đẩy lệnh SYNC_POLICY tức thời qua WebSocket tới toàn bộ thiết bị của trẻ
+"""
+
+import json
+import uuid
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from sqlalchemy.orm import Session
+
+from server.app.api.v1.auth import (
+    get_current_actor,
+    get_current_parent,
+    get_owned_child_or_403,
+    record_audit_log,
+)
+from server.app.api.v1.ws import manager
+from server.app.core.domain_seed import (
+    collect_child_domain_lists,
+    default_policy_limits_for_age,
+    seed_domains_from_file,
+)
+from server.app.core.security import (
+    derive_child_hmac_secret,
+    extract_client_ip,
+    sign_hmac_sha256,
+    verify_hmac_sha256,
+)
+from server.app.db.session import get_db
+from server.app.models.audit_log import AuditLog
+from server.app.models.child import Child
+from server.app.models.device import Device
+from server.app.models.policy import Policy
+from server.app.models.user import User
+from server.app.schemas.policy import (
+    TOTAL_SCHEDULE_BITS,
+    AuditLogResponse,
+    ChildCreateRequest,
+    ChildResponse,
+    ChildUpdateRequest,
+    PolicyResponse,
+    PolicyUpdateRequest,
+    build_policy_signing_payload,
+    compress_schedule_matrix,
+)
+
+router = APIRouter(prefix="/policy", tags=["Policy & Child Profiles"])
+
+
+def _parse_blocked_hashes(raw_hashes: str) -> list[str]:
+    loaded = json.loads(raw_hashes or "[]")
+    if not isinstance(loaded, list):
+        return []
+    return [str(item) for item in loaded]
+
+
+def _policy_snapshot(policy: Policy) -> dict[str, Any]:
+    hashes = _parse_blocked_hashes(policy.blocked_app_hashes)
+    return build_policy_signing_payload(
+        child_id=policy.child_id,
+        policy_version=policy.version,
+        daily_limit_minutes=policy.daily_limit_minutes,
+        weekend_limit_minutes=policy.weekend_limit_minutes,
+        schedule_matrix=policy.schedule_matrix,
+        blocked_app_hashes=hashes,
+        safesearch_enforced=policy.safesearch_enforced,
+    )
+
+
+def create_signed_policy_row(
+    db: Session,
+    *,
+    child_id: int,
+    version: int = 1,
+    daily_limit_minutes: int = 120,
+    weekend_limit_minutes: int = 180,
+    schedule_matrix: str = "1" * TOTAL_SCHEDULE_BITS,
+    blocked_app_hashes: list[str] | None = None,
+    safesearch_enforced: bool = True,
+) -> Policy:
+    """Tạo và ký số HMAC-SHA256 một bản ghi Policy mới trong DB."""
+    hashes = list(blocked_app_hashes) if blocked_app_hashes is not None else []
+    signing_payload = build_policy_signing_payload(
+        child_id=child_id,
+        policy_version=version,
+        daily_limit_minutes=daily_limit_minutes,
+        weekend_limit_minutes=weekend_limit_minutes,
+        schedule_matrix=schedule_matrix,
+        blocked_app_hashes=hashes,
+        safesearch_enforced=safesearch_enforced,
+    )
+    child_secret = derive_child_hmac_secret(child_id)
+    signature = sign_hmac_sha256(signing_payload, secret_key=child_secret)
+    policy = Policy(
+        child_id=child_id,
+        version=version,
+        daily_limit_minutes=daily_limit_minutes,
+        weekend_limit_minutes=weekend_limit_minutes,
+        schedule_matrix=schedule_matrix,
+        blocked_app_hashes=json.dumps(hashes),
+        safesearch_enforced=safesearch_enforced,
+        hmac_signature=signature,
+    )
+    db.add(policy)
+    return policy
+
+
+def ensure_latest_policy(db: Session, child_id: int) -> Policy:
+    """Lấy bản Policy mới nhất hoặc khởi tạo bản mặc định theo tuổi trẻ."""
+    policy = (
+        db.query(Policy)
+        .filter(Policy.child_id == child_id)
+        .order_by(Policy.version.desc(), Policy.id.desc())
+        .first()
+    )
+    if policy is None:
+        child = db.query(Child).filter(Child.id == child_id).first()
+        daily_limit, weekend_limit = default_policy_limits_for_age(
+            child.age if child is not None else None
+        )
+        policy = create_signed_policy_row(
+            db,
+            child_id=child_id,
+            daily_limit_minutes=daily_limit,
+            weekend_limit_minutes=weekend_limit,
+        )
+        db.commit()
+        db.refresh(policy)
+    return policy
+
+
+def _verify_and_build_policy_response(
+    db: Session,
+    policy: Policy,
+    sync_dispatch: list[dict[str, Any]] | None = None,
+) -> PolicyResponse:
+    snapshot = _policy_snapshot(policy)
+    child_secret = derive_child_hmac_secret(policy.child_id)
+    if not verify_hmac_sha256(
+        snapshot, policy.hmac_signature, secret_key=child_secret
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "error_code": "POLICY_INTEGRITY_ERROR",
+                "message": (
+                    "Chữ ký HMAC-SHA256 của chính sách không hợp lệ."
+                ),
+            },
+        )
+
+    (
+        blocked_domains,
+        whitelist_domains,
+        quota_limited_domains,
+        schedule_limited_domains,
+    ) = collect_child_domain_lists(db, policy.child_id)
+    wire_payload = build_policy_signing_payload(
+        child_id=policy.child_id,
+        policy_version=policy.version,
+        daily_limit_minutes=policy.daily_limit_minutes,
+        weekend_limit_minutes=policy.weekend_limit_minutes,
+        schedule_matrix=policy.schedule_matrix,
+        blocked_app_hashes=snapshot["blocked_app_hashes"],
+        blocked_domains=blocked_domains,
+        whitelist_domains=whitelist_domains,
+        quota_limited_domains=quota_limited_domains,
+        schedule_limited_domains=schedule_limited_domains,
+        safesearch_enforced=policy.safesearch_enforced,
+    )
+    wire_signature = sign_hmac_sha256(wire_payload, secret_key=child_secret)
+
+    return PolicyResponse(
+        id=policy.id,
+        child_id=policy.child_id,
+        policy_version=policy.version,
+        daily_limit_minutes=policy.daily_limit_minutes,
+        weekend_limit_minutes=policy.weekend_limit_minutes,
+        schedule_matrix=policy.schedule_matrix,
+        schedule_matrix_compressed=compress_schedule_matrix(
+            policy.schedule_matrix
+        ),
+        blocked_app_hashes=snapshot["blocked_app_hashes"],
+        safesearch_enforced=policy.safesearch_enforced,
+        hmac_signature=wire_signature,
+        updated_at=policy.updated_at,
+        blocked_domains=blocked_domains,
+        whitelist_domains=whitelist_domains,
+        quota_limited_domains=quota_limited_domains,
+        schedule_limited_domains=schedule_limited_domains,
+        sync_dispatch=sync_dispatch or [],
+    )
+
+
+@router.post(
+    "/children",
+    response_model=ChildResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_child_profile(
+    payload: ChildCreateRequest,
+    request: Request,
+    current_user: Annotated[User, Depends(get_current_parent)],
+    db: Annotated[Session, Depends(get_db)],
+) -> ChildResponse:
+    """Tạo hồ sơ trẻ em mới kèm chính sách mặc định đã ký HMAC-SHA256."""
+    child = Child(
+        parent_id=current_user.id,
+        name=payload.name,
+        age=payload.age,
+    )
+    db.add(child)
+    db.flush()
+
+    daily_limit, weekend_limit = default_policy_limits_for_age(child.age)
+    create_signed_policy_row(
+        db,
+        child_id=child.id,
+        version=1,
+        daily_limit_minutes=daily_limit,
+        weekend_limit_minutes=weekend_limit,
+    )
+    if payload.auto_seed_domains:
+        seed_domains_from_file(
+            db,
+            child_id=child.id,
+            parent_id=current_user.id,
+            child_age=child.age,
+        )
+    record_audit_log(
+        db,
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        action="CREATE_CHILD_PROFILE",
+        target_child_id=child.id,
+        new_value=json.dumps(
+            {"name": child.name, "age": child.age}, ensure_ascii=False
+        ),
+        ip_address=extract_client_ip(request),
+    )
+    db.commit()
+    db.refresh(child)
+    return ChildResponse.model_validate(child)
+
+
+@router.get("/children", response_model=list[ChildResponse])
+def list_child_profiles(
+    current_user: Annotated[User, Depends(get_current_parent)],
+    db: Annotated[Session, Depends(get_db)],
+) -> list[ChildResponse]:
+    """Liệt kê danh sách hồ sơ trẻ thuộc quyền quản lý của phụ huynh."""
+    children = (
+        db.query(Child)
+        .filter(Child.parent_id == current_user.id)
+        .order_by(Child.id.asc())
+        .all()
+    )
+    return [ChildResponse.model_validate(c) for c in children]
+
+
+@router.get("/children/{child_id}", response_model=ChildResponse)
+def get_child_profile(
+    child_id: int,
+    current_user: Annotated[User, Depends(get_current_parent)],
+    db: Annotated[Session, Depends(get_db)],
+) -> ChildResponse:
+    """Lấy chi tiết một hồ sơ trẻ (chống IDOR ở tầng DB)."""
+    child = get_owned_child_or_403(db, child_id, current_user.id)
+    return ChildResponse.model_validate(child)
+
+
+@router.put("/children/{child_id}", response_model=ChildResponse)
+def update_child_profile(
+    child_id: int,
+    payload: ChildUpdateRequest,
+    request: Request,
+    current_user: Annotated[User, Depends(get_current_parent)],
+    db: Annotated[Session, Depends(get_db)],
+) -> ChildResponse:
+    """Cập nhật tên/độ tuổi hồ sơ trẻ (chống IDOR) và ghi audit_logs."""
+    child = get_owned_child_or_403(db, child_id, current_user.id)
+    old_data = {"name": child.name, "age": child.age}
+
+    if payload.name is not None:
+        child.name = payload.name
+    if payload.age is not None:
+        child.age = payload.age
+
+    new_data = {"name": child.name, "age": child.age}
+    record_audit_log(
+        db,
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        action="UPDATE_CHILD_PROFILE",
+        target_child_id=child.id,
+        old_value=json.dumps(old_data, ensure_ascii=False),
+        new_value=json.dumps(new_data, ensure_ascii=False),
+        ip_address=extract_client_ip(request),
+    )
+    db.commit()
+    db.refresh(child)
+    return ChildResponse.model_validate(child)
+
+
+@router.delete("/children/{child_id}")
+def delete_child_profile(
+    child_id: int,
+    request: Request,
+    current_user: Annotated[User, Depends(get_current_parent)],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, Any]:
+    """Xóa hồ sơ trẻ (chống IDOR) và ghi nhật ký audit_logs."""
+    child = get_owned_child_or_403(db, child_id, current_user.id)
+    old_data = {"name": child.name, "age": child.age}
+    record_audit_log(
+        db,
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        action="DELETE_CHILD_PROFILE",
+        target_child_id=child.id,
+        old_value=json.dumps(old_data, ensure_ascii=False),
+        ip_address=extract_client_ip(request),
+    )
+    db.delete(child)
+    db.commit()
+    return {"message": "Đã xóa hồ sơ trẻ.", "child_id": child_id}
+
+
+@router.get("/current", response_model=PolicyResponse)
+def get_current_policy(
+    actor: Annotated[
+        tuple[User | None, Device | None], Depends(get_current_actor)
+    ],
+    db: Annotated[Session, Depends(get_db)],
+    child_id: Annotated[int | None, Query(gt=0)] = None,
+) -> PolicyResponse:
+    """Lấy chính sách hiệu lực đã ký HMAC-SHA256 cho Agent hoặc Phụ huynh."""
+    parent_user, device = actor
+    if device is not None:
+        if child_id is not None and child_id != device.child_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "error_code": "CHILD_PROFILE_NOT_FOUND",
+                    "message": (
+                        "Thiết bị không có quyền truy cập hồ sơ trẻ khác."
+                    ),
+                },
+            )
+        target_child_id = device.child_id
+    else:
+        assert parent_user is not None
+        if child_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "error_code": "CHILD_ID_REQUIRED",
+                    "message": "Cần truyền tham số child_id.",
+                },
+            )
+        get_owned_child_or_403(db, child_id, parent_user.id)
+        target_child_id = child_id
+
+    policy = ensure_latest_policy(db, target_child_id)
+    return _verify_and_build_policy_response(db, policy)
+
+
+@router.get("/{child_id}", response_model=PolicyResponse)
+def get_child_policy(
+    child_id: int,
+    current_user: Annotated[User, Depends(get_current_parent)],
+    db: Annotated[Session, Depends(get_db)],
+) -> PolicyResponse:
+    """Lấy chính sách hiện tại của hồ sơ trẻ (chống IDOR)."""
+    get_owned_child_or_403(db, child_id, current_user.id)
+    policy = ensure_latest_policy(db, child_id)
+    return _verify_and_build_policy_response(db, policy)
+
+
+@router.put("/{child_id}", response_model=PolicyResponse)
+async def update_child_policy(
+    child_id: int,
+    payload: PolicyUpdateRequest,
+    request: Request,
+    current_user: Annotated[User, Depends(get_current_parent)],
+    db: Annotated[Session, Depends(get_db)],
+) -> PolicyResponse:
+    """Cập nhật chính sách trẻ, tăng version, ký HMAC, ghi NT5 & đẩy WS."""
+    child = get_owned_child_or_403(db, child_id, current_user.id)
+    current = ensure_latest_policy(db, child.id)
+    old_snapshot = _policy_snapshot(current)
+
+    daily_limit = (
+        payload.daily_limit_minutes
+        if payload.daily_limit_minutes is not None
+        else current.daily_limit_minutes
+    )
+    weekend_limit = (
+        payload.weekend_limit_minutes
+        if payload.weekend_limit_minutes is not None
+        else current.weekend_limit_minutes
+    )
+    schedule_matrix = (
+        str(payload.schedule_matrix)
+        if payload.schedule_matrix is not None
+        else current.schedule_matrix
+    )
+    blocked_hashes = (
+        payload.blocked_app_hashes
+        if payload.blocked_app_hashes is not None
+        else old_snapshot["blocked_app_hashes"]
+    )
+    safesearch = (
+        payload.safesearch_enforced
+        if payload.safesearch_enforced is not None
+        else current.safesearch_enforced
+    )
+
+    new_version = current.version + 1
+    new_policy = create_signed_policy_row(
+        db,
+        child_id=child.id,
+        version=new_version,
+        daily_limit_minutes=daily_limit,
+        weekend_limit_minutes=weekend_limit,
+        schedule_matrix=schedule_matrix,
+        blocked_app_hashes=blocked_hashes,
+        safesearch_enforced=safesearch,
+    )
+    db.flush()
+
+    new_snapshot = _policy_snapshot(new_policy)
+    record_audit_log(
+        db,
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        action="UPDATE_POLICY",
+        target_child_id=child.id,
+        old_value=json.dumps(old_snapshot, ensure_ascii=False),
+        new_value=json.dumps(new_snapshot, ensure_ascii=False),
+        ip_address=extract_client_ip(request),
+    )
+    db.commit()
+    db.refresh(new_policy)
+
+    response = _verify_and_build_policy_response(db, new_policy)
+    active_devices = (
+        db.query(Device)
+        .filter(Device.child_id == child.id, Device.is_active.is_(True))
+        .all()
+    )
+    dispatch_results: list[dict[str, Any]] = []
+    for dev in active_devices:
+        dispatch_res = await manager.send_emergency_command(
+            device_id=dev.device_id,
+            action="SYNC_POLICY",
+            params={
+                "child_id": child.id,
+                "policy_version": new_policy.version,
+                "hmac_signature": response.hmac_signature,
+                "command_id": f"cmd_sync_{uuid.uuid4().hex[:10]}",
+            },
+        )
+        dispatch_results.append(dispatch_res)
+
+    return response.model_copy(update={"sync_dispatch": dispatch_results})
+
+
+@router.get("/{child_id}/audit-logs", response_model=list[AuditLogResponse])
+def get_child_audit_logs(
+    child_id: int,
+    actor: Annotated[
+        tuple[User | None, Device | None], Depends(get_current_actor)
+    ],
+    db: Annotated[Session, Depends(get_db)],
+) -> list[AuditLogResponse]:
+    """Lấy lịch sử thay đổi luật theo NT5 cho phụ huynh hoặc trẻ của hồ sơ."""
+    parent_user, device = actor
+    if device is not None:
+        if device.child_id != child_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "error_code": "CHILD_PROFILE_NOT_FOUND",
+                    "message": (
+                        "Thiết bị không có quyền xem nhật ký trẻ khác."
+                    ),
+                },
+            )
+    else:
+        assert parent_user is not None
+        get_owned_child_or_403(db, child_id, parent_user.id)
+
+    logs = (
+        db.query(AuditLog)
+        .filter(AuditLog.target_child_id == child_id)
+        .order_by(AuditLog.id.desc())
+        .all()
+    )
+    return [AuditLogResponse.model_validate(entry) for entry in logs]

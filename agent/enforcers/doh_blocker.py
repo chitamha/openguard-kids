@@ -16,7 +16,7 @@ import ipaddress
 import logging
 from collections.abc import Iterable
 
-from dnslib import QTYPE, RCODE, RR, A, DNSRecord
+from dnslib import AAAA, QTYPE, RCODE, RR, A, DNSRecord
 
 from agent.network.domain_matcher import DomainMatcher, normalize_domain
 
@@ -157,7 +157,7 @@ class DoHBlocker:
         return bytes(reply.pack())
 
     def build_resolver_block(self, req: DNSRecord) -> bytes:
-        """Chặn máy chủ DoH: A -> 0.0.0.0 (TTL ngắn), AAAA/khác -> NXDOMAIN."""
+        """Chặn máy chủ DoH: A -> 0.0.0.0, AAAA -> ::, khác -> NXDOMAIN."""
         reply = req.reply()
         reply.header.aa = 1
         if req.q.qtype == QTYPE.A:
@@ -168,6 +168,16 @@ class DoHBlocker:
                     rclass=1,
                     ttl=self.ttl,
                     rdata=A("0.0.0.0"),
+                )
+            )
+        elif req.q.qtype == QTYPE.AAAA:
+            reply.add_answer(
+                RR(
+                    rname=req.q.qname,
+                    rtype=QTYPE.AAAA,
+                    rclass=1,
+                    ttl=self.ttl,
+                    rdata=AAAA("::"),
                 )
             )
         else:

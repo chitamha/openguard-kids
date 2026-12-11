@@ -218,11 +218,23 @@ def test_time_tracker_validation_oserror_grant_limit_and_reset(
     tracker.set_daily_limit(100.0)
     assert tracker.effective_limit_seconds == pytest.approx(100.0)
     tracker.grant_extra_time(30.0)
+    assert tracker.bonus_seconds == pytest.approx(30.0)
     assert tracker.effective_limit_seconds == pytest.approx(130.0)
+    assert tracker.remaining_seconds == pytest.approx(80.0)
+
+    with pytest.raises(ValueError, match="active_seconds"):
+        tracker.restore_state(active_seconds=-1.0)
+    with pytest.raises(ValueError, match="bonus_seconds"):
+        tracker.restore_state(bonus_seconds=-1.0)
+
+    tracker.restore_state(active_seconds=40.0, bonus_seconds=20.0)
+    assert tracker.active_seconds == pytest.approx(40.0)
+    assert tracker.bonus_seconds == pytest.approx(20.0)
     assert tracker.remaining_seconds == pytest.approx(80.0)
 
     tracker.reset_daily()
     assert tracker.active_seconds == pytest.approx(0.0)
+    assert tracker.bonus_seconds == pytest.approx(0.0)
     assert tracker.idle_paused_seconds == pytest.approx(0.0)
     assert tracker.effective_limit_seconds == pytest.approx(100.0)
 

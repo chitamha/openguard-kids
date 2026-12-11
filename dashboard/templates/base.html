@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}{{ app_name | default("OpenGuard Kids") }}{% endblock %}</title>
+    <link rel="stylesheet" href="/dashboard/static/css/style.css">
+    {% block head %}{% endblock %}
+</head>
+<body>
+    <header class="topbar">
+        <div class="container topbar-inner">
+            <a href="/dashboard" class="brand">
+                <span class="brand-badge" aria-hidden="true">OGK</span>
+                <span class="brand-text">
+                    <strong>OpenGuard Kids</strong>
+                    <small>Bảng điều khiển Phụ huynh (Cloud / Local)</small>
+                </span>
+            </a>
+            {% block nav %}{% endblock %}
+            <div class="topbar-actions">
+                {% block header_actions %}{% endblock %}
+            </div>
+        </div>
+    </header>
+
+    <main class="container main-content">
+        <div id="toast-container" class="toast-container" aria-live="polite"></div>
+        {% block content %}{% endblock %}
+    </main>
+
+    <footer class="footer">
+        <div class="container footer-inner">
+            <span>OpenGuard Kids — Bảo vệ trẻ em minh bạch &amp; nhân văn (NT2, NT5, F1–F5)</span>
+            <span>Dữ liệu nhật ký tự động xóa vĩnh viễn sau {{ retention_days | default(90) }} ngày (Nghị định 13/2023/NĐ-CP)</span>
+        </div>
+    </footer>
+
+    {% block scripts %}{% endblock %}
+</body>
+</html>
