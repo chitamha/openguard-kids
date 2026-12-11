@@ -106,6 +106,8 @@ def test_integration_pin_enrollment_refresh_and_unpair_lifecycle(
             fp = "a" * 64
             cfg_mgr = AgentConfigManager(
                 tmp_path / "agent" / "config.json",
+                protect_fn=lambda value: value,
+                unprotect_fn=lambda value: value,
                 env={"OGK_SERVER_URL": "https://testserver"},
             )
             enroll_client = EnrollClient(

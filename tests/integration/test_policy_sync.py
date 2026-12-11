@@ -170,6 +170,8 @@ def test_integration_per_child_policy_sync_and_hmac_enforcement(
             fp = "c" * 64
             cfg_mgr = AgentConfigManager(
                 tmp_path / "agent" / "config.json",
+                protect_fn=lambda value: value,
+                unprotect_fn=lambda value: value,
                 env={"OGK_SERVER_URL": "https://testserver"},
             )
             enroll = EnrollClient(

@@ -1520,6 +1520,8 @@ def test_service_comm_tls_acl_recovery_purge_and_cli_pair(
     cfg_dir = tmp_path / "enrolled_svc"
     cfg_mgr = AgentConfigManager(
         cfg_dir / "config.json",
+        protect_fn=lambda value: value,
+        unprotect_fn=lambda value: value,
         env={"OGK_SERVER_URL": "https://ogk.example.com"},
     )
     cfg_mgr.save(
