@@ -555,11 +555,11 @@ class AgentConfigManager:
             policy_timezone_offset_hours=policy_tz_offset,
         )
 
-    def load(self) -> AgentConfig:
-        """Đọc cấu hình từ đĩa và áp dụng ghi đè từ biến môi trường."""
+    def load(self, *, apply_env: bool = True) -> AgentConfig:
+        """Đọc cấu hình từ đĩa, tùy chọn áp dụng ghi đè từ ENV."""
         with self._lock:
             data = self._read_disk_dict()
-        return self._build_config(data, apply_env=True)
+        return self._build_config(data, apply_env=apply_env)
 
     def save(self, config: AgentConfig) -> Path:
         """Lưu cấu hình an toàn (atomic replace) với AES-GCM + DPAPI."""

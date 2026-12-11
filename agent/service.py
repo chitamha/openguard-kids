@@ -78,6 +78,7 @@ from agent.storage.local_cache import (  # noqa: E402
 )
 
 logger = logging.getLogger("OGK-Service")
+_DEFAULT_REQUESTS_GET = requests.get
 
 SERVICE_NAME: str = "OpenGuardKidsAgent"
 SERVICE_DISPLAY_NAME: str = "OpenGuard Kids Protection Service"
@@ -743,7 +744,7 @@ class AgentServiceCoordinator:
         self, cfg: AgentConfig, health_url: str
     ) -> Any:
         if (
-            self._http_get is requests.get
+            self._http_get is _DEFAULT_REQUESTS_GET
             and cfg.is_https
             and self._tls_config.has_custom_tls
         ):
@@ -1357,7 +1358,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.configure_url:
         cfg_dir = Path(args.data_dir) if args.data_dir else default_data_dir()
         url_cfg_mgr = AgentConfigManager(cfg_dir / "config.json")
-        current = url_cfg_mgr.load()
+        current = url_cfg_mgr.load(apply_env=False)
         current.server_url = normalize_server_url(args.configure_url)
         url_cfg_mgr.save(current)
         return 0

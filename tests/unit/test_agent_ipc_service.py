@@ -1337,6 +1337,8 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
 
     # Kiểm tra CLI main(): --configure-url, --once và --console
     cfg_dir = tmp_path / "cli_cfg"
+    monkeypatch.setenv("OGK_SERVER_URL", "https://ambient.ogk.vn")
+    monkeypatch.setenv("OGK_FAIL_MODE", "fail_closed")
     assert (
         service_mod.main(
             [
@@ -1348,8 +1350,17 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
         )
         == 0
     )
-    saved_cfg = AgentConfigManager(cfg_dir / "config.json").load()
+    saved_cfg = AgentConfigManager(cfg_dir / "config.json").load(
+        apply_env=False
+    )
     assert saved_cfg.server_url == "https://vps.ogk.vn"
+    assert saved_cfg.fail_mode == "fail_open"
+    assert (
+        AgentConfigManager(cfg_dir / "config.json", env={}).load().server_url
+        == "https://vps.ogk.vn"
+    )
+    monkeypatch.delenv("OGK_SERVER_URL", raising=False)
+    monkeypatch.delenv("OGK_FAIL_MODE", raising=False)
 
     monkeypatch.setattr(
         service_mod.requests,

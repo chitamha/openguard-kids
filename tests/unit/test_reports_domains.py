@@ -867,6 +867,7 @@ def test_tls_pinning_live_https_renewal_mitm_and_websocket(
             tmp_path / "agent_cfg.json",
             protect_fn=lambda b: b,
             unprotect_fn=lambda b: b,
+            env={},
         )
         cfg_mgr.save(AgentConfig(server_url=base_url))
 
@@ -900,6 +901,7 @@ def test_tls_pinning_live_https_renewal_mitm_and_websocket(
             tmp_path / "agent_cfg2.json",
             protect_fn=lambda b: b,
             unprotect_fn=lambda b: b,
+            env={},
         )
         enroll_rogue = EnrollClient(cfg_mgr2, tls_config=ca_pin_cfg)
         with pytest.raises(EnrollmentError) as exc_info:
@@ -930,6 +932,7 @@ def test_tls_pinning_live_https_renewal_mitm_and_websocket(
         tmp_path / "ws_cfg.json",
         protect_fn=lambda b: b,
         unprotect_fn=lambda b: b,
+        env={},
     )
     ws_cfg_mgr.save(
         AgentConfig(
