@@ -189,6 +189,20 @@ def test_integration_ws_emergency_commands_and_purge_flow(
                 rem = coord.get_status_snapshot()["remaining_seconds"]
                 assert rem is not None and rem >= 4500.0
 
+                audit_actions = {
+                    entry["action"]
+                    for entry in client.get(
+                        f"/api/v1/policy/{child_id}/audit-logs",
+                        headers=p_hdrs,
+                    ).json()
+                }
+                assert {
+                    "LOCK_NOW",
+                    "UNLOCK",
+                    "GRANT_TIME",
+                    "SYNC_POLICY",
+                } <= audit_actions
+
                 # DELETE /api/v1/events/children/{id} -> phát PURGE_LOCAL_DATA
                 erase_res = client.delete(
                     f"/api/v1/events/children/{child_id}",

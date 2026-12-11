@@ -25,7 +25,12 @@ from server.app.api.v1.auth import (
     ACCESS_COOKIE_NAME,
     _decode_access_payload,
     _resolve_parent_from_payload,
+    record_audit_log,
     resolve_device_from_payload,
+)
+from server.app.core.security import (
+    extract_client_ip,
+    is_same_origin_request,
 )
 from server.app.db.session import get_db
 from server.app.models.child import Child
@@ -166,19 +171,21 @@ class ConnectionManager:
 manager = ConnectionManager()
 
 
-def _extract_ws_token(websocket: WebSocket) -> str | None:
-    """Extract JWT from Authorization: Bearer header or HttpOnly cookie."""
+def _extract_ws_token(websocket: WebSocket) -> tuple[str | None, bool]:
+    """Extract JWT from Bearer header or HttpOnly cookie with source flag."""
     auth_header = websocket.headers.get("authorization", "").strip()
     if auth_header.lower().startswith("bearer "):
-        return auth_header[7:].strip() or None
+        return (auth_header[7:].strip() or None), False
     cookie_token = websocket.cookies.get(ACCESS_COOKIE_NAME, "").strip()
-    return cookie_token or None
+    return (cookie_token or None), bool(cookie_token)
 
 
-def _parent_owns_device(db: Session, parent_id: int, device_id: str) -> bool:
-    """Verify at DB layer that device_id belongs to parent_id (anti-IDOR)."""
-    owned = (
-        db.query(Device.id)
+def _get_owned_device_child_id(
+    db: Session, parent_id: int, device_id: str
+) -> int | None:
+    """Verify device_id belongs to parent_id and return child_id."""
+    row = (
+        db.query(Device.child_id)
         .join(Child, Device.child_id == Child.id)
         .filter(
             Device.device_id == device_id,
@@ -187,7 +194,7 @@ def _parent_owns_device(db: Session, parent_id: int, device_id: str) -> bool:
         .first()
     )
     db.rollback()
-    return owned is not None
+    return int(row[0]) if row is not None else None
 
 
 async def _send_ws_error(
@@ -204,10 +211,12 @@ async def _send_ws_error(
 
 def _authenticate_dashboard_ws(
     websocket: WebSocket, db: Session, device_id: str
-) -> int | None:
-    """Validate Parent JWT and device_id ownership before accepting WS."""
-    token = _extract_ws_token(websocket)
+) -> tuple[int, str] | None:
+    """Validate Parent JWT, Origin (cookie CSWSH), and device ownership."""
+    token, used_cookie = _extract_ws_token(websocket)
     if not token:
+        return None
+    if used_cookie and not is_same_origin_request(websocket):
         return None
     try:
         payload = _decode_access_payload(token)
@@ -216,16 +225,17 @@ def _authenticate_dashboard_ws(
         db.rollback()
         return None
     parent_id = parent.id
-    if not _parent_owns_device(db, parent_id, device_id):
+    parent_email = parent.email
+    if _get_owned_device_child_id(db, parent_id, device_id) is None:
         return None
-    return parent_id
+    return parent_id, parent_email
 
 
 def _authenticate_agent_ws(
     websocket: WebSocket, db: Session, device_id: str
 ) -> tuple[str, int] | None:
     """Validate Device JWT, fingerprint, and device_id before accepting WS."""
-    token = _extract_ws_token(websocket)
+    token, _ = _extract_ws_token(websocket)
     if not token:
         return None
     fp_header = websocket.headers.get("x-device-fingerprint")
@@ -258,10 +268,11 @@ async def websocket_endpoint(
     device_id: str = Query("default_device"),
 ) -> None:
     if client_type == "dashboard":
-        parent_id = _authenticate_dashboard_ws(websocket, db, device_id)
-        if parent_id is None:
+        parent_identity = _authenticate_dashboard_ws(websocket, db, device_id)
+        if parent_identity is None:
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
+        parent_id, parent_email = parent_identity
 
         await manager.connect_dashboard(websocket, parent_id)
         try:
@@ -295,7 +306,10 @@ async def websocket_endpoint(
                     continue
 
                 target_device = str(msg.get("device_id") or device_id)
-                if not _parent_owns_device(db, parent_id, target_device):
+                target_child_id = _get_owned_device_child_id(
+                    db, parent_id, target_device
+                )
+                if target_child_id is None:
                     await _send_ws_error(
                         websocket,
                         "FORBIDDEN_DEVICE",
@@ -329,6 +343,21 @@ async def websocket_endpoint(
                 res = await manager.send_emergency_command(
                     target_device, action, params
                 )
+                audit_payload = {
+                    "device_id": target_device,
+                    "status": res["status"],
+                    **manager._normalize_params(action, params),
+                }
+                record_audit_log(
+                    db,
+                    actor_id=parent_id,
+                    actor_email=parent_email,
+                    action=action,
+                    target_child_id=target_child_id,
+                    new_value=json.dumps(audit_payload, ensure_ascii=False),
+                    ip_address=extract_client_ip(websocket),
+                )
+                db.commit()
                 await websocket.send_text(
                     json.dumps(
                         {

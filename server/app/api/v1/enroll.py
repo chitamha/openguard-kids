@@ -35,6 +35,7 @@ from server.app.api.v1.auth import (
 )
 from server.app.api.v1.policy import ensure_latest_policy
 from server.app.core.config import settings
+from server.app.core.rate_limit import limiter
 from server.app.core.security import (
     TokenError,
     TokenExpiredError,
@@ -323,6 +324,7 @@ def generate_enroll_pin(
 
 
 @router.post("/pair", response_model=EnrollPairResponse)
+@limiter.limit(settings.ENROLL_PAIR_RATE_LIMIT)
 def pair_device(
     payload: EnrollPairRequest,
     request: Request,

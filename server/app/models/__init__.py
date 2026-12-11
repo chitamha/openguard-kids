@@ -2,6 +2,7 @@
 
 from server.app.db.base import Base
 from server.app.models.audit_log import AuditLog
+from server.app.models.auth_session import AuthSession, RevokedToken
 from server.app.models.child import Child
 from server.app.models.device import Device
 from server.app.models.domain_rule import DomainRule
@@ -13,6 +14,7 @@ from server.app.models.user import User
 
 __all__ = [
     "AuditLog",
+    "AuthSession",
     "Base",
     "Child",
     "ChildRequest",
@@ -21,5 +23,6 @@ __all__ = [
     "Event",
     "EventBatch",
     "Policy",
+    "RevokedToken",
     "User",
 ]

@@ -251,11 +251,22 @@
         }, 4200);
     }
 
+    function getCsrfToken() {
+        const match = document.cookie.match(/(?:^|;\s*)ogk_csrf_token=([^;]+)/);
+        return match ? decodeURIComponent(match[1]) : '';
+    }
+
     async function refreshSessionToken() {
         try {
+            const headers = {};
+            const csrf = getCsrfToken();
+            if (csrf) {
+                headers['X-CSRF-Token'] = csrf;
+            }
             const res = await fetch('/api/v1/auth/refresh', {
                 method: 'POST',
-                credentials: 'include'
+                credentials: 'include',
+                headers
             });
             if (!res.ok) {
                 return false;
@@ -273,9 +284,16 @@
     async function apiFetch(url, options, retried) {
         const opts = Object.assign({ credentials: 'include' }, options || {});
         const headers = Object.assign({}, opts.headers || {});
+        const method = String(opts.method || 'GET').toUpperCase();
         const token = sessionStorage.getItem(TOKEN_KEY);
         if (token && !headers.Authorization) {
             headers.Authorization = 'Bearer ' + token;
+        }
+        if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && !headers['X-CSRF-Token']) {
+            const csrf = getCsrfToken();
+            if (csrf) {
+                headers['X-CSRF-Token'] = csrf;
+            }
         }
         opts.headers = headers;
 
@@ -327,10 +345,16 @@
                     badge.className = 'badge badge-' + String(status).toLowerCase();
                     badge.textContent = status;
                 },
-                onDispatchResult: (data) => {
+                onDispatchResult: async (data) => {
                     const el = document.getElementById('command-status-feedback');
                     el.textContent = 'Lệnh ' + data.action + ': ' + data.status +
                         ' (Server phát: ' + data.dispatch_latency_ms + 'ms)';
+                    if (currentChildId) {
+                        const auditRes = await apiFetch('/api/v1/policy/' + currentChildId + '/audit-logs');
+                        if (auditRes.ok) {
+                            renderAuditLogs(await auditRes.json());
+                        }
+                    }
                 },
                 onAgentAck: (ack) => {
                     if (deviceSelect.value && ack.device_id && ack.device_id !== deviceSelect.value) {
@@ -339,6 +363,10 @@
                     const el = document.getElementById('command-latency-metric');
                     el.textContent = 'Độ trễ Agent (' + ack.device_id + '): ' +
                         ack.execution_latency_ms + 'ms (' + ack.status + ')';
+                },
+                onAuthExpired: () => {
+                    sessionStorage.removeItem(TOKEN_KEY);
+                    window.location.replace('/dashboard/login');
                 }
             });
         }
@@ -598,7 +626,16 @@
 
     function bindEvents() {
         document.getElementById('logout-btn').addEventListener('click', async () => {
-            await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'include' });
+            const headers = {};
+            const csrf = getCsrfToken();
+            if (csrf) {
+                headers['X-CSRF-Token'] = csrf;
+            }
+            const token = sessionStorage.getItem(TOKEN_KEY);
+            if (token) {
+                headers.Authorization = 'Bearer ' + token;
+            }
+            await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'include', headers });
             sessionStorage.removeItem(TOKEN_KEY);
             if (wsClient) {
                 wsClient.disconnect();
@@ -684,7 +721,7 @@
             const devId = requireActiveDevice();
             if (devId && wsClient) {
                 const reason = document.getElementById('command-reason').value;
-                wsClient.lockNow(reason, 30, devId);
+                wsClient.lockNow(reason, 0, devId);
             }
         });
         document.getElementById('btn-unlock').addEventListener('click', () => {

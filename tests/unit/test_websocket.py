@@ -25,6 +25,7 @@ from server.app.api.v1.ws import ConnectionManager, manager
 from server.app.db.base import Base
 from server.app.db.session import get_db, set_sqlite_pragma
 from server.app.main import app
+from server.app.models.audit_log import AuditLog
 
 FP_WS_1 = "1a" * 32
 FP_WS_2 = "2b" * 32
@@ -228,6 +229,21 @@ def test_websocket_emergency_lock_command_flow(
         assert ack_broadcast["status"] == "SUCCESS"
         assert ack_broadcast["execution_latency_ms"] < 50.0
 
+    # Lệnh WS phải ghi vào audit_logs phục vụ minh bạch NT5
+    child_id = int(
+        client.get("/api/v1/policy/children", headers=parent_hdrs).json()[0][
+            "id"
+        ]
+    )
+    audit_res = client.get(
+        f"/api/v1/policy/{child_id}/audit-logs", headers=parent_hdrs
+    )
+    assert audit_res.status_code == 200
+    ws_logs = [e for e in audit_res.json() if e["action"] == "LOCK_NOW"]
+    assert len(ws_logs) == 1
+    assert ws_logs[0]["actor_email"] == "ws.parent.a@ogk.vn"
+    assert device_id in ws_logs[0]["new_value"]
+
 
 def test_websocket_emergency_grant_time_command(
     ws_env: tuple[TestClient, dict[str, str], str, dict[str, str]],
@@ -265,6 +281,18 @@ def test_websocket_emergency_grant_time_command(
         assert agent_msg["action"] == "GRANT_TIME"
         assert agent_msg["params"]["minutes"] == 15
         assert agent_msg["params"]["extra_minutes"] == 15
+
+    child_id = int(
+        client.get("/api/v1/policy/children", headers=parent_hdrs).json()[0][
+            "id"
+        ]
+    )
+    logs = client.get(
+        f"/api/v1/policy/{child_id}/audit-logs", headers=parent_hdrs
+    ).json()
+    grant_logs = [e for e in logs if e["action"] == "GRANT_TIME"]
+    assert len(grant_logs) == 1
+    assert '"minutes": 15' in grant_logs[0]["new_value"]
 
 
 def test_websocket_agent_offline_handling(
@@ -602,6 +630,39 @@ def test_websocket_auth_rejection_idor_and_ack_isolation(
         # Agent B remains untouched and responsive
         agent_b_ws.send_text(json.dumps({"type": "PING"}))
         assert json.loads(agent_b_ws.receive_text())["type"] == "PONG"
+
+    # Cross-origin cookie WS handshake (CSWSH) bị từ chối với 1008
+    raw_parent_a_jwt = parent_a_hdrs["Authorization"].split(" ", 1)[1]
+    client.cookies.set(ACCESS_COOKIE_NAME, raw_parent_a_jwt)
+    with pytest.raises(WebSocketDisconnect) as cswsh_exc:
+        with client.websocket_connect(
+            f"/ws/commands?client_type=dashboard&device_id={dev_a_id}",
+            headers={"Origin": "https://evil.example"},
+        ):
+            pass  # pragma: no cover
+    assert cswsh_exc.value.code == 1008
+    client.cookies.clear()
+
+    # Sau khi phụ huynh logout, token cũ bị từ chối trên WebSocket (1008)
+    logout_res = client.post("/api/v1/auth/logout", headers=parent_a_hdrs)
+    assert logout_res.status_code == 200
+    with pytest.raises(WebSocketDisconnect) as revoked_ws_exc:
+        with client.websocket_connect(
+            f"/ws/commands?client_type=dashboard&device_id={dev_a_id}",
+            headers=parent_a_hdrs,
+        ):
+            pass  # pragma: no cover
+    assert revoked_ws_exc.value.code == 1008
+
+    # Kiểm tra trực tiếp AuditLog model cũng ghi đúng cho mọi lệnh WS
+    override_fn = app.dependency_overrides[get_db]
+    db_gen = override_fn()
+    db_sess = next(db_gen)
+    try:
+        actions = {row[0] for row in db_sess.query(AuditLog.action).all()}
+        assert "LOGOUT_PARENT" in actions
+    finally:
+        db_gen.close()
 
 
 def _enroll_family_second_device(

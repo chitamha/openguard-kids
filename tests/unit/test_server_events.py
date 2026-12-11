@@ -128,6 +128,7 @@ def _setup_parent_child_device(
     )
     assert pair_res.status_code == 200
     pair_data = pair_res.json()
+    client.cookies.clear()
     device_headers = {
         "Authorization": f"Bearer {pair_data['access_token']}",
         "X-Device-Fingerprint": fingerprint,
@@ -734,6 +735,16 @@ def test_dashboard_routes_static_assets_and_cloud_deploy_files(
     assert "/dashboard/static/js/websocket.js" in dash_res.text
     assert "Xóa toàn bộ dữ liệu của con tôi" in dash_res.text
     assert "hidePinResultBox();" in dash_res.text
+    assert "wsClient.lockNow(reason, 0, devId);" in dash_res.text
+    assert "X-CSRF-Token" in dash_res.text
+
+    domains_res = client.get("/dashboard/domains")
+    assert domains_res.status_code == 200
+    assert "X-CSRF-Token" in domains_res.text
+
+    reports_res = client.get("/dashboard/reports")
+    assert reports_res.status_code == 200
+    assert "X-CSRF-Token" in reports_res.text
 
     login_res = client.get("/dashboard/login")
     assert login_res.status_code == 200
@@ -754,6 +765,10 @@ def test_dashboard_routes_static_assets_and_cloud_deploy_files(
     ws_js_res = client.get("/dashboard/static/js/websocket.js")
     assert ws_js_res.status_code == 200
     assert "wss:" in ws_js_res.text
+    assert "gracePeriodSec = 0" in ws_js_res.text
+    assert "/api/v1/auth/refresh" in ws_js_res.text
+    assert "1008" in ws_js_res.text
+    assert "X-CSRF-Token" in ws_js_res.text
 
     # Xác nhận bộ cấu hình deploy Cloud VPS tồn tại và đúng yêu cầu HTTPS/WS
     nginx_conf = (ROOT_DIR / "deploy/nginx/openguard.conf").read_text(

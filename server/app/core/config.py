@@ -94,17 +94,31 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    PARENT_SESSION_EXPIRE_HOURS: int = Field(default=12, ge=1, le=168)
 
     AUTH_MAX_FAILED_ATTEMPTS: int = 5
     AUTH_LOCKOUT_MINUTES: int = 15
+    AUTH_IP_MAX_FAILED_ATTEMPTS: int = Field(default=5, ge=1, le=100)
+    AUTH_IP_RATE_LIMIT: str = "20/minute"
+    AUTH_REGISTER_RATE_LIMIT: str = "15/minute"
+    AUTH_REFRESH_RATE_LIMIT: str = "60/minute"
+    ENROLL_PAIR_RATE_LIMIT: str = "15/minute"
 
     CORS_ORIGINS: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: list(DEFAULT_CORS_ORIGINS)
     )
     TRUST_PROXY_HEADERS: bool = True
 
-    COOKIE_SECURE: bool = True
+    COOKIE_SECURE: bool | Literal["auto"] = "auto"
     COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
+
+    @field_validator("COOKIE_SECURE", mode="before")
+    @classmethod
+    def parse_cookie_secure(cls, value: Any) -> Any:
+        """Allow explicit bool or 'auto' (HTTPS-aware) for Cookie Secure."""
+        if isinstance(value, str) and value.strip().lower() == "auto":
+            return "auto"
+        return value
 
     PIN_EXPIRE_SECONDS: int = 600
 

@@ -1,170 +1,244 @@
 # API SPECIFICATIONS (ĐẶC TẢ API)
 
+**Phiên bản:** 2.0 (Đồng bộ hoàn chỉnh với mã nguồn Server, Agent & Dashboard)
+
 ---
 
 ## 1. TỔNG QUAN & BỐI CẢNH KIẾN TRÚC
 
-1. **Windows Client Agent (TV1):** Tiến trình dịch vụ chạy nền tại Session 0, chịu trách nhiệm thực thi chính sách và thu thập dữ liệu máy khách.
-2. **Network & DNS Proxy (TV2):** Bộ lọc mạng cục bộ, phân giải DNS, điều hướng tìm kiếm an toàn (SafeSearch) và chặn tên miền độc hại.
-3. **Backend Server & Security (TV3):** Máy chủ FastAPI xử lý xác thực, lưu trữ SQLite WAL, phân phối chính sách và làm WebSocket Broker.
+1. **Windows Client Agent (TV1):** Tiến trình dịch vụ chạy nền tại Session 0 (`LocalSystem`), chịu trách nhiệm thực thi chính sách, khóa máy tức thì, đồng hồ đơn điệu và đệm sự kiện ngoại tuyến (`agent/service.py`).
+2. **Network & DNS Proxy (TV2):** Bộ lọc mạng cục bộ `127.0.0.1:53`, phân giải DNS, điều hướng SafeSearch, chặn DoH và bảo vệ card mạng (`AdapterGuard`).
+3. **Backend Server & Security (TV3):** Máy chủ FastAPI xử lý xác thực Argon2id, phiên 12 giờ + CSRF, lưu trữ SQLite WAL, phân phối chính sách ký HMAC-SHA256 và WebSocket Broker thời gian thực.
 
 ### Hệ thống sử dụng mô hình kết hợp (Hybrid Architecture):
 
-* **RESTful (HTTP/JSON):** Dành cho các tác vụ đồng bộ/phi đồng bộ có tính dữ liệu tĩnh, cấu hình, lịch sử và xác thực tài khoản.
-* **WebSocket (RFC 6455):** Kênh truyền thông hai chiều thường trực (Persistent Full-Duplex Channel) chuyên biệt cho các lệnh khẩn cấp yêu cầu phản hồi tức thời (< 50ms) như khóa máy, mở khóa, thưởng thời gian.
+* **RESTful (HTTP/JSON):** Dành cho xác thực, ghép đôi thiết bị, cấu hình chính sách/tên miền, báo cáo thống kê, xuất CSV/PDF và thu thập sự kiện theo lô idempotent.
+* **WebSocket (RFC 6455):** Kênh truyền thông hai chiều thường trực (`/ws/commands`) chuyên biệt cho các lệnh khẩn cấp (`< 5 giây`) như khóa ngay, mở khóa, thưởng giờ, đồng bộ chính sách và xóa dữ liệu cục bộ.
 
 ---
 
-## 2. PHẦN 1: NGUYÊN TẮC THIẾT KẾ & QUYỀN RIÊNG TƯ (NT2, NT5, F5)
+## 2. NGUYÊN TẮC THIẾT KẾ, QUYỀN RIÊNG TƯ & BẢO MẬT (NT2, NT5, NT6, F5)
 
 ### 1. Tối thiểu hóa dữ liệu (Data Minimization - NT2)
 
-* **Tuyệt đối KHÔNG lưu URL đầy đủ:** Chỉ lưu Fully Qualified Domain Name (FQDN) như `youtube.com`, `facebook.com`.
-  * *Lý do kỹ thuật & đạo đức:* Đường dẫn URL (URL Path) và Query Parameters thường chứa thông tin riêng tư nhạy cảm (từ khóa tìm kiếm `google.com/search?q=...`, mã video riêng tư `youtube.com/watch?v=...`, hoặc session token). Việc lưu URL đầy đủ biến phần mềm thành công cụ theo dõi lén, vi phạm nghiêm trọng quyền riêng tư của trẻ.
-* **Tuyệt đối KHÔNG thu thập Window Title, Screenshot, Keylogger:**
-  * *Lý do:* Tiêu đề cửa sổ có thể lộ tên tài liệu mật, người đang nhắn tin chat; chụp màn hình và bắt phím là các tính năng điển hình của Stalkerware/Malware.
+* **Tuyệt đối KHÔNG lưu URL đầy đủ, query string, window title, keylogger hay screenshot:** Bảng `events` và schema `EventItemRequest` (với `ConfigDict(extra="forbid")`) từ chối ngay ở biên API (`HTTP 422`) nếu payload chứa các trường bị cấm (`url`, `full_url`, `url_path`, `path`, `query`, `query_string`, `params`, `window_title`, `title`, `page_title`, `tab_title`, `keystrokes`, `keylog`, `screenshot`, `screenshots`, `screen_capture`, `clipboard`) hoặc `subject` chứa `://`, `/`, `\`, `?`, `&`, `=`, `#`, `@`, `:`, khoảng trắng.
 * **Chỉ thu thập Metadata kỹ thuật:**
-  * `subject`: Tên file thực thi (`code.exe`, `chrome.exe`) hoặc tên miền (`tiktok.com`).
-  * `SHA-256`: Mã băm nhị phân của tệp thực thi. Giúp nhận dạng chính xác phần mềm mà không cần quét nội dung máy tính, đồng thời chống việc trẻ đổi tên file game thành tên phần mềm học tập để qua mặt.
-  * `duration_sec` & `timestamp`: Thời lượng và mốc thời gian để tính tổng thời gian sử dụng trong ngày.
+  * `subject`: Tên tệp thực thi (`code.exe`, `notepad++.exe`) hoặc tên miền FQDN thuần (`tiktok.com`).
+  * `sha256`: Mã băm SHA-256 (64 hex) của tệp thực thi (tùy chọn).
+  * `duration_sec` & `timestamp`: Thời lượng (`0..86400` giây) và mốc thời gian UTC.
 
-### 2. Minh bạch hai chiều (Two-Way Transparency - NT5)
+### 2. Minh bạch hai chiều & Bảo vệ khẩn cấp (NT5, NT6)
 
-* Trẻ em không phải là đối tượng bị "theo dõi lén". Trẻ có quyền truy cập endpoint `/child-view/{id}` để tự xem hệ thống đang ghi nhận những gì về mình.
-* Mọi thao tác đổi luật của phụ huynh (chặn web, giảm giờ chơi) đều ghi vào `audit_logs` để cả hai bên cùng thấy, tạo sự đối thoại bình đẳng trong gia đình.
+* **NT5:** Cả phụ huynh và thiết bị đã ghép đôi của chính trẻ đều có thể truy vấn `GET /api/v1/policy/{child_id}/audit-logs`, `GET /api/v1/events/children/{child_id}` và `GET /api/v1/reports/children/{child_id}` (chặn IDOR `HTTP 403` nếu truy cập trẻ khác). Mọi thao tác quản trị (kể cả lệnh khẩn cấp qua WebSocket) đều ghi vào `audit_logs`.
+* **NT6:** 7 tên miền cứu nạn khẩn cấp (`111.vn`, `tongdai111.vn`, `hoctructuyen.tongdai111.vn`, `bocongan.gov.vn`, `moh.gov.vn`, `khonggianmang.vn`, `unicef.org`) luôn được bảo vệ bất biến — mọi thao tác chặn, gỡ whitelist hoặc xóa đều bị từ chối `403 NT6_WHITELIST_PROTECTED`.
 
-### 3. Mã hóa và xác thực toàn vẹn (Integrity & Crypto - F5)
+### 3. Bảo mật xác thực, phiên & toàn vẹn (F5)
 
-* **Argon2id:** Thuật toán băm mật khẩu hiện đại nhất thế giới (chiến thắng cuộc thi Password Hashing Competition), có khả năng chống tấn công brute-force bằng GPU, ASIC và side-channel tốt hơn hẳn bcrypt/PBKDF2.
-* **Bearer Token (JWT):** Quản lý phiên làm việc phi trạng thái (Stateless), hạn 15 phút.
-* **HMAC-SHA256 cho Policy:** Chính sách tải về máy Agent được Server ký số. Ngăn chặn triệt để nguy cơ Man-in-the-Middle (MITM) hoặc trẻ am hiểu công nghệ tự sửa file cấu hình JSON cục bộ trên máy để lách luật.
+* **Argon2id:** Mật khẩu phụ huynh tối thiểu 10 ký tự, băm bằng `argon2-cffi` (`Type.ID`), có kiểm tra băm giả lập (`_DUMMY_ARGON2_HASH`) khi email không tồn tại để chống timing attack.
+* **Rate Limit kép theo Email & IP:** `LoginRateLimiter` khóa tạm 15 phút (`429`) sau 5 lần sai liên tiếp trên cùng email hoặc cùng IP; kết hợp `slowapi` (`Limiter(key_func=extract_client_ip)`) giới hạn tần suất theo IP trên `/auth/login`, `/auth/register`, `/auth/refresh` và `/enroll/pair`.
+* **Phiên phụ huynh 12 giờ & thu hồi phía máy chủ:** Access Token hạn 15 phút (`900s`), Refresh Token gắn phiên `AuthSession` trong SQLite có hạn tối đa **12 giờ** (`43200s`), xoay vòng `jti` khi `/auth/refresh`, và hủy hiệu lực ngay lập tức phía server (`AuthSession.revoked_at` + `RevokedToken`) khi `POST /api/v1/auth/logout`.
+* **Cookie & Chống CSRF:** Cookie `access_token` (`HttpOnly`), `refresh_token` (`HttpOnly`, `path=/api/v1/auth`), và `ogk_csrf_token` (Double-Submit Cookie); đều gắn `SameSite=Lax` và `Secure` (tự động nhận diện HTTPS/Reverse Proxy khi `OGK_COOKIE_SECURE=auto`, hoặc ép `true`/`false`). Mọi thao tác ghi (`POST`/`PUT`/`PATCH`/`DELETE`) kiểm tra `Origin`/`Referer`, và nếu xác thực bằng Cookie bắt buộc kèm header `X-CSRF-Token` khớp cookie `ogk_csrf_token`.
+* **HMAC-SHA256 cho Policy:** Chính sách trả về được ký bằng khóa dẫn xuất riêng theo trẻ (`derive_child_hmac_secret(child_id)`), ký trọn vẹn `schedule_matrix`, giới hạn phút, `blocked_app_hashes`, danh sách domain (`blocked_domains`, `whitelist_domains`, `quota_limited_domains`, `schedule_limited_domains`) và `safesearch_enforced`.
 
 ---
 
-## 3. PHẦN 2: KIẾN TRÚC RESTFUL API (HTTP/JSON)
+## 3. KIẾN TRÚC RESTFUL API (HTTP/JSON)
 
-* **Base URL:** `http://127.0.0.1:8000/api/v1`
+* **Base URL:** `http://127.0.0.1:8000/api/v1` (hoặc `https://<domain>/api/v1`)
 
-### 2.1. Kiểm tra trạng thái máy chủ (/health)
+### 3.1. Kiểm tra trạng thái máy chủ (`/health`)
 
 * **Endpoint:** `GET /health`
-* **Mục đích:** Kiểm tra sự sống của dịch vụ và trạng thái kết nối cơ sở dữ liệu.
-* **Phân tích payload phản hồi:**
+* **Phản hồi khỏe mạnh (`200 OK`):**
 
   ```json
   {
     "status": "healthy",
-    "app_name": "OpenGuard Kids Server",
+    "app_name": "OpenGuard Kids Central Server",
     "version": "1.0.0",
     "database": {
       "engine": "sqlite3",
       "journal_mode": "wal",
+      "is_wal_active": true,
       "status": "connected"
     },
-    "timestamp": "2026-11-11T14:30:00Z"
+    "timestamp": "2026-12-10T14:30:00+00:00"
   }
   ```
 
-  * `journal_mode: "wal"` (**Write-Ahead Logging**): Tính năng quyết định hiệu năng của SQLite. Bình thường SQLite khóa toàn bộ file khi ghi, nhưng ở chế độ WAL, hệ thống cho phép **đồng thời 1 writer và nhiều readers**, tránh nghẽn khi Agent nạp log liên tục mà phụ huynh đang đọc dashboard.
-  * `timestamp`: Chuỗi ISO 8601 UTC kết thúc bằng `Z`, giúp đồng bộ đồng hồ hệ thống.
+* **Phản hồi khi CSDL lỗi (`503 Service Unavailable`):** Trả HTTP `503` (giúp Docker `HEALTHCHECK` và Agent nhận diện sự cố) với JSON `{"status": "unhealthy", "error": "...", "timestamp": "..."}`.
 
 ---
 
-### 2.2. Xác thực phụ huynh (/auth)
+### 3.2. Xác thực phụ huynh (`/auth`)
 
-* **Đăng ký:** `POST /api/v1/auth/register` (Tạo tài khoản quản trị `role: parent`).
-* **Đăng nhập:** `POST /api/v1/auth/login`
-  * Trả về `access_token` định dạng JWT Bearer.
-  * `expires_in: 900` (15 phút). Hạn ngắn để đảm bảo an toàn, Dashboard dùng cơ chế Silent Refresh để làm mới token trong suốt phiên làm việc.
-
----
-
-### 2.3. Quy trình ghép đôi thiết bị an toàn (/enroll)
-
-Tuân thủ Điều 19 Nghị định 13/2023/NĐ-CP (Cần sự đồng thuận và xác thực của phụ huynh khi liên kết thiết bị trẻ em).
-
-* **Bước 1: Phụ huynh sinh mã PIN 8 số** (`POST /api/v1/enroll/pin`):
-  * Header: `Authorization: Bearer <parent_token>`
-  * Body: `{"child_id": 1, "device_name": "Laptop Học Tập Bé An"}`
-  * Server trả về `pin_code: "84920153"`, hiệu lực trong `expires_in_seconds: 600` (10 phút) và mã `qr_payload`.
-* **Bước 2: Agent gửi mã PIN kích hoạt** (`POST /api/v1/enroll/pair`):
-  * Body: `pin_code`, `device_fingerprint` (chuỗi băm định danh phần cứng CPU, Motherboard, MAC), `hostname`, `os_version`.
-  * Server kiểm tra hợp lệ, gắn thiết bị vào `child_id` và cấp cặp `access_token` / `refresh_token` riêng cho Agent.
+* `POST /api/v1/auth/register` (`201 Created`): Tạo tài khoản `role: "parent"` (`email`, `password` >= 10 ký tự, `full_name`), ghi audit `REGISTER_PARENT`. Giới hạn tần suất IP bởi `slowapi`.
+* `POST /api/v1/auth/login` (`200 OK`):
+  * Rate Limit theo Email & IP (`LoginRateLimiter` + `slowapi`), ghi audit `LOGIN_SUCCESS`.
+  * Tạo `AuthSession` hạn **12 giờ** (`43200s`) và trả về `TokenResponse` (`access_token`, `token_type: "bearer"`, `expires_in: 900`, `user`).
+  * Gắn 3 cookie: `access_token` (`HttpOnly`, `max_age=900`), `refresh_token` (`HttpOnly`, `max_age=43200`, `path=/api/v1/auth`), `ogk_csrf_token` (`max_age=43200`).
+* `POST /api/v1/auth/refresh` (`200 OK`):
+  * Yêu cầu cookie `refresh_token` + header `X-CSRF-Token` (khớp `ogk_csrf_token`).
+  * Kiểm tra `AuthSession` chưa bị hủy và chưa quá 12 giờ; thu hồi `jti` cũ và cấp cặp token mới trong phần thời gian còn lại của phiên 12 giờ.
+* `POST /api/v1/auth/logout` (`200 OK`):
+  * Yêu cầu `X-CSRF-Token` nếu gọi bằng Cookie (hoặc `Authorization: Bearer`).
+  * Đánh dấu hủy `AuthSession.revoked_at`, lưu `jti` của access/refresh token vào `revoked_tokens`, ghi audit `LOGOUT_PARENT` và xóa toàn bộ cookie phiên. Token cũ sau khi logout bị từ chối `401` trên mọi API và `1008` trên WebSocket.
+* `GET /api/v1/auth/me` (`200 OK`): Trả về `UserResponse` của phụ huynh đang đăng nhập.
 
 ---
 
-### 2.4. Đồng bộ chính sách & Đột phá Ma trận 336-bit (/policy)
+### 3.3. Ghép đôi thiết bị & Làm mới token thiết bị (`/enroll`)
 
-* **Endpoint:** `GET /api/v1/policy/current`
-* **Phân tích các trường dữ liệu:**
-  * `policy_version: 3`: Phiên bản cấu hình tăng dần. Agent chỉ cập nhật khi số phiên bản thay đổi.
-  * `daily_limit_minutes: 120` & `weekend_limit_minutes: 180`: Giới hạn thời gian dùng máy ngày thường (2h) và cuối tuần (3h).
-  * `schedule_matrix`: **Chuỗi 336 ký tự nhị phân ('0' và '1')**:
-    * $\text{Công thức:} 7 \text{ ngày} \times 48 \text{ blocks (mỗi block 30 phút)} = 336 \text{ bits}$.
-    * Ký tự `'1'` = Cho phép dùng máy, `'0'` = Giờ giới nghiêm (khóa màn hình).
-    * *Đột phá:* Cực kỳ nhẹ (< 400 bytes), thay thế cho cấu trúc JSON lồng nhau nặng nề hàng chục KB. Agent kiểm tra trạng thái trong thời gian $O(1)$ mà không cần truy vấn phức tạp.
-  * `blocked_app_hashes`: Danh sách mã băm SHA-256 các tệp nhị phân bị cấm.
-  * `blocked_domains` & `whitelist_domains`: Danh sách tên miền cấm (có hỗ trợ wildcard) và danh sách trắng ưu tiên (như `111.vn` - Tổng đài Quốc gia Bảo vệ Trẻ em).
-  * `safesearch_enforced: true`: Ép buộc DNS phân giải tìm kiếm an toàn.
-  * `hmac_signature`: Chữ ký HMAC-SHA256 bảo đảm tính toàn vẹn của chính sách.
+Tuân thủ Điều 19 Nghị định 13/2023/NĐ-CP.
+
+* `POST /api/v1/enroll/pin` (Parent auth + CSRF nếu dùng cookie):
+  * Body: `{"child_id": 1, "device_name": "Laptop Học Tập Bé An"}`.
+  * Sinh mã PIN 8 số lưu trong bộ nhớ `EnrollmentPinStore` (hạn `expires_in_seconds: 600` = 10 phút, dùng 1 lần — bị xóa ngay khi `consume_pin`), ghi audit `GENERATE_ENROLL_PIN`, trả về `pin_code`, `expires_at`, `qr_payload`.
+* `POST /api/v1/enroll/pair` (Rate-limited theo IP bởi `slowapi`):
+  * Body: `pin_code` (alias `pin`), `device_fingerprint` (alias `fingerprint`, SHA-256 64 hex khác toàn `0`), `hostname`, `os_version`.
+  * Gắn thiết bị vào `child_id`, ghi audit `PAIR_DEVICE` và trả về:
+
+  ```json
+  {
+    "device_id": "dev_01ab23cd45ef6789",
+    "child_id": 1,
+    "hostname": "LAPTOP-AN",
+    "os_version": "Windows 11 x64",
+    "access_token": "<device_jwt_15m>",
+    "refresh_token": "<device_refresh_jwt_7d>",
+    "hmac_secret": "<64_char_per_child_derived_secret>",
+    "token_type": "bearer",
+    "expires_in": 900,
+    "policy_version": 1
+  }
+  ```
+
+* `POST /api/v1/enroll/refresh`:
+  * Body: `{"refresh_token": "...", "device_fingerprint": "<optional_sha256>"}`.
+  * Kiểm tra `Device.is_active` và khớp `fingerprint_hash`, trả về `access_token` (15 phút), `refresh_token` (7 ngày), `hmac_secret`, `expires_in`.
+* `GET /api/v1/enroll/devices` (`?child_id=`): Liệt kê thiết bị thuộc quyền sở hữu phụ huynh.
+* `DELETE /api/v1/enroll/devices/{device_id}`: Hủy ghép đôi thiết bị, ghi audit `UNPAIR_DEVICE`; mọi JWT của thiết bị bị từ chối `401` ngay lập tức.
 
 ---
 
-### 2.5. Thu thập sự kiện theo lô & Tính Idempotent (/events)
+### 3.4. Hồ sơ trẻ em, Chính sách 336-bit & Nhật ký NT5 (`/policy`)
 
-* **Endpoint:** `POST /api/v1/events/batch`
-* **Phân tích kỹ thuật:**
-  * `idempotency_key`: Chuỗi định danh duy nhất của gói tin (UUID v4).
-    * *Ý nghĩa:* Khi mạng bị chập chờn, Agent tự động gửi lại (retry) cùng gói tin. Server phát hiện `idempotency_key` đã xử lý sẽ bỏ qua không ghi trùng dữ liệu vào Database, tránh việc trẻ bị trừ gấp đôi thời gian dùng máy.
-  * **Cơ chế Batching:** Gom nhiều sự kiện (`app_active`, `web_blocked`) gửi cùng một lúc định kỳ 5 phút/lần thay vì gửi liên tục, tiết kiệm tối đa tài nguyên I/O và năng lượng pin.
+* `POST /api/v1/policy/children` (`201`), `GET /api/v1/policy/children`, `GET /api/v1/policy/children/{child_id}`, `PUT /api/v1/policy/children/{child_id}`, `DELETE /api/v1/policy/children/{child_id}`: CRUD hồ sơ trẻ kèm kiểm tra sở hữu `get_owned_child_or_403`. `POST` hỗ trợ `auto_seed_domains: true` và tự tạo chính sách mặc định theo tuổi.
+* `GET /api/v1/policy/current` (`?child_id=` khi gọi bằng tài khoản phụ huynh; thiết bị dùng JWT + `X-Device-Fingerprint`): Trả về `PolicyResponse` kèm `policy_version`, `daily_limit_minutes`, `weekend_limit_minutes`, `schedule_matrix` (336 bit), `schedule_matrix_compressed` (42-byte Base64), `blocked_app_hashes`, `blocked_domains`, `whitelist_domains`, `quota_limited_domains`, `schedule_limited_domains`, `safesearch_enforced`, `hmac_signature`.
+* `GET /api/v1/policy/{child_id}` & `PUT /api/v1/policy/{child_id}`: Đọc hoặc cập nhật chính sách; `PUT` tăng `policy_version`, ký lại HMAC-SHA256, ghi `audit_logs` (`UPDATE_POLICY`), và đẩy ngay `SYNC_POLICY` qua WebSocket tới các Agent đang kết nối (`sync_dispatch`).
+* `GET /api/v1/policy/{child_id}/audit-logs`: Trả về danh sách `AuditLogResponse` cho phụ huynh hoặc thiết bị của chính trẻ (NT5).
 
 ---
 
-## 4. PHẦN 3: KÊNH LỆNH THỜI GIAN THỰC (WEBSOCKET RFC 6455)
+### 3.5. Quản lý 6 nhóm Tên miền & Bảo vệ NT6 (`/domains`)
+
+* `GET /api/v1/domains/categories` (`?child_id=`): Trả về thống kê 6 nhóm chuẩn (`education`, `kids_entertainment`, `social_media`, `online_games`, `harmful_content`, `uncategorized`) + nhóm `emergency_nt6` và danh sách `permanent_nt6_whitelist` (7 miền NT6).
+* `GET /api/v1/domains` (`?child_id=&category=&access_mode=&is_blocked=&is_whitelist=&search=&limit=&offset=`): Liệt kê luật tên miền theo trẻ.
+* `GET /api/v1/domains/{rule_id}`, `POST /api/v1/domains`, `PUT /api/v1/domains/{rule_id}`, `DELETE /api/v1/domains/{rule_id}`: CRUD luật tên miền FQDN thuần hoặc wildcard `*.domain.com`. Hỗ trợ 5 `access_mode`: `allow`, `block`, `whitelist`, `quota_limited`, `schedule_limited`. Mọi thay đổi ghi `audit_logs`, tăng `Policy.version` và đẩy `SYNC_POLICY` qua WebSocket. Chặn hoặc xóa 7 miền NT6 bị từ chối `403 NT6_WHITELIST_PROTECTED`.
+* `POST /api/v1/domains/seed` (`?child_id=`): Nạp bộ dữ liệu mẫu 210+ tên miền theo độ tuổi từ `server/app/seeds/sample_domains.json` (idempotent).
+
+---
+
+### 3.6. Thu thập sự kiện Idempotent & Xóa dữ liệu F3 (`/events`)
+
+* `POST /api/v1/events/batch` (Device JWT + `X-Device-Fingerprint`):
+  * Body `EventBatchRequest`: `idempotency_key`, `device_id` (tùy chọn, phải khớp JWT), `events` (`1..1000` phần tử gồm `event_type`, `subject`, `duration_sec`, `timestamp`, `sha256`).
+  * **17 giá trị `event_type` hợp lệ (`ALLOWED_EVENT_TYPES`):**
+    1. `app_usage`
+    2. `app_active`
+    3. `app_start`
+    4. `app_stop`
+    5. `app_blocked`
+    6. `blocked_app`
+    7. `web_blocked`
+    8. `blocked_domain`
+    9. `web_usage`
+    10. `domain_query`
+    11. `quota_warning`
+    12. `screen_locked`
+    13. `locked`
+    14. `unlock_request`
+    15. `override_granted`
+    16. `clock_tampered`
+    17. `dns_tampered`
+  * Nếu `idempotency_key` đã tồn tại cho `device_id`, trả `200 OK` với `status: "DUPLICATE_BATCH_IGNORED"`, `deduplicated: true`, `accepted_count: 0`.
+* `GET /api/v1/events/children/{child_id}` (`?limit=50&event_type=`): Thống kê & nhật ký sự kiện gần đây cho phụ huynh hoặc thiết bị của trẻ.
+* `DELETE /api/v1/events/children/{child_id}` (`?delete_profile=false|true`) & `DELETE /api/v1/events/my-data`: Xóa vĩnh viễn sự kiện, batch idempotency và yêu cầu của trẻ trên Server, ghi `audit_logs` (`ERASE_CHILD_DATA` / `ERASE_ALL_CHILDREN_DATA`), đồng thời đẩy lệnh WebSocket `PURGE_LOCAL_DATA` (`scope: "all"` nếu `delete_profile=true`, ngược lại `"queues_only"`) xuống các Agent đang kết nối. Tác vụ nền `run_periodic_cleanup` cũng tự động xóa sự kiện quá 90 ngày (NĐ 13/2023/NĐ-CP).
+
+---
+
+### 3.7. Báo cáo Thống kê & Xuất CSV/PDF (`/reports`, `/export`)
+
+* `GET /api/v1/reports/children/{child_id}` (`?period=day|week&target_date=YYYY-MM-DD&days=1..90&top_n=1..50`), cùng lối tắt `/daily` và `/weekly`: Tổng hợp thời lượng sử dụng theo ngày, Top 10 ứng dụng, Top 10 tên miền, Top 10 tên miền bị chặn và số cảnh báo tamper (`tamper_alert_count`). Cho phép cả phụ huynh và thiết bị của chính trẻ (NT5).
+* `GET /api/v1/export/children/{child_id}/csv` & `GET /api/v1/export/children/{child_id}/pdf`: Xuất báo cáo tuần/ngày ra CSV (UTF-8 BOM, chống CSV Formula Injection) hoặc PDF (ReportLab), ghi `audit_logs` (`EXPORT_REPORT_CSV` / `EXPORT_REPORT_PDF`).
+
+---
+
+## 4. KÊNH LỆNH THỜI GIAN THỰC (WEBSOCKET RFC 6455)
 
 Giải quyết yêu cầu nghiệp vụ: **"Lệnh khẩn cấp (Khóa ngay, Mở khóa, Thưởng giờ) phải được Agent tiếp nhận và thi hành trong vòng < 5 giây"**.
 
-### 3.1. Kênh kết nối & Cơ chế Keep-alive
+### 4.1. Kết nối, Xác thực & Chống IDOR/CSWSH
 
-* **URL:** `ws://127.0.0.1:8000/ws/commands?client_type=agent&device_id=dev_01JB89A123`
-* Phân loại client rõ ràng: `agent` hoặc `dashboard`.
-* **Heartbeat:** Agent gửi frame `{"type": "PING"}` mỗi 60 giây; Server hồi đáp `{"type": "PONG"}` để phát hiện ngắt kết nối đột ngột (Half-open connection).
+* **URL:** `ws(s)://<host>/ws/commands?client_type=<agent|dashboard>&device_id=<device_id>`
+* **Xác thực Agent (`client_type=agent`):**
+  * Bắt buộc header `Authorization: Bearer <device_access_token>` và `X-Device-Fingerprint: <sha256>`.
+  * Server kiểm định token chưa hết hạn, `Device.is_active=True`, `device_id` trong URL khớp token và khớp `fingerprint_hash`. Sai hoặc hết hạn -> đóng ngay với mã **`1008` (Policy Violation)**.
+* **Xác thực Dashboard (`client_type=dashboard`):**
+  * Dùng `Authorization: Bearer <parent_access_token>` hoặc Cookie HttpOnly `access_token`.
+  * Khi xác thực qua Cookie, kiểm tra thêm header `Origin` khớp Same-Origin / `CORS_ORIGINS` để chống Cross-Site WebSocket Hijacking (CSWSH).
+  * Kiểm tra phiên `AuthSession` 12h chưa bị hủy/logout và quyền sở hữu `device_id` thuộc phụ huynh. Thất bại -> đóng ngay với mã **`1008`**.
+  * Trên trình duyệt (`dashboard/static/js/websocket.js`), khi nhận mã đóng `1008` (ví dụ Access Token hết hạn sau 15 phút), client tự gọi `POST /api/v1/auth/refresh` (kèm `X-CSRF-Token`) trước khi kết nối lại; nếu phiên 12h đã hết hạn/đăng xuất (`401`/`403`), chuyển sang `AUTH_EXPIRED` và điều hướng về `/dashboard/login`.
+* **Keep-alive:** Frame `{"type": "PING"}` -> Server phản hồi `{"type": "PONG", "server_time": "..."}`.
 
-### 3.2. Cấu trúc Message Frame & 4 Lệnh nghiệp vụ khẩn cấp
+### 4.2. Cấu trúc Message Frame & 6 Lệnh hỗ trợ (`SUPPORTED_ACTIONS`)
 
-#### A. Lệnh từ Server đẩy xuống Agent (Server Push):
+#### A. Frame từ Dashboard gửi lên Server:
 
 ```json
 {
+  "device_id": "dev_01ab23cd45ef6789",
   "action": "LOCK_NOW",
-  "command_id": "cmd_8192a01",
-  "reason": "Đã quá 21h00, đến giờ đi ngủ theo lịch",
-  "grace_period_sec": 30,
-  "timestamp": "2026-11-11T14:25:00Z"
+  "params": {
+    "reason": "Đã đến giờ nghỉ ngơi theo lịch của phụ huynh",
+    "grace_period_sec": 0,
+    "command_id": "cmd_lock_1733800000000"
+  }
 }
 ```
 
-* **4 Hành động hỗ trợ (`action`):**
-  1. `LOCK_NOW`: Khóa màn hình máy tính ngay lập tức.
-  2. `UNLOCK`: Mở khóa máy tính.
-  3. `GRANT_TIME` (hoặc `EXTEND_TIME`): Thưởng thêm thời lượng sử dụng (ví dụ: `extra_minutes: 15` / `minutes: 15`).
-  4. `SYNC_POLICY`: Báo cho Agent biết phụ huynh vừa sửa luật trên Dashboard, yêu cầu Agent gọi API `GET /policy/current` để nạp luật mới ngay lập tức.
-* `reason`: **Tính minh bạch nhân văn** - Thông báo lý do rõ ràng trên màn hình trẻ.
-* `grace_period_sec: 30`: Thời gian ân hạn 30 giây để trẻ kịp lưu bài tập/tài liệu trước khi máy khóa.
-
-#### B. Phản hồi xác nhận từ Agent (ACK):
+#### B. Frame Server đẩy xuống Agent (`EMERGENCY_COMMAND`):
 
 ```json
 {
-  "type": "ACK",
-  "command_id": "cmd_8192a01",
-  "status": "EXECUTED",
-  "execution_latency_ms": 42,
-  "timestamp": "2026-11-11T14:25:00.042Z"
+  "type": "EMERGENCY_COMMAND",
+  "action": "LOCK_NOW",
+  "command_id": "cmd_lock_1733800000000",
+  "params": {
+    "reason": "Đã đến giờ nghỉ ngơi theo lịch của phụ huynh",
+    "grace_period_sec": 0,
+    "command_id": "cmd_lock_1733800000000"
+  },
+  "timestamp": "2026-12-10T14:25:00+00:00",
+  "server_dispatch_epoch": 1733840700.12
 }
 ```
 
-* Độ trễ thực thi đo được chỉ **42 mili-giây** (vượt trội hoàn toàn so với chỉ tiêu < 5.000ms của đề bài).
+* **6 hành động hỗ trợ & cấu trúc `params`:**
+  1. `LOCK_NOW`: Khóa màn hình máy tính. Nút **"Khóa ngay"** trên Dashboard gửi `grace_period_sec: 0` để khóa tức thì `< 5s`; giá trị `grace_period_sec > 0` tùy chọn cho phép đếm ngược ân hạn trước khi khóa.
+  2. `UNLOCK`: Mở khóa và xóa trạng thái khóa thủ công (`params`: `reason`, `command_id`).
+  3. `GRANT_TIME` / `EXTEND_TIME`: Thưởng thêm thời gian sử dụng (`params`: `minutes` và `extra_minutes` tự đồng bộ cả 2 khóa, `reason`, `command_id`).
+  4. `SYNC_POLICY`: Yêu cầu Agent tải ngay chính sách mới qua `GET /api/v1/policy/current` (`params`: `child_id`, `policy_version`, `hmac_signature`, `command_id`).
+  5. `PURGE_LOCAL_DATA`: Yêu cầu Agent dọn dữ liệu cục bộ (`params`: `scope`: `"queues_only"` hoặc `"all"`, `command_id`).
+
+* **Ghi nhật ký kiểm toán NT5 (`audit_logs`) & Phản hồi:**
+  * Mỗi lệnh hợp lệ từ Dashboard đều được ghi vào `audit_logs` (`actor_id`, `actor_email`, `action`, `target_child_id`, `new_value` chứa `device_id`, `status` và `params`, `ip_address`).
+  * Server gửi ngay `{"type": "DISPATCH_RESULT", "data": {"action", "device_id", "delivered_count", "dispatch_latency_ms", "status": "SENT"|"AGENT_OFFLINE"}}` về Dashboard phát lệnh.
+
+#### C. Phản hồi xác nhận từ Agent (`ACK` -> `AGENT_ACK`):
+
+* Agent gửi `{"type": "ACK", "command_id": "...", "status": "EXECUTED", "execution_latency_ms": 1.62, "timestamp": "..."}`.
+* Server định tuyến riêng về các Dashboard thuộc `owner_parent_id` dưới dạng `{"type": "AGENT_ACK", "device_id": "...", "command_id": "...", "execution_latency_ms": 1.62, "status": "EXECUTED"}` (chống rò rỉ chéo giữa các gia đình).
 
 ---
 
@@ -182,83 +256,56 @@ sequenceDiagram
     participant A as Windows Agent (TV1)
 
     P->>S: POST /api/v1/enroll/pin {child_id: 1, device_name: "Laptop An"}
-    S->>DB: Tạo mã PIN 8 số, lưu expires_at = now + 600s
-    S-->>P: Trả về PIN: "84920153" & QR Code (Hạn 10 phút)
-  
-    Note over P,C: Phụ huynh đọc mã PIN hoặc quét QR trên máy tính của trẻ
-  
-    A->>S: POST /api/v1/enroll/pair {pin: "84920153", fingerprint: "a3f5b8...", hostname: "DESKTOP-AN"}
-    S->>DB: Kiểm tra PIN hợp lệ? Chưa hết hạn? Chưa bị dùng?
-    S->>DB: Ghi nhận device_id mới, liên kết với child_id, tạo HMAC Shared Secret
-    S-->>A: 200 OK {device_id, access_token, refresh_token, policy_version: 1}
-    Note over A: Agent lưu Token & Secret vào Windows Credential Manager an toàn
+    S->>S: Sinh mã PIN 8 số trong EnrollmentPinStore (RAM, TTL 600s)
+    S->>DB: Ghi audit_logs (GENERATE_ENROLL_PIN)
+    S-->>P: Trả về PIN: "84920153" & qr_payload (Hạn 10 phút)
+
+    Note over P,C: Phụ huynh đọc mã PIN hoặc dùng lệnh --pair trên máy trẻ
+
+    A->>S: POST /api/v1/enroll/pair {pin_code, device_fingerprint, hostname, os_version}
+    S->>S: Kiểm tra PIN hợp lệ & chưa hết hạn, tiêu thụ 1 lần (consume_pin)
+    S->>DB: Lưu Device mới, liên kết child_id, ghi audit_logs (PAIR_DEVICE)
+    S-->>A: 200 OK {device_id, access_token, refresh_token, hmac_secret, policy_version}
+    Note over A: Agent lưu Token & hmac_secret bằng AES-256-GCM + Windows DPAPI
 ```
 
----
-
-### Sơ đồ 2: Kiểm tra Ngoại tuyến bằng Ma trận 336-bit (Offline Enforcement)
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant A as Windows Agent (TV1)
-    participant N as DNS Proxy (TV2)
-    participant S as FastAPI Server (TV3)
-  
-    Note over A: Máy bị rớt mạng Internet (Offline Mode)
-    A->>A: Đọc schedule_matrix (336 ký tự) lưu trong Cache cục bộ
-    A->>A: Tính index = (Thứ * 48) + (Giờ * 2) + (Phút >= 30 ? 1 : 0)
-  
-    alt schedule_matrix[index] == '0' (Giờ giới nghiêm)
-        A->>A: Kích hoạt Win32 API khóa màn hình LockWorkStation()
-        A->>A: Hiển thị màn hình thông báo: "Đang trong giờ giới nghiêm"
-    else schedule_matrix[index] == '1' (Được phép dùng)
-        N->>N: Kiểm tra tên miền trẻ truy cập
-        alt Nằm trong blocked_domains (vd: tiktok.com)
-            N-->>A: Trả về DNS 0.0.0.0 (Chặn truy cập)
-            A->>A: Gom sự kiện vào bộ nhớ tạm: {event_type: "web_blocked", subject: "tiktok.com"}
-        end
-    end
-
-    Note over A,S: Khi có mạng trở lại
-    A->>S: POST /api/v1/events/batch (Gửi toàn bộ log đã gom kèm idempotency_key)
-```
-
----
-
-### Sơ đồ 3: Ra lệnh Khẩn cấp qua WebSocket (< 50ms)
+### Sơ đồ 2: Ra lệnh Khẩn cấp qua WebSocket (< 5 giây) & Ghi Audit NT5
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor P as Phụ huynh
     participant Dash as Web Dashboard
-    participant WS as WebSocket Broker (Server)
+    participant WS as WebSocket Hub (Server)
+    participant DB as SQLite WAL (audit_logs)
     participant A as Windows Agent (TV1)
     actor C as Trẻ em
 
-    P->>Dash: Bấm nút "Khóa ngay lập tức"
-    Dash->>WS: Gửi frame lệnh LOCK_NOW {grace_period_sec: 30, reason: "Đã quá 21h00"}
-    WS->>A: Server Push Frame JSON qua kết nối WS duy trì sẵn (Độ trễ < 10ms)
-  
-    A->>C: Hiện Popup đếm ngược 30 giây: "Còn 30s để lưu bài. Lý do: Đã quá 21h00"
-    A-->>WS: Phản hồi ACK {status: "EXECUTED", execution_latency_ms: 42}
-    WS-->>Dash: Cập nhật icon Dashboard: "Đã khóa thành công (42ms)"
-  
-    Note over C: Hết 30 giây đếm ngược
-    A->>A: Khóa máy tính hoàn toàn
+    P->>Dash: Bấm nút "Khóa ngay"
+    Dash->>WS: LOCK_NOW {params: {reason, grace_period_sec: 0, command_id}}
+    WS->>A: EMERGENCY_COMMAND (Độ trễ truyền < 10ms)
+    WS->>DB: record_audit_log(LOCK_NOW, target_child_id, ip_address)
+    WS-->>Dash: DISPATCH_RESULT {status: "SENT", dispatch_latency_ms}
+
+    A->>C: Thực thi LockWorkStation() / IPC tức thì (< 1s) & hiển thị lý do NT4
+    A-->>WS: ACK {status: "EXECUTED", execution_latency_ms}
+    WS-->>Dash: AGENT_ACK (riêng cho các tab của phụ huynh sở hữu)
 ```
 
 ---
 
 ## 6. BẢNG QUY CHUẨN XỬ LÝ LỖI (ERROR HANDLING MATRIX)
 
-| Endpoint                |       HTTP Code       | Mã lỗi (`error_code`)     | Nguyên nhân & Hành vi ứng xử                                                                                     |
-| :---------------------- | :-------------------: | :---------------------------- | :-------------------------------------------------------------------------------------------------------------------- |
-| `POST /auth/login`    | `401 Unauthorized` | `INVALID_CREDENTIALS`       | Sai email hoặc mật khẩu. Không tiết lộ sai trường nào để chống dò quét tài khoản.                     |
-| `POST /enroll/pin`    |   `403 Forbidden`   | `CHILD_PROFILE_NOT_FOUND`   | Phụ huynh gửi `child_id` không thuộc quyền quản lý của tài khoản mình.                                   |
-| `POST /enroll/pair`   |  `400 Bad Request`  | `PIN_EXPIRED_OR_INVALID`    | Mã PIN đã quá 10 phút hoặc nhập sai. Agent yêu cầu nhập lại mã mới.                                      |
-| `POST /enroll/pair`   |   `409 Conflict`   | `DEVICE_ALREADY_PAIRED`     | Phần cứng này đã ghép đôi. Phụ huynh cần xóa thiết bị cũ trên Dashboard trước khi kích hoạt lại.  |
-| `GET /policy/current` | `401 Unauthorized` | `TOKEN_EXPIRED`             | Token 15 phút hết hạn. Agent dùng `refresh_token` lấy access token mới ngầm dưới nền.                     |
-| `POST /events/batch`  | `422 Unprocessable` | `INVALID_PAYLOAD_STRUCTURE` | Payload vi phạm NT2 (chứa URL path hay window title). Server từ chối ngay lập tức.                              |
-| `POST /events/batch`  |      `200 OK`      | `DUPLICATE_BATCH_IGNORED`   | Mã `idempotency_key` đã được xử lý trước đó. Server trả về thành công nhưng không ghi trùng log. |
+| Endpoint | HTTP Code | Mã lỗi (`error_code`) | Nguyên nhân & Hành vi ứng xử |
+| :--- | :---: | :--- | :--- |
+| `GET /health` | `503 Unavailable` | `unhealthy` | Lỗi truy vấn DB SQLite WAL; Docker `HEALTHCHECK` & Agent nhận biết sự cố. |
+| `POST /auth/login` | `401 Unauthorized` | `INVALID_CREDENTIALS` | Sai email hoặc mật khẩu (luôn chạy băm giả lập Argon2id). |
+| `POST /auth/login` | `429 Too Many Req` | `ACCOUNT_LOCKED` / `IP_RATE_LIMITED` | Sai 5 lần theo email hoặc IP (khóa 15 phút) hoặc vượt ngưỡng `slowapi` theo IP. |
+| `POST /auth/refresh` / ghi dùng Cookie | `403 Forbidden` | `CSRF_VALIDATION_FAILED` / `CSRF_ORIGIN_MISMATCH` | Thiếu/sai header `X-CSRF-Token` hoặc `Origin`/`Referer` khác nguồn. |
+| `GET /auth/me` (sau `/logout` hoặc >12h) | `401 Unauthorized` | `TOKEN_REVOKED` / `SESSION_REVOKED` | Phiên đăng nhập đã bị hủy phía máy chủ hoặc đã quá hạn 12 giờ. |
+| `POST /enroll/pin` | `403 Forbidden` | `CHILD_PROFILE_NOT_FOUND` | Phụ huynh gửi `child_id` không thuộc quyền quản lý của mình (IDOR). |
+| `POST /enroll/pair` | `400 Bad Request` | `PIN_EXPIRED_OR_INVALID` | Mã PIN hết hạn 10 phút, đã dùng hoặc sai định dạng. |
+| `POST /enroll/pair` | `409 Conflict` | `DEVICE_ALREADY_PAIRED` | Phần cứng `device_fingerprint` này đã ghép đôi trước đó. |
+| `POST /domains`, `PUT`, `DELETE` | `403 Forbidden` | `NT6_WHITELIST_PROTECTED` | Cấm chặn, gỡ whitelist hoặc xóa 7 tên miền cứu nạn khẩn cấp NT6. |
+| `POST /events/batch` | `422 Unprocessable` | `INVALID_PAYLOAD_STRUCTURE` | Vi phạm NT2 (URL path/query, window title, keylogger, screenshot, event lạ). |
+| `POST /events/batch` | `200 OK` | `DUPLICATE_BATCH_IGNORED` | Trùng `idempotency_key`; không ghi trùng sự kiện vào CSDL. |

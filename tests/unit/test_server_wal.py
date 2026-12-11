@@ -58,7 +58,7 @@ def test_health_check_handles_db_error():
     app.dependency_overrides[get_db] = override_broken_db
     try:
         response = client.get("/health")
-        assert response.status_code == 200
+        assert response.status_code == 503
         data = response.json()
         assert data["status"] == "unhealthy"
         assert "Simulated database failure" in data["error"]

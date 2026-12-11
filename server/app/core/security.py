@@ -13,6 +13,7 @@ import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 from argon2 import PasswordHasher, Type
 from argon2.exceptions import (
@@ -20,8 +21,8 @@ from argon2.exceptions import (
     VerificationError,
     VerifyMismatchError,
 )
-from fastapi import Request
 from jose import ExpiredSignatureError, JWTError, jwt
+from starlette.requests import HTTPConnection
 
 from server.app.core.config import settings
 
@@ -111,12 +112,18 @@ def create_refresh_token(
 
 
 def decode_token(
-    token: str, expected_type: str | None = None
+    token: str,
+    expected_type: str | None = None,
+    *,
+    verify_exp: bool = True,
 ) -> dict[str, Any]:
     """Giải mã và kiểm tra chữ ký, thời hạn cùng loại của JWT token."""
     try:
         payload: dict[str, Any] = jwt.decode(
-            token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM]
+            token,
+            settings.SECRET_KEY,
+            algorithms=[settings.ALGORITHM],
+            options={"verify_exp": verify_exp},
         )
     except ExpiredSignatureError as exc:
         raise TokenExpiredError("Token has expired.") from exc
@@ -130,6 +137,13 @@ def decode_token(
         raise InvalidTokenError("Unexpected token type.")
 
     return payload
+
+
+def decode_token_allow_expired(
+    token: str, expected_type: str | None = None
+) -> dict[str, Any]:
+    """Giải mã JWT đã ký ngay cả khi hết hạn để phục vụ hủy phiên logout."""
+    return decode_token(token, expected_type=expected_type, verify_exp=False)
 
 
 def _canonicalize_hmac_message(payload: dict[str, Any] | str | bytes) -> bytes:
@@ -237,7 +251,7 @@ def _is_internal_proxy_ip(ip_str: str) -> bool:
     return any(addr in net for net in _INTERNAL_PROXY_NETS)
 
 
-def extract_client_ip(request: Request) -> str:
+def extract_client_ip(request: HTTPConnection) -> str:
     """Lấy IP thực sau Reverse Proxy (ưu tiên X-Real-IP, chống giả mạo XFF)."""
     if settings.TRUST_PROXY_HEADERS:
         real_ip = request.headers.get("x-real-ip", "")
@@ -265,3 +279,76 @@ def extract_client_ip(request: Request) -> str:
             return parsed
 
     return "127.0.0.1"
+
+
+def is_https_request(request: HTTPConnection | None) -> bool:
+    """Xác định request hiện tại có đi qua HTTPS (trực tiếp hoặc Proxy)."""
+    if request is None:
+        return False
+    if settings.TRUST_PROXY_HEADERS:
+        forwarded_proto = (
+            request.headers.get("x-forwarded-proto", "")
+            .split(",")[0]
+            .strip()
+            .lower()
+        )
+        if forwarded_proto:
+            return forwarded_proto == "https"
+    return request.url.scheme.lower() == "https"
+
+
+def resolve_cookie_secure(request: HTTPConnection | None = None) -> bool:
+    """Quyết định cờ Secure của Cookie theo cấu hình hoặc giao thức."""
+    if isinstance(settings.COOKIE_SECURE, bool):
+        return settings.COOKIE_SECURE
+    return is_https_request(request)
+
+
+def _normalize_scheme_host(raw_url: str) -> tuple[str, str] | None:
+    cleaned = raw_url.strip()
+    if not cleaned or cleaned.lower() == "null":
+        return None
+    parsed = urlsplit(cleaned)
+    scheme = parsed.scheme.lower()
+    netloc = parsed.netloc.lower()
+    if scheme not in {"http", "https"} or not netloc:
+        return None
+    if scheme == "http" and netloc.endswith(":80"):
+        netloc = netloc[:-3]
+    elif scheme == "https" and netloc.endswith(":443"):
+        netloc = netloc[:-4]
+    return scheme, netloc
+
+
+def is_same_origin_request(request: HTTPConnection) -> bool:
+    """Kiểm tra Origin/Referer khớp máy chủ hoặc CORS_ORIGINS (chống CSRF)."""
+    raw_origin = request.headers.get("origin")
+    candidate = raw_origin.strip() if raw_origin is not None else ""
+    if raw_origin is None:
+        candidate = request.headers.get("referer", "").strip()
+        if not candidate:
+            return True
+
+    parsed_candidate = _normalize_scheme_host(candidate)
+    if parsed_candidate is None:
+        return False
+
+    for allowed in settings.CORS_ORIGINS:
+        if _normalize_scheme_host(allowed) == parsed_candidate:
+            return True
+
+    scheme = "https" if is_https_request(request) else "http"
+    host = ""
+    if settings.TRUST_PROXY_HEADERS:
+        host = (
+            request.headers.get("x-forwarded-host", "")
+            .split(",")[0]
+            .strip()
+        )
+    if not host:
+        host = request.headers.get("host", "").strip()
+    if not host:
+        host = request.url.netloc
+
+    expected = _normalize_scheme_host(f"{scheme}://{host}")
+    return expected is not None and parsed_candidate == expected
