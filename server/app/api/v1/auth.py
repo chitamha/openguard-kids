@@ -56,6 +56,10 @@ from server.app.models.child import Child
 from server.app.models.device import Device
 from server.app.models.user import User
 from server.app.schemas.auth import (
+    USER_ROLE_ADMIN,
+    USER_ROLE_CHILD_VIEW,
+    USER_ROLE_PARENT,
+    VALID_USER_ROLES,
     LoginRequest,
     RegisterRequest,
     TokenResponse,
@@ -261,14 +265,30 @@ def record_audit_log(
 
 
 def get_owned_child_or_403(
-    db: Session, child_id: int, parent_id: int
+    db: Session, child_id: int, owner: User | int
 ) -> Child:
-    """Truy vấn hồ sơ trẻ theo cặp (child_id, parent_id) để chống IDOR."""
-    child = (
-        db.query(Child)
-        .filter(Child.id == child_id, Child.parent_id == parent_id)
-        .first()
+    """Truy vấn hồ sơ trẻ theo quyền sở hữu 3 vai trò để chống IDOR."""
+    query = db.query(Child).filter(Child.id == child_id)
+    actor = (
+        owner
+        if isinstance(owner, User)
+        else db.query(User).filter(User.id == owner).first()
     )
+    if actor is None or actor.role == USER_ROLE_PARENT:
+        owner_id = owner if isinstance(owner, int) else actor.id
+        query = query.filter(Child.parent_id == owner_id)
+    elif actor.role == USER_ROLE_CHILD_VIEW:
+        if isinstance(owner, User) or actor.linked_child_id != child_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "error_code": "CHILD_PROFILE_NOT_FOUND",
+                    "message": (
+                        "Không tìm thấy hồ sơ trẻ thuộc quyền quản lý."
+                    ),
+                },
+            )
+    child = query.first()
     if child is None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -280,6 +300,31 @@ def get_owned_child_or_403(
             },
         )
     return child
+
+
+def authorize_child_read_or_403(
+    db: Session,
+    child_id: int,
+    actor: tuple[User | None, Device | None],
+) -> Child:
+    """Kiểm tra quyền đọc dữ liệu trẻ cho 3 vai trò User hoặc Device."""
+    user, device = actor
+    if device is not None:
+        if device.child_id != child_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "error_code": "CHILD_PROFILE_NOT_FOUND",
+                    "message": (
+                        "Thiết bị không có quyền truy cập hồ sơ trẻ khác."
+                    ),
+                },
+            )
+        child = db.query(Child).filter(Child.id == child_id).first()
+        assert child is not None
+        return child
+    assert user is not None
+    return get_owned_child_or_403(db, child_id, user.id)
 
 
 def _create_parent_session(db: Session, user_id: int) -> AuthSession:
@@ -510,16 +555,16 @@ def _decode_access_payload(token: str) -> dict[str, object]:
         ) from exc
 
 
-def _resolve_parent_from_payload(
+def _resolve_user_from_payload(
     db: Session, payload: dict[str, object]
 ) -> User:
     role = payload.get("role")
-    if role not in (None, "parent", "admin"):
+    if role is not None and role not in VALID_USER_ROLES:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={
                 "error_code": "INVALID_TOKEN",
-                "message": "Token không hợp lệ cho tài khoản phụ huynh.",
+                "message": "Token không hợp lệ cho tài khoản người dùng.",
             },
         )
 
@@ -536,12 +581,37 @@ def _resolve_parent_from_payload(
 
     ensure_token_active(db, payload)
     user = db.query(User).filter(User.id == user_id).first()
-    if user is None:
+    if user is None or user.role not in VALID_USER_ROLES:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={
                 "error_code": "INVALID_TOKEN",
-                "message": "Tài khoản không tồn tại.",
+                "message": "Tài khoản không tồn tại hoặc không hợp lệ.",
+            },
+        )
+    if role is not None and role != user.role:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "error_code": "INVALID_TOKEN",
+                "message": "Quyền trong token không khớp tài khoản.",
+            },
+        )
+    return user
+
+
+def _resolve_parent_from_payload(
+    db: Session, payload: dict[str, object]
+) -> User:
+    user = _resolve_user_from_payload(db, payload)
+    if user.role not in (USER_ROLE_PARENT, USER_ROLE_ADMIN):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error_code": "INSUFFICIENT_ROLE",
+                "message": (
+                    "Tài khoản chế độ xem của trẻ không có quyền quản lý."
+                ),
             },
         )
     return user
@@ -615,6 +685,21 @@ def resolve_device_from_payload(
     return device
 
 
+def get_current_user(
+    db: Annotated[Session, Depends(get_db)],
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)
+    ] = None,
+    access_cookie: Annotated[
+        str | None, Cookie(alias=ACCESS_COOKIE_NAME)
+    ] = None,
+) -> User:
+    """Lấy thông tin người dùng hiện tại (parent, child-view hoặc admin)."""
+    token = _extract_raw_access_token(credentials, access_cookie)
+    payload = _decode_access_payload(token)
+    return _resolve_user_from_payload(db, payload)
+
+
 def get_current_parent(
     db: Annotated[Session, Depends(get_db)],
     credentials: Annotated[
@@ -624,7 +709,7 @@ def get_current_parent(
         str | None, Cookie(alias=ACCESS_COOKIE_NAME)
     ] = None,
 ) -> User:
-    """Lấy thông tin phụ huynh hiện tại từ Bearer header hoặc Cookie."""
+    """Lấy thông tin phụ huynh/admin hiện tại từ Bearer header hoặc Cookie."""
     token = _extract_raw_access_token(credentials, access_cookie)
     payload = _decode_access_payload(token)
     return _resolve_parent_from_payload(db, payload)
@@ -642,7 +727,7 @@ def get_current_actor(
         str | None, Header(alias="X-Device-Fingerprint")
     ] = None,
 ) -> tuple[User | None, Device | None]:
-    """Xác thực chủ thể hiện tại (phụ huynh hoặc thiết bị đã ghép đôi)."""
+    """Xác thực chủ thể hiện tại (người dùng hoặc thiết bị đã ghép đôi)."""
     token = _extract_raw_access_token(credentials, access_cookie)
     payload = _decode_access_payload(token)
     if payload.get("role") == "device":
@@ -650,7 +735,7 @@ def get_current_actor(
             db, payload, device_fingerprint_header=x_device_fingerprint
         )
         return None, device
-    user = _resolve_parent_from_payload(db, payload)
+    user = _resolve_user_from_payload(db, payload)
     return user, None
 
 
@@ -936,7 +1021,7 @@ def logout_parent(
 
 @router.get("/me", response_model=UserResponse)
 def get_me(
-    current_user: Annotated[User, Depends(get_current_parent)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> UserResponse:
-    """Trả về hồ sơ tài khoản phụ huynh đang đăng nhập."""
+    """Trả về hồ sơ tài khoản đang đăng nhập (parent/child-view/admin)."""
     return UserResponse.model_validate(current_user)

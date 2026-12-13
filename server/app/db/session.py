@@ -153,6 +153,26 @@ def ensure_domain_rules_migration(db_engine: Engine) -> None:
             conn.execute(text(idx_sql))
 
 
+def ensure_users_schema_migration(db_engine: Engine) -> None:
+    """Bổ sung cột linked_child_id cho bảng users cũ (hỗ trợ child-view)."""
+    inspector = inspect(db_engine)
+    if "users" not in inspector.get_table_names():
+        return
+    existing_cols = {col["name"] for col in inspector.get_columns("users")}
+    if "linked_child_id" in existing_cols:
+        return
+    with db_engine.begin() as conn:
+        conn.execute(
+            text("ALTER TABLE users ADD COLUMN linked_child_id INTEGER")
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_users_linked_child_id "
+                "ON users (linked_child_id)"
+            )
+        )
+
+
 def get_db():
     """Dùng để cấp và đóng session DB cho từng API request."""
     db = SessionLocal()

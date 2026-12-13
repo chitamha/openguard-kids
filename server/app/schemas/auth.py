@@ -6,6 +6,28 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
+USER_ROLE_PARENT = "parent"
+USER_ROLE_CHILD_VIEW = "child-view"
+USER_ROLE_ADMIN = "admin"
+VALID_USER_ROLES = frozenset(
+    {USER_ROLE_PARENT, USER_ROLE_CHILD_VIEW, USER_ROLE_ADMIN}
+)
+
+
+def _normalize_email_value(value: str) -> str:
+    """Chuẩn hóa email về chữ thường và bỏ khoảng trắng thừa."""
+    if isinstance(value, str):
+        return value.strip().lower()
+    return value
+
+
+def _validate_non_empty_name(value: str) -> str:
+    """Không cho phép họ tên chỉ chứa toàn khoảng trắng."""
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("Họ và tên không được để trống.")
+    return cleaned
+
 
 class RegisterRequest(BaseModel):
     """Dữ liệu đầu vào khi đăng ký tài khoản phụ huynh."""
@@ -18,18 +40,13 @@ class RegisterRequest(BaseModel):
     @classmethod
     def normalize_email(cls, value: str) -> str:
         """Chuẩn hóa email về chữ thường và bỏ khoảng trắng thừa."""
-        if isinstance(value, str):
-            return value.strip().lower()
-        return value
+        return _normalize_email_value(value)
 
     @field_validator("full_name")
     @classmethod
     def validate_full_name(cls, value: str) -> str:
         """Không cho phép họ tên chỉ chứa toàn khoảng trắng."""
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("Họ và tên không được để trống.")
-        return cleaned
+        return _validate_non_empty_name(value)
 
 
 class LoginRequest(BaseModel):
@@ -42,18 +59,17 @@ class LoginRequest(BaseModel):
     @classmethod
     def normalize_email(cls, value: str) -> str:
         """Chuẩn hóa email về chữ thường để đối chiếu thống nhất."""
-        if isinstance(value, str):
-            return value.strip().lower()
-        return value
+        return _normalize_email_value(value)
 
 
 class UserResponse(BaseModel):
-    """Thông tin phụ huynh trả về (tuyệt đối không lộ password_hash)."""
+    """Thông tin tài khoản trả về (tuyệt đối không lộ password_hash)."""
 
     id: int
     email: EmailStr
     full_name: str
     role: str
+    linked_child_id: int | None = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

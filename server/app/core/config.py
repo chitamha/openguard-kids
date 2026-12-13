@@ -109,8 +109,36 @@ class Settings(BaseSettings):
     )
     TRUST_PROXY_HEADERS: bool = True
 
+    # --- Local Lab Direct HTTPS/WSS (TLS 1.2+ Self-Signed CA) ---
+    SSL_CERTFILE: str | None = None
+    SSL_KEYFILE: str | None = None
+    SSL_CA_CERTS: str | None = None
+    TLS_MIN_VERSION: Literal["TLSv1.2", "TLSv1.3"] = "TLSv1.2"
+
     COOKIE_SECURE: bool | Literal["auto"] = "auto"
     COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
+
+    @field_validator(
+        "SSL_CERTFILE", "SSL_KEYFILE", "SSL_CA_CERTS", mode="before"
+    )
+    @classmethod
+    def parse_optional_tls_path(cls, value: Any) -> str | None:
+        """Normalize blank TLS file path env vars to None."""
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        return cleaned if cleaned else None
+
+    @field_validator("TLS_MIN_VERSION", mode="before")
+    @classmethod
+    def parse_tls_min_version(cls, value: Any) -> str:
+        """Normalize TLS minimum version string to TLSv1.2 or TLSv1.3."""
+        cleaned = str(value).strip().lower()
+        if cleaned in {"tlsv1.3", "tls1.3", "1.3"}:
+            return "TLSv1.3"
+        if cleaned in {"tlsv1.2", "tls1.2", "1.2", ""}:
+            return "TLSv1.2"
+        raise ValueError("TLS_MIN_VERSION must be 'TLSv1.2' or 'TLSv1.3'.")
 
     @field_validator("COOKIE_SECURE", mode="before")
     @classmethod

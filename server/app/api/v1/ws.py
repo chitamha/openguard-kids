@@ -35,6 +35,7 @@ from server.app.core.security import (
 from server.app.db.session import get_db
 from server.app.models.child import Child
 from server.app.models.device import Device
+from server.app.schemas.auth import USER_ROLE_ADMIN
 
 router = APIRouter()
 
@@ -167,6 +168,26 @@ class ConnectionManager:
         for ws in dead_dashboards:
             self.disconnect_dashboard(ws, parent_id)
 
+    async def send_to_device(
+        self, device_id: str, message: dict[str, Any]
+    ) -> bool:
+        """Send a real-time JSON message to active sockets of a device."""
+        sockets = list(self.active_agents.get(device_id, ()))
+        if not sockets:
+            return False
+        dead_sockets: list[WebSocket] = []
+        serialized = json.dumps(message)
+        delivered = 0
+        for ws in sockets:
+            try:
+                await ws.send_text(serialized)
+                delivered += 1
+            except Exception:
+                dead_sockets.append(ws)
+        for ws in dead_sockets:
+            self.disconnect_agent(ws, device_id)
+        return delivered > 0
+
 
 manager = ConnectionManager()
 
@@ -181,18 +202,21 @@ def _extract_ws_token(websocket: WebSocket) -> tuple[str | None, bool]:
 
 
 def _get_owned_device_child_id(
-    db: Session, parent_id: int, device_id: str
+    db: Session,
+    parent_id: int,
+    device_id: str,
+    *,
+    role: str = "parent",
 ) -> int | None:
-    """Verify device_id belongs to parent_id and return child_id."""
-    row = (
+    """Verify device belongs to parent or admin and return child_id."""
+    query = (
         db.query(Device.child_id)
         .join(Child, Device.child_id == Child.id)
-        .filter(
-            Device.device_id == device_id,
-            Child.parent_id == parent_id,
-        )
-        .first()
+        .filter(Device.device_id == device_id)
     )
+    if role != USER_ROLE_ADMIN:
+        query = query.filter(Child.parent_id == parent_id)
+    row = query.first()
     db.rollback()
     return int(row[0]) if row is not None else None
 
@@ -211,8 +235,8 @@ async def _send_ws_error(
 
 def _authenticate_dashboard_ws(
     websocket: WebSocket, db: Session, device_id: str
-) -> tuple[int, str] | None:
-    """Validate Parent JWT, Origin (cookie CSWSH), and device ownership."""
+) -> tuple[int, str, str] | None:
+    """Validate Parent/Admin JWT, Origin (CSWSH), and device ownership."""
     token, used_cookie = _extract_ws_token(websocket)
     if not token:
         return None
@@ -226,9 +250,15 @@ def _authenticate_dashboard_ws(
         return None
     parent_id = parent.id
     parent_email = parent.email
-    if _get_owned_device_child_id(db, parent_id, device_id) is None:
+    parent_role = parent.role
+    if (
+        _get_owned_device_child_id(
+            db, parent_id, device_id, role=parent_role
+        )
+        is None
+    ):
         return None
-    return parent_id, parent_email
+    return parent_id, parent_email, parent_role
 
 
 def _authenticate_agent_ws(
@@ -272,7 +302,7 @@ async def websocket_endpoint(
         if parent_identity is None:
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
-        parent_id, parent_email = parent_identity
+        parent_id, parent_email, parent_role = parent_identity
 
         await manager.connect_dashboard(websocket, parent_id)
         try:
@@ -307,7 +337,7 @@ async def websocket_endpoint(
 
                 target_device = str(msg.get("device_id") or device_id)
                 target_child_id = _get_owned_device_child_id(
-                    db, parent_id, target_device
+                    db, parent_id, target_device, role=parent_role
                 )
                 if target_child_id is None:
                     await _send_ws_error(

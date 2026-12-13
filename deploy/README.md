@@ -52,3 +52,35 @@ python -m server.app.main
    sudo certbot --nginx -d ten-mien-cua-ban
    sudo nginx -t && sudo systemctl reload nginx
    ```
+
+---
+
+## 3. Chạy Local Lab với Self-Signed CA (HTTPS/WSS dự phòng TLS 1.2+)
+
+Khi triển khai Local Lab nội bộ (không có tên miền công khai cho Let's Encrypt), có thể sinh cặp Root CA & Leaf Certificate chuẩn X.509v3 (`server/app/core/tls.py`) để chạy Uvicorn HTTPS/WSS trực tiếp:
+
+1. Sinh chứng chỉ Root CA + Server leaf kèm mã SPKI SHA-256:
+   ```bash
+   python -m server.app.core.tls --out-dir server/certs --san localhost --san 127.0.0.1
+   ```
+   Lệnh xuất `ca.pem`, `server_fullchain.pem`, `server.key` và in JSON chứa mã pin SPKI cho Server + Windows Agent:
+   - Server (`.env`):
+     ```env
+     OGK_SSL_CERTFILE=server/certs/server_fullchain.pem
+     OGK_SSL_KEYFILE=server/certs/server.key
+     OGK_SSL_CA_CERTS=server/certs/ca.pem
+     OGK_TLS_MIN_VERSION=TLSv1.2
+     ```
+   - Agent (`agent/core/config.py` / `agent/comm/tls_pinning.py`):
+     ```env
+     OGK_SERVER_URL=https://localhost:8443
+     OGK_VERIFY_TLS=true
+     OGK_CA_BUNDLE=server/certs/ca.pem
+     OGK_TLS_SPKI_PINS=sha256/<CA_OR_LEAF_SPKI_BASE64>
+     OGK_TLS_PIN_MODE=ca_or_peer
+     ```
+2. Khởi chạy Server ở chế độ Local HTTPS/WSS:
+   ```bash
+   OGK_PORT=8443 OGK_COOKIE_SECURE=true python -m server.app.main
+   ```
+3. Với **Cloud VPS Production** (Let's Encrypt sau Caddy/Nginx), Agent cấu hình qua `TlsPinningConfig.for_letsencrypt_cloud(...)` hoặc `OGK_TLS_SPKI_PINS` sử dụng sẵn mã ghim dự phòng `LETS_ENCRYPT_ROOT_SPKI_PINS` (`ISRG Root X1`: `sha256/C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=`, `ISRG Root X2`: `sha256/diGVwiVYbubAI3RW4hB9xU8e/CH2GnkuvVFZE8zmgzI=`).
