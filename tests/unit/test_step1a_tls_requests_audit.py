@@ -462,6 +462,7 @@ def test_requests_nt3_and_audit_nt5() -> None:
         request_type="more_time",
         requested_minutes=15,
         target_subject=" Game.EXE ",
+        reason=" Cần làm bài ",
     )
     assert cleaned_req.target_subject == "game.exe"
 

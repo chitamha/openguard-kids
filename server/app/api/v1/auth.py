@@ -265,20 +265,23 @@ def record_audit_log(
 
 
 def get_owned_child_or_403(
-    db: Session, child_id: int, owner: User | int
+    db: Session, child_id: int, parent_id: User | int
 ) -> Child:
     """Truy vấn hồ sơ trẻ theo quyền sở hữu 3 vai trò để chống IDOR."""
     query = db.query(Child).filter(Child.id == child_id)
     actor = (
-        owner
-        if isinstance(owner, User)
-        else db.query(User).filter(User.id == owner).first()
+        parent_id
+        if isinstance(parent_id, User)
+        else db.query(User).filter(User.id == parent_id).first()
     )
     if actor is None or actor.role == USER_ROLE_PARENT:
-        owner_id = owner if isinstance(owner, int) else actor.id
+        owner_id = parent_id.id if isinstance(parent_id, User) else parent_id
         query = query.filter(Child.parent_id == owner_id)
     elif actor.role == USER_ROLE_CHILD_VIEW:
-        if isinstance(owner, User) or actor.linked_child_id != child_id:
+        if (
+            isinstance(parent_id, User)
+            or actor.linked_child_id != child_id
+        ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail={
