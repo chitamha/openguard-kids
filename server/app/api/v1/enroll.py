@@ -50,6 +50,7 @@ from server.app.db.session import get_db
 from server.app.models.child import Child
 from server.app.models.device import Device
 from server.app.models.user import User
+from server.app.schemas.auth import USER_ROLE_ADMIN
 
 router = APIRouter(prefix="/enroll", tags=["Device Enrollment"])
 
@@ -498,9 +499,9 @@ def list_paired_devices(
     """Liệt kê các thiết bị đã ghép đôi thuộc quyền quản lý của phụ huynh."""
     query = db.query(Device).join(Child, Device.child_id == Child.id)
     if child_id is not None:
-        get_owned_child_or_403(db, child_id, current_user.id)
+        get_owned_child_or_403(db, child_id, current_user)
         query = query.filter(Device.child_id == child_id)
-    else:
+    elif current_user.role != USER_ROLE_ADMIN:
         query = query.filter(Child.parent_id == current_user.id)
 
     devices = query.order_by(Device.id.asc()).all()
@@ -508,22 +509,21 @@ def list_paired_devices(
 
 
 @router.delete("/devices/{device_id}")
-def unpair_device(
+async def unpair_device(
     device_id: str,
     request: Request,
     current_user: Annotated[User, Depends(get_current_parent)],
     db: Annotated[Session, Depends(get_db)],
 ) -> dict[str, str]:
     """Xóa/hủy ghép đôi thiết bị (chống IDOR) để cho phép ghép đôi lại."""
-    device = (
+    query = (
         db.query(Device)
         .join(Child, Device.child_id == Child.id)
-        .filter(
-            Device.device_id == device_id,
-            Child.parent_id == current_user.id,
-        )
-        .first()
+        .filter(Device.device_id == device_id)
     )
+    if current_user.role != USER_ROLE_ADMIN:
+        query = query.filter(Child.parent_id == current_user.id)
+    device = query.first()
     if device is None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -547,4 +547,7 @@ def unpair_device(
     )
     db.delete(device)
     db.commit()
+    from server.app.api.v1.ws import manager
+
+    await manager.close_device_sockets(device_id)
     return {"message": "Đã hủy ghép đôi thiết bị.", "device_id": device_id}

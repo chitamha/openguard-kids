@@ -18,7 +18,10 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from server.app.api.v1.auth import get_current_actor, get_owned_child_or_403
+from server.app.api.v1.auth import (
+    authorize_child_read_or_403,
+    get_current_actor,
+)
 from server.app.db.base import utc_now
 from server.app.db.session import get_db
 from server.app.models.child import Child
@@ -50,7 +53,7 @@ def _resolve_authorized_child(
     actor: tuple[User | None, Device | None],
 ) -> Child:
     """Xác thực quyền truy cập báo cáo (phụ huynh sở hữu hoặc chính trẻ)."""
-    parent_user, device = actor
+    _parent_user, device = actor
     if device is not None:
         if device.child_id != child_id:
             raise HTTPException(
@@ -72,8 +75,7 @@ def _resolve_authorized_child(
                 },
             )
         return child
-    assert parent_user is not None
-    return get_owned_child_or_403(db, child_id, parent_user.id)
+    return authorize_child_read_or_403(db, child_id, actor)
 
 
 def _rank_subjects(

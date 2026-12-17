@@ -52,6 +52,7 @@ htmlcov/
 # Test coverage & local runtime data
 .coverage
 server/data/
+server/certs/
 .agents/
 
 # Local scratch review notes (not repository deliverables)

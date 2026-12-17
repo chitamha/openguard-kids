@@ -37,7 +37,13 @@
 * **Argon2id:** Mật khẩu phụ huynh tối thiểu 10 ký tự, băm bằng `argon2-cffi` (`Type.ID`), có kiểm tra băm giả lập (`_DUMMY_ARGON2_HASH`) khi email không tồn tại để chống timing attack.
 * **Rate Limit kép theo Email & IP:** `LoginRateLimiter` khóa tạm 15 phút (`429`) sau 5 lần sai liên tiếp trên cùng email hoặc cùng IP; kết hợp `slowapi` (`Limiter(key_func=extract_client_ip)`) giới hạn tần suất theo IP trên `/auth/login`, `/auth/register`, `/auth/refresh` và `/enroll/pair`.
 * **Phiên phụ huynh 12 giờ & thu hồi phía máy chủ:** Access Token hạn 15 phút (`900s`), Refresh Token gắn phiên `AuthSession` trong SQLite có hạn tối đa **12 giờ** (`43200s`), xoay vòng `jti` khi `/auth/refresh`, và hủy hiệu lực ngay lập tức phía server (`AuthSession.revoked_at` + `RevokedToken`) khi `POST /api/v1/auth/logout`.
-* **Cookie & Chống CSRF:** Cookie `access_token` (`HttpOnly`), `refresh_token` (`HttpOnly`, `path=/api/v1/auth`), và `ogk_csrf_token` (Double-Submit Cookie); đều gắn `SameSite=Lax` và `Secure` (tự động nhận diện HTTPS/Reverse Proxy khi `OGK_COOKIE_SECURE=auto`, hoặc ép `true`/`false`). Mọi thao tác ghi (`POST`/`PUT`/`PATCH`/`DELETE`) kiểm tra `Origin`/`Referer`, và nếu xác thực bằng Cookie bắt buộc kèm header `X-CSRF-Token` khớp cookie `ogk_csrf_token`.
+* **Kiểm soát truy cập 3 vai trò (RBAC 3 roles) & chống IDOR (F5):**
+  * `parent`: Toàn quyền CRUD hồ sơ trẻ của chính mình, phê duyệt/từ chối `/requests`, xuất báo cáo và đọc `audit_logs` thuộc gia đình mình.
+  * `child-view`: Tài khoản chỉ xem gắn cố định `linked_child_id`; được xem thông tin hồ sơ, chính sách, danh sách domain, `/events`, `/reports`, `/audit`, gửi yêu cầu `/requests` cho chính `linked_child_id`, nhưng bị từ chối **`403 INSUFFICIENT_ROLE`** (HTTP) và **`1008`** (Dashboard WebSocket) đối với mọi thao tác ghi cấu hình, duyệt yêu cầu hoặc xem hồ sơ trẻ khác.
+  * `admin`: Quản trị viên hệ thống có quyền truy xuất và điều phối kiểm toán/chính sách trên toàn hệ thống.
+  * Tài khoản đăng ký công khai (`POST /api/v1/auth/register`) luôn bị ép `role="parent"` để chống mass-assignment nâng quyền.
+* **Cookie & Chống CSRF:** Cookie `access_token` (`HttpOnly`), `refresh_token` (`HttpOnly`, `path=/api/v1/auth`), và `ogk_csrf_token` (Double-Submit Cookie); đều gắn `SameSite=Lax` và `Secure` (tự động nhận diện HTTPS/Reverse Proxy khi `OGK_COOKIE_SECURE=auto`, hoặc ép `true`/`false`). Mọi thao tác ghi (`POST`/`PUT`/`PATCH`/`DELETE`) kiểm tra `Origin`/`Referer`, và nếu xác thực bằng Cookie bắt buộc kèm header `X-CSRF-Token` khớp cookie `ogk_csrf_token`. Mọi phản hồi HTTP còn gắn `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin` (và HSTS khi chạy HTTPS).
+* **TLS 1.2+ Cloud VPS & Local Lab CA (SPKI Pinning):** Cloud VPS dùng Reverse Proxy (Caddy/Nginx) ép `TLSv1.2 TLSv1.3` kèm AEAD cipher suites; Local Lab dùng `server/app/core/tls.py` (`OGK_SSL_CERTFILE`, `OGK_SSL_KEYFILE`, `OGK_TLS_MIN_VERSION=TLSv1.2`) sinh X.509v3 Root CA + leaf certificate kèm thông số `OGK_CA_BUNDLE` và `OGK_TLS_SPKI_PINS` cho Agent.
 * **HMAC-SHA256 cho Policy:** Chính sách trả về được ký bằng khóa dẫn xuất riêng theo trẻ (`derive_child_hmac_secret(child_id)`), ký trọn vẹn `schedule_matrix`, giới hạn phút, `blocked_app_hashes`, danh sách domain (`blocked_domains`, `whitelist_domains`, `quota_limited_domains`, `schedule_limited_domains`) và `safesearch_enforced`.
 
 ---
@@ -83,7 +89,7 @@
 * `POST /api/v1/auth/logout` (`200 OK`):
   * Yêu cầu `X-CSRF-Token` nếu gọi bằng Cookie (hoặc `Authorization: Bearer`).
   * Đánh dấu hủy `AuthSession.revoked_at`, lưu `jti` của access/refresh token vào `revoked_tokens`, ghi audit `LOGOUT_PARENT` và xóa toàn bộ cookie phiên. Token cũ sau khi logout bị từ chối `401` trên mọi API và `1008` trên WebSocket.
-* `GET /api/v1/auth/me` (`200 OK`): Trả về `UserResponse` của phụ huynh đang đăng nhập.
+* `GET /api/v1/auth/me` (`200 OK`): Trả về `UserResponse` (gồm `id`, `email`, `full_name`, `role`, `linked_child_id`) của tài khoản đang đăng nhập (`parent`/`child-view`/`admin`).
 
 ---
 
@@ -174,6 +180,39 @@ Tuân thủ Điều 19 Nghị định 13/2023/NĐ-CP.
 
 ---
 
+### 3.8. Yêu cầu Xin thêm giờ & Báo chặn nhầm (`/requests` - NT3)
+
+* `POST /api/v1/requests` (`201 Created`, Device JWT / `child-view` / `parent` / `admin`):
+  * Body `ChildRequestCreateRequest` (`ConfigDict(extra="forbid")`, quét cấm trường NT2):
+    ```json
+    {
+      "child_id": 1,
+      "request_type": "more_time",
+      "requested_minutes": 15,
+      "target_subject": "",
+      "reason": "Con cần làm nốt bài tập Toán trực tuyến"
+    }
+    ```
+    * Hoặc báo chặn nhầm (`request_type: "unblock"`): bắt buộc `requested_minutes: 0` và `target_subject` là FQDN thuần (`"khanacademy.org"`) hoặc tên tệp thực thi (`"scratch.exe"`), từ chối `422` nếu chứa URL path/query.
+  * Lưu `ChildRequest` trạng thái `"pending"`, ghi `audit_logs` (`CREATE_CHILD_REQUEST`) và đẩy ngay sự kiện WebSocket `CHILD_REQUEST_CREATED` tới bảng điều khiển của phụ huynh sở hữu.
+* `GET /api/v1/requests` (`?child_id=&status=&limit=50&offset=0`): Truy xuất danh sách yêu cầu theo quyền sở hữu 3 vai trò và thiết bị (chặn IDOR `403`).
+* `POST /api/v1/requests/{request_id}/resolve` (`200 OK`, chỉ `parent` sở hữu hoặc `admin` + CSRF):
+  * Body `ChildRequestResolveRequest`: `{"decision": "approved" | "rejected", "parent_response": "...", "granted_minutes": 20}` (hỗ trợ bí danh `"status"` thay cho `"decision"`). Trả `409 REQUEST_ALREADY_RESOLVED` nếu yêu cầu không còn ở trạng thái `pending`. Lưu `granted_minutes` vào `child_requests` và trả về trong `ChildRequestResponse`.
+  * Khi `"approved"`:
+    * Với `more_time`: đẩy lệnh WebSocket `EMERGENCY_COMMAND` (`action: "GRANT_TIME"`, `params: {"minutes", "extra_minutes", "request_id", "command_id"}`) xuống các Agent đang kết nối của trẻ.
+    * Với `unblock` tên miền FQDN: tự động mở quyền `access_mode="allow"` trong `domain_rules` cho `child_id`, tăng `Policy.version` kèm chữ ký HMAC mới và đẩy `EMERGENCY_COMMAND` (`action: "SYNC_POLICY"`).
+  * Luôn ghi `audit_logs` (`RESOLVE_CHILD_REQUEST_APPROVED` / `REJECTED`) và phát frame `CHILD_REQUEST_RESPONSE` tới cả thiết bị của trẻ và các tab Dashboard của phụ huynh.
+
+---
+
+### 3.9. Truy xuất Nhật ký Kiểm toán (`/audit` - NT5, F4)
+
+* `GET /api/v1/audit` (`?child_id=&action=&limit=50&offset=0`):
+  * Trả về `AuditLogPageResponse` (`total`, `limit`, `offset`, `items` gồm `id`, `actor_id`, `actor_email`, `action`, `target_child_id`, `old_value`, `new_value`, `ip_address`, `timestamp`).
+  * Áp dụng cô lập theo vai trò ở tầng DB: `admin` xem toàn hệ thống; `parent` chỉ xem bản ghi của mình và các `child_id` thuộc sở hữu; `child-view` và `device` chỉ xem bản ghi thuộc `linked_child_id` / `device.child_id` của chính trẻ (chặn IDOR `403`).
+
+---
+
 ## 4. KÊNH LỆNH THỜI GIAN THỰC (WEBSOCKET RFC 6455)
 
 Giải quyết yêu cầu nghiệp vụ: **"Lệnh khẩn cấp (Khóa ngay, Mở khóa, Thưởng giờ) phải được Agent tiếp nhận và thi hành trong vòng < 5 giây"**.
@@ -239,6 +278,13 @@ Giải quyết yêu cầu nghiệp vụ: **"Lệnh khẩn cấp (Khóa ngay, M�
 
 * Agent gửi `{"type": "ACK", "command_id": "...", "status": "EXECUTED", "execution_latency_ms": 1.62, "timestamp": "..."}`.
 * Server định tuyến riêng về các Dashboard thuộc `owner_parent_id` dưới dạng `{"type": "AGENT_ACK", "device_id": "...", "command_id": "...", "execution_latency_ms": 1.62, "status": "EXECUTED"}` (chống rò rỉ chéo giữa các gia đình).
+
+#### D. Sự kiện Yêu cầu Trẻ em & Phản hồi (`CHILD_REQUEST_CREATED` -> `CHILD_REQUEST_RESPONSE`):
+
+* Khi trẻ/thiết bị gọi `POST /api/v1/requests`, Server đẩy tới Dashboard của phụ huynh frame:
+  `{"type": "CHILD_REQUEST_CREATED", "request_id", "child_id", "child_name", "request_type", "requested_minutes", "target_subject", "reason", "status": "pending", "created_at"}`.
+* Khi phụ huynh gọi `POST /api/v1/requests/{id}/resolve`, Server đẩy tới Agent (và Dashboard) frame:
+  `{"type": "CHILD_REQUEST_RESPONSE", "request_id", "child_id", "request_type", "status": "approved"|"rejected", "decision", "granted_minutes", "target_subject", "parent_response", "resolved_at"}` (kèm lệnh `GRANT_TIME` hoặc `SYNC_POLICY` nếu được duyệt).
 
 ---
 
@@ -309,3 +355,6 @@ sequenceDiagram
 | `POST /domains`, `PUT`, `DELETE` | `403 Forbidden` | `NT6_WHITELIST_PROTECTED` | Cấm chặn, gỡ whitelist hoặc xóa 7 tên miền cứu nạn khẩn cấp NT6. |
 | `POST /events/batch` | `422 Unprocessable` | `INVALID_PAYLOAD_STRUCTURE` | Vi phạm NT2 (URL path/query, window title, keylogger, screenshot, event lạ). |
 | `POST /events/batch` | `200 OK` | `DUPLICATE_BATCH_IGNORED` | Trùng `idempotency_key`; không ghi trùng sự kiện vào CSDL. |
+| API ghi/Dashboard (`child-view`) | `403 Forbidden` | `INSUFFICIENT_ROLE` | Tài khoản `child-view` bị cấm sửa cấu hình hoặc duyệt yêu cầu. |
+| `POST /requests/{id}/resolve` | `409 Conflict` | `REQUEST_ALREADY_RESOLVED` | Yêu cầu NT3 đã được phụ huynh phê duyệt hoặc từ chối trước đó. |
+| `GET /audit`, `GET /requests` | `403 Forbidden` | `CHILD_PROFILE_NOT_FOUND` | Cố truy cập nhật ký hoặc yêu cầu của gia đình/trẻ khác (IDOR). |

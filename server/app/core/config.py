@@ -91,6 +91,18 @@ class Settings(BaseSettings):
         default="OGK_DEV_SECRET_KEY_CHANGE_IN_PRODUCTION_2026_HMAC_SHA256",
         min_length=16,
     )
+
+    @field_validator("SECRET_KEY")
+    @classmethod
+    def reject_placeholder_secret_key(cls, value: str) -> str:
+        """Từ chối chuỗi giữ chỗ CHANGE_ME_* từ .env.example."""
+        cleaned = value.strip()
+        if cleaned.upper().startswith("CHANGE_ME_"):
+            raise ValueError(
+                "OGK_SECRET_KEY must be replaced with a strong random secret."
+            )
+        return cleaned
+
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
@@ -108,9 +120,40 @@ class Settings(BaseSettings):
         default_factory=lambda: list(DEFAULT_CORS_ORIGINS)
     )
     TRUST_PROXY_HEADERS: bool = True
+    FORWARDED_ALLOW_IPS: str = (
+        "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+    )
+
+    # --- Local Lab Direct HTTPS/WSS (TLS 1.2+ Self-Signed CA) ---
+    SSL_CERTFILE: str | None = None
+    SSL_KEYFILE: str | None = None
+    SSL_CA_CERTS: str | None = None
+    TLS_MIN_VERSION: Literal["TLSv1.2", "TLSv1.3"] = "TLSv1.2"
 
     COOKIE_SECURE: bool | Literal["auto"] = "auto"
     COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
+
+    @field_validator(
+        "SSL_CERTFILE", "SSL_KEYFILE", "SSL_CA_CERTS", mode="before"
+    )
+    @classmethod
+    def parse_optional_tls_path(cls, value: Any) -> str | None:
+        """Normalize blank TLS file path env vars to None."""
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        return cleaned if cleaned else None
+
+    @field_validator("TLS_MIN_VERSION", mode="before")
+    @classmethod
+    def parse_tls_min_version(cls, value: Any) -> str:
+        """Normalize TLS minimum version string to TLSv1.2 or TLSv1.3."""
+        cleaned = str(value).strip().lower()
+        if cleaned in {"tlsv1.3", "tls1.3", "1.3"}:
+            return "TLSv1.3"
+        if cleaned in {"tlsv1.2", "tls1.2", "1.2", ""}:
+            return "TLSv1.2"
+        raise ValueError("TLS_MIN_VERSION must be 'TLSv1.2' or 'TLSv1.3'.")
 
     @field_validator("COOKIE_SECURE", mode="before")
     @classmethod

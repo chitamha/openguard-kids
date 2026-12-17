@@ -26,13 +26,16 @@ from server.app.api.v1.auth import (
     REFRESH_COOKIE_NAME,
     router as auth_router,
 )
+from server.app.api.v1.audit import router as audit_router
 from server.app.api.v1.domains import router as domains_router
 from server.app.api.v1.enroll import router as enroll_router
 from server.app.api.v1.events import router as events_router
 from server.app.api.v1.export import router as export_router
 from server.app.api.v1.policy import router as policy_router
 from server.app.api.v1.reports import router as reports_router
+from server.app.api.v1.requests import router as requests_router
 from server.app.api.v1.ws import router as ws_router
+from server.app.core.tls import build_uvicorn_tls_kwargs
 from server.app.core.cleanup_tasks import run_periodic_cleanup
 from server.app.core.config import ROOT_DIR, settings
 from server.app.core.rate_limit import (
@@ -41,12 +44,15 @@ from server.app.core.rate_limit import (
 )
 from server.app.core.security import (
     extract_client_ip,
+    is_https_request,
     is_same_origin_request,
 )
 from server.app.db.base import Base
 from server.app.db.session import (
     engine,
+    ensure_child_requests_schema_migration,
     ensure_domain_rules_migration,
+    ensure_users_schema_migration,
     get_db,
 )
 
@@ -57,6 +63,8 @@ STATIC_DIR = DASHBOARD_DIR / "static"
 # Ensure all database tables exist and upgrade legacy schema
 Base.metadata.create_all(bind=engine)
 ensure_domain_rules_migration(engine)
+ensure_users_schema_migration(engine)
+ensure_child_requests_schema_migration(engine)
 
 
 @asynccontextmanager
@@ -180,9 +188,19 @@ async def attach_proxy_client_ip(
 ) -> Response:
     """Resolve real client IP behind Reverse Proxy (X-Forwarded-For)."""
     request.state.client_ip = extract_client_ip(request)
-    return await call_next(request)
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    if is_https_request(request):
+        response.headers.setdefault(
+            "Strict-Transport-Security",
+            "max-age=31536000; includeSubDomains",
+        )
+    return response
 
 
+app.include_router(audit_router, prefix=settings.API_V1_STR)
 app.include_router(auth_router, prefix=settings.API_V1_STR)
 app.include_router(domains_router, prefix=settings.API_V1_STR)
 app.include_router(enroll_router, prefix=settings.API_V1_STR)
@@ -190,6 +208,7 @@ app.include_router(events_router, prefix=settings.API_V1_STR)
 app.include_router(export_router, prefix=settings.API_V1_STR)
 app.include_router(policy_router, prefix=settings.API_V1_STR)
 app.include_router(reports_router, prefix=settings.API_V1_STR)
+app.include_router(requests_router, prefix=settings.API_V1_STR)
 app.include_router(ws_router)
 
 
@@ -305,5 +324,6 @@ if __name__ == "__main__":
         host=settings.HOST,
         port=settings.PORT,
         proxy_headers=settings.TRUST_PROXY_HEADERS,
-        forwarded_allow_ips="*",
+        forwarded_allow_ips=settings.FORWARDED_ALLOW_IPS,
+        **build_uvicorn_tls_kwargs(settings),
     )

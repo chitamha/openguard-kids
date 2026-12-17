@@ -5,6 +5,7 @@ Meets Requirement: Emergency commands (Lock screen, Unlock, Grant +15m)
 executed in < 5 seconds.
 """
 
+import contextlib
 import json
 import time
 from datetime import UTC, datetime
@@ -35,6 +36,7 @@ from server.app.core.security import (
 from server.app.db.session import get_db
 from server.app.models.child import Child
 from server.app.models.device import Device
+from server.app.schemas.auth import USER_ROLE_ADMIN
 
 router = APIRouter()
 
@@ -46,6 +48,59 @@ SUPPORTED_ACTIONS = {
     "SYNC_POLICY",
     "PURGE_LOCAL_DATA",
 }
+MAX_WS_PARAM_KEYS = 16
+MAX_WS_PARAM_BYTES = 4096
+MAX_WS_MINUTES = 180
+MAX_WS_GRACE_SECONDS = 300
+
+
+def _is_strict_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _validate_ws_command_params(
+    action: str, params: dict[str, Any]
+) -> str | None:
+    if len(params) > MAX_WS_PARAM_KEYS:
+        return "Too many command parameters."
+    if len(json.dumps(params, ensure_ascii=False, default=str)) > (
+        MAX_WS_PARAM_BYTES
+    ):
+        return "Command parameters exceed size limit."
+    reason = params.get("reason")
+    if reason is not None and (
+        not isinstance(reason, str) or len(reason) > 255
+    ):
+        return "reason must be a string up to 255 characters."
+    cmd_id = params.get("command_id")
+    if cmd_id is not None and (
+        not isinstance(cmd_id, str) or len(cmd_id) > 100
+    ):
+        return "command_id must be a string up to 100 characters."
+    if action == "LOCK_NOW" and params.get("grace_period_sec") is not None:
+        grace = params["grace_period_sec"]
+        if not _is_strict_int(grace) or not (
+            0 <= grace <= MAX_WS_GRACE_SECONDS
+        ):
+            return "grace_period_sec must be an integer between 0 and 300."
+    if action in {"GRANT_TIME", "EXTEND_TIME"}:
+        raw_m = params.get("minutes")
+        raw_e = params.get("extra_minutes")
+        for val in (raw_m, raw_e):
+            if val is not None and (
+                not _is_strict_int(val) or not (1 <= val <= MAX_WS_MINUTES)
+            ):
+                return "minutes must be an integer between 1 and 180."
+        if raw_m is not None and raw_e is not None and raw_m != raw_e:
+            return "minutes and extra_minutes must match."
+    if action == "PURGE_LOCAL_DATA" and params.get("scope") is not None:
+        scope = params["scope"]
+        if (
+            not isinstance(scope, str)
+            or scope.strip().lower() not in {"queues_only", "all"}
+        ):
+            return "scope must be 'queues_only' or 'all'."
+    return None
 
 
 class ConnectionManager:
@@ -54,6 +109,8 @@ class ConnectionManager:
     def __init__(self) -> None:
         self.active_agents: dict[str, list[WebSocket]] = {}
         self.dashboards_by_parent: dict[int, list[WebSocket]] = {}
+        self.dashboard_meta: dict[WebSocket, dict[str, Any]] = {}
+        self.agent_meta: dict[WebSocket, dict[str, Any]] = {}
 
     @property
     def active_dashboards(self) -> list[WebSocket]:
@@ -65,14 +122,25 @@ class ConnectionManager:
         ]
 
     async def connect_agent(
-        self, websocket: WebSocket, device_id: str
+        self,
+        websocket: WebSocket,
+        device_id: str,
+        *,
+        jti: str | None = None,
+        exp: float | None = None,
     ) -> None:
         await websocket.accept()
         if device_id not in self.active_agents:
             self.active_agents[device_id] = []
         self.active_agents[device_id].append(websocket)
+        self.agent_meta[websocket] = {
+            "device_id": device_id,
+            "jti": jti,
+            "exp": exp,
+        }
 
     def disconnect_agent(self, websocket: WebSocket, device_id: str) -> None:
+        self.agent_meta.pop(websocket, None)
         if device_id in self.active_agents:
             if websocket in self.active_agents[device_id]:
                 self.active_agents[device_id].remove(websocket)
@@ -80,16 +148,31 @@ class ConnectionManager:
                 del self.active_agents[device_id]
 
     async def connect_dashboard(
-        self, websocket: WebSocket, parent_id: int
+        self,
+        websocket: WebSocket,
+        parent_id: int,
+        *,
+        role: str = "parent",
+        sid: str | None = None,
+        jti: str | None = None,
+        exp: float | None = None,
     ) -> None:
         await websocket.accept()
         if parent_id not in self.dashboards_by_parent:
             self.dashboards_by_parent[parent_id] = []
         self.dashboards_by_parent[parent_id].append(websocket)
+        self.dashboard_meta[websocket] = {
+            "user_id": parent_id,
+            "role": role,
+            "sid": sid,
+            "jti": jti,
+            "exp": exp,
+        }
 
     def disconnect_dashboard(
         self, websocket: WebSocket, parent_id: int
     ) -> None:
+        self.dashboard_meta.pop(websocket, None)
         if parent_id in self.dashboards_by_parent:
             if websocket in self.dashboards_by_parent[parent_id]:
                 self.dashboards_by_parent[parent_id].remove(websocket)
@@ -153,19 +236,74 @@ class ConnectionManager:
     async def send_to_parent_dashboards(
         self, parent_id: int, message: dict[str, Any]
     ) -> None:
-        """Send AGENT_ACK only to Dashboard sockets of the owning parent."""
-        sockets = list(self.dashboards_by_parent.get(parent_id, ()))
-        if not sockets:
+        """Send event to owning parent and any connected admin dashboards."""
+        targets: list[tuple[WebSocket, int]] = [
+            (ws, parent_id)
+            for ws in self.dashboards_by_parent.get(parent_id, ())
+        ]
+        seen = {id(ws) for ws, _ in targets}
+        for ws, meta in list(self.dashboard_meta.items()):
+            if meta.get("role") == USER_ROLE_ADMIN and id(ws) not in seen:
+                targets.append((ws, int(meta["user_id"])))
+                seen.add(id(ws))
+        if not targets:
             return
-        dead_dashboards: list[WebSocket] = []
+        dead_dashboards: list[tuple[WebSocket, int]] = []
         serialized = json.dumps(message)
-        for ws in sockets:
+        for ws, owner_uid in targets:
             try:
                 await ws.send_text(serialized)
             except Exception:
-                dead_dashboards.append(ws)
-        for ws in dead_dashboards:
-            self.disconnect_dashboard(ws, parent_id)
+                dead_dashboards.append((ws, owner_uid))
+        for ws, owner_uid in dead_dashboards:
+            self.disconnect_dashboard(ws, owner_uid)
+
+    async def close_revoked_dashboards(
+        self,
+        *,
+        sids: set[str] | None = None,
+        jtis: set[str] | None = None,
+    ) -> int:
+        """Close active Dashboard sockets whose session or JWT was revoked."""
+        closed = 0
+        for ws, meta in list(self.dashboard_meta.items()):
+            if (sids and meta.get("sid") in sids) or (
+                jtis and meta.get("jti") in jtis
+            ):
+                self.disconnect_dashboard(ws, int(meta["user_id"]))
+                with contextlib.suppress(Exception):
+                    await ws.close(code=status.WS_1008_POLICY_VIOLATION)
+                closed += 1
+        return closed
+
+    async def close_device_sockets(self, device_id: str) -> int:
+        """Close active Agent sockets for an unpaired/deleted device."""
+        sockets = list(self.active_agents.get(device_id, ()))
+        for ws in sockets:
+            self.disconnect_agent(ws, device_id)
+            with contextlib.suppress(Exception):
+                await ws.close(code=status.WS_1008_POLICY_VIOLATION)
+        return len(sockets)
+
+    async def send_to_device(
+        self, device_id: str, message: dict[str, Any]
+    ) -> bool:
+        """Send a real-time JSON message to active sockets of a device."""
+        sockets = list(self.active_agents.get(device_id, ()))
+        if not sockets:
+            return False
+        dead_sockets: list[WebSocket] = []
+        serialized = json.dumps(message)
+        delivered = 0
+        for ws in sockets:
+            try:
+                await ws.send_text(serialized)
+                delivered += 1
+            except Exception:
+                dead_sockets.append(ws)
+        for ws in dead_sockets:
+            self.disconnect_agent(ws, device_id)
+        return delivered > 0
 
 
 manager = ConnectionManager()
@@ -181,18 +319,21 @@ def _extract_ws_token(websocket: WebSocket) -> tuple[str | None, bool]:
 
 
 def _get_owned_device_child_id(
-    db: Session, parent_id: int, device_id: str
+    db: Session,
+    parent_id: int,
+    device_id: str,
+    *,
+    role: str = "parent",
 ) -> int | None:
-    """Verify device_id belongs to parent_id and return child_id."""
-    row = (
+    """Verify device belongs to parent or admin and return child_id."""
+    query = (
         db.query(Device.child_id)
         .join(Child, Device.child_id == Child.id)
-        .filter(
-            Device.device_id == device_id,
-            Child.parent_id == parent_id,
-        )
-        .first()
+        .filter(Device.device_id == device_id, Device.is_active.is_(True))
     )
+    if role != USER_ROLE_ADMIN:
+        query = query.filter(Child.parent_id == parent_id)
+    row = query.first()
     db.rollback()
     return int(row[0]) if row is not None else None
 
@@ -209,10 +350,17 @@ async def _send_ws_error(
     await websocket.send_text(json.dumps(frame))
 
 
+def _is_payload_expired(payload: dict[str, object]) -> bool:
+    raw_exp = payload.get("exp")
+    if isinstance(raw_exp, (int, float)):
+        return time.time() >= float(raw_exp)
+    return False
+
+
 def _authenticate_dashboard_ws(
     websocket: WebSocket, db: Session, device_id: str
-) -> tuple[int, str] | None:
-    """Validate Parent JWT, Origin (cookie CSWSH), and device ownership."""
+) -> tuple[int, str, str, dict[str, object]] | None:
+    """Validate Parent/Admin JWT, Origin (CSWSH), and device ownership."""
     token, used_cookie = _extract_ws_token(websocket)
     if not token:
         return None
@@ -226,14 +374,34 @@ def _authenticate_dashboard_ws(
         return None
     parent_id = parent.id
     parent_email = parent.email
-    if _get_owned_device_child_id(db, parent_id, device_id) is None:
+    parent_role = parent.role
+    if (
+        _get_owned_device_child_id(
+            db, parent_id, device_id, role=parent_role
+        )
+        is None
+    ):
         return None
-    return parent_id, parent_email
+    return parent_id, parent_email, parent_role, payload
+
+
+def _is_dashboard_session_valid(
+    db: Session, payload: dict[str, object]
+) -> bool:
+    if _is_payload_expired(payload):
+        return False
+    try:
+        _resolve_parent_from_payload(db, payload)
+        db.rollback()
+        return True
+    except HTTPException:
+        db.rollback()
+        return False
 
 
 def _authenticate_agent_ws(
     websocket: WebSocket, db: Session, device_id: str
-) -> tuple[str, int] | None:
+) -> tuple[str, int, dict[str, object]] | None:
     """Validate Device JWT, fingerprint, and device_id before accepting WS."""
     token, _ = _extract_ws_token(websocket)
     if not token:
@@ -253,11 +421,28 @@ def _authenticate_agent_ws(
         return None
 
     child = db.query(Child).filter(Child.id == device.child_id).first()
-    assert child is not None
+    if child is None:
+        db.rollback()
+        return None
     owner_parent_id = child.parent_id
     approved_device_id = device.device_id
     db.rollback()
-    return approved_device_id, owner_parent_id
+    return approved_device_id, owner_parent_id, payload
+
+
+def _is_agent_session_valid(
+    db: Session, device_id: str, payload: dict[str, object]
+) -> bool:
+    if _is_payload_expired(payload):
+        return False
+    try:
+        device = resolve_device_from_payload(db, payload)
+        ok = device.device_id == device_id
+        db.rollback()
+        return ok
+    except HTTPException:
+        db.rollback()
+        return False
 
 
 @router.websocket("/ws/commands")
@@ -272,12 +457,28 @@ async def websocket_endpoint(
         if parent_identity is None:
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
-        parent_id, parent_email = parent_identity
-
-        await manager.connect_dashboard(websocket, parent_id)
+        parent_id, parent_email, parent_role, dash_payload = parent_identity
+        raw_exp = dash_payload.get("exp")
+        await manager.connect_dashboard(
+            websocket,
+            parent_id,
+            role=parent_role,
+            sid=str(dash_payload.get("sid") or "") or None,
+            jti=str(dash_payload.get("jti") or "") or None,
+            exp=(
+                float(raw_exp)
+                if isinstance(raw_exp, (int, float))
+                else None
+            ),
+        )
         try:
             while True:
                 data = await websocket.receive_text()
+                if not _is_dashboard_session_valid(db, dash_payload):
+                    await websocket.close(
+                        code=status.WS_1008_POLICY_VIOLATION
+                    )
+                    break
                 try:
                     msg = json.loads(data)
                 except json.JSONDecodeError:
@@ -307,7 +508,7 @@ async def websocket_endpoint(
 
                 target_device = str(msg.get("device_id") or device_id)
                 target_child_id = _get_owned_device_child_id(
-                    db, parent_id, target_device
+                    db, parent_id, target_device, role=parent_role
                 )
                 if target_child_id is None:
                     await _send_ws_error(
@@ -339,6 +540,13 @@ async def websocket_endpoint(
                 params = dict(raw_params) if raw_params else {}
                 if "command_id" in msg and "command_id" not in params:
                     params["command_id"] = msg["command_id"]
+
+                param_err = _validate_ws_command_params(action, params)
+                if param_err is not None:
+                    await _send_ws_error(
+                        websocket, "INVALID_PARAMS", param_err
+                    )
+                    continue
 
                 res = await manager.send_emergency_command(
                     target_device, action, params
@@ -375,12 +583,28 @@ async def websocket_endpoint(
         if agent_identity is None:
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
-        approved_device_id, owner_parent_id = agent_identity
-
-        await manager.connect_agent(websocket, approved_device_id)
+        approved_device_id, owner_parent_id, agent_payload = agent_identity
+        raw_exp = agent_payload.get("exp")
+        await manager.connect_agent(
+            websocket,
+            approved_device_id,
+            jti=str(agent_payload.get("jti") or "") or None,
+            exp=(
+                float(raw_exp)
+                if isinstance(raw_exp, (int, float))
+                else None
+            ),
+        )
         try:
             while True:
                 data = await websocket.receive_text()
+                if not _is_agent_session_valid(
+                    db, approved_device_id, agent_payload
+                ):
+                    await websocket.close(
+                        code=status.WS_1008_POLICY_VIOLATION
+                    )
+                    break
                 try:
                     msg = json.loads(data)
                 except json.JSONDecodeError:

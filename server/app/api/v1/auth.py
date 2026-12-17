@@ -56,6 +56,10 @@ from server.app.models.child import Child
 from server.app.models.device import Device
 from server.app.models.user import User
 from server.app.schemas.auth import (
+    USER_ROLE_ADMIN,
+    USER_ROLE_CHILD_VIEW,
+    USER_ROLE_PARENT,
+    VALID_USER_ROLES,
     LoginRequest,
     RegisterRequest,
     TokenResponse,
@@ -100,10 +104,12 @@ class LoginRateLimiter:
         ip_max_attempts: int = settings.AUTH_IP_MAX_FAILED_ATTEMPTS,
         clock: Callable[[], float] = time.monotonic,
         on_clear: Callable[[], None] | None = None,
+        max_tracked_keys: int = 10_000,
     ) -> None:
         self.max_attempts = max_attempts
         self.lockout_seconds = lockout_seconds
         self.ip_max_attempts = ip_max_attempts
+        self.max_tracked_keys = max(1, int(max_tracked_keys))
         self._clock = clock
         self._on_clear = on_clear
         self._attempts: dict[str, _AttemptState] = {}
@@ -166,13 +172,41 @@ class LoginRateLimiter:
         )
         return locked, remaining
 
+    def _prune_expired_and_cap_locked(
+        self,
+        bucket: dict[str, _AttemptState],
+        key: str,
+        now: float,
+        *,
+        is_ip_bucket: bool = False,
+    ) -> None:
+        expired = [
+            k
+            for k, st in bucket.items()
+            if st.locked_until is not None and st.locked_until <= now
+        ]
+        for k in expired:
+            del bucket[k]
+            if is_ip_bucket:
+                self._ip_failed_emails.pop(k, None)
+        while key not in bucket and len(bucket) >= self.max_tracked_keys:
+            oldest = next(iter(bucket))
+            del bucket[oldest]
+            if is_ip_bucket:
+                self._ip_failed_emails.pop(oldest, None)
+
     def _record_bucket_failure_locked(
         self,
         bucket: dict[str, _AttemptState],
         key: str,
         limit: int,
         now: float,
+        *,
+        is_ip_bucket: bool = False,
     ) -> tuple[int, bool]:
+        self._prune_expired_and_cap_locked(
+            bucket, key, now, is_ip_bucket=is_ip_bucket
+        )
         state = bucket.get(key)
         if state is None:
             state = _AttemptState()
@@ -202,7 +236,11 @@ class LoginRateLimiter:
                     email_key
                 )
                 _, ip_locked = self._record_bucket_failure_locked(
-                    self._ip_attempts, ip_key, self.ip_max_attempts, now
+                    self._ip_attempts,
+                    ip_key,
+                    self.ip_max_attempts,
+                    now,
+                    is_ip_bucket=True,
                 )
             return failures, (email_locked or ip_locked)
 
@@ -260,26 +298,72 @@ def record_audit_log(
     return entry
 
 
-def get_owned_child_or_403(
-    db: Session, child_id: int, parent_id: int
-) -> Child:
-    """Truy vấn hồ sơ trẻ theo cặp (child_id, parent_id) để chống IDOR."""
-    child = (
-        db.query(Child)
-        .filter(Child.id == child_id, Child.parent_id == parent_id)
-        .first()
+def _raise_child_forbidden(
+    message: str = "Không tìm thấy hồ sơ trẻ thuộc quyền quản lý của bạn.",
+) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail={
+            "error_code": "CHILD_PROFILE_NOT_FOUND",
+            "message": message,
+        },
     )
-    if child is None:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={
-                "error_code": "CHILD_PROFILE_NOT_FOUND",
-                "message": (
-                    "Không tìm thấy hồ sơ trẻ thuộc quyền quản lý của bạn."
-                ),
-            },
+
+
+def get_owned_child_or_403(
+    db: Session, child_id: int, parent_id: User | int
+) -> Child:
+    """Kiểm tra quyền quản lý hồ sơ trẻ (chỉ parent sở hữu hoặc admin)."""
+    actor = (
+        parent_id
+        if isinstance(parent_id, User)
+        else db.query(User).filter(User.id == parent_id).first()
+    )
+    if actor is None:
+        raise _raise_child_forbidden()
+    if actor.role == USER_ROLE_ADMIN:
+        child = db.query(Child).filter(Child.id == child_id).first()
+    elif actor.role == USER_ROLE_PARENT:
+        child = (
+            db.query(Child)
+            .filter(Child.id == child_id, Child.parent_id == actor.id)
+            .first()
         )
+    else:
+        raise _raise_child_forbidden()
+    if child is None:
+        raise _raise_child_forbidden()
     return child
+
+
+def authorize_child_read_or_403(
+    db: Session,
+    child_id: int,
+    actor: tuple[User | None, Device | None],
+) -> Child:
+    """Kiểm tra quyền đọc dữ liệu trẻ cho 3 vai trò User hoặc Device."""
+    user, device = actor
+    if device is not None:
+        if device.child_id != child_id:
+            raise _raise_child_forbidden(
+                "Thiết bị không có quyền truy cập hồ sơ trẻ khác."
+            )
+        child = db.query(Child).filter(Child.id == child_id).first()
+        if child is None:
+            raise _raise_child_forbidden()
+        return child
+    if user is None:
+        raise _raise_child_forbidden()
+    if user.role == USER_ROLE_CHILD_VIEW:
+        if user.linked_child_id != child_id:
+            raise _raise_child_forbidden(
+                "Không tìm thấy hồ sơ trẻ thuộc quyền quản lý."
+            )
+        child = db.query(Child).filter(Child.id == child_id).first()
+        if child is None:
+            raise _raise_child_forbidden()
+        return child
+    return get_owned_child_or_403(db, child_id, user)
 
 
 def _create_parent_session(db: Session, user_id: int) -> AuthSession:
@@ -300,6 +384,8 @@ def _revoke_jti(
     db: Session, jti: str | None, expires_at: datetime | None = None
 ) -> None:
     if not jti:
+        return
+    if any(isinstance(obj, RevokedToken) and obj.jti == jti for obj in db.new):
         return
     exists = db.query(RevokedToken.id).filter(RevokedToken.jti == jti).first()
     if exists is not None:
@@ -510,16 +596,16 @@ def _decode_access_payload(token: str) -> dict[str, object]:
         ) from exc
 
 
-def _resolve_parent_from_payload(
+def _resolve_user_from_payload(
     db: Session, payload: dict[str, object]
 ) -> User:
     role = payload.get("role")
-    if role not in (None, "parent", "admin"):
+    if role is not None and role not in VALID_USER_ROLES:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={
                 "error_code": "INVALID_TOKEN",
-                "message": "Token không hợp lệ cho tài khoản phụ huynh.",
+                "message": "Token không hợp lệ cho tài khoản người dùng.",
             },
         )
 
@@ -536,12 +622,37 @@ def _resolve_parent_from_payload(
 
     ensure_token_active(db, payload)
     user = db.query(User).filter(User.id == user_id).first()
-    if user is None:
+    if user is None or user.role not in VALID_USER_ROLES:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={
                 "error_code": "INVALID_TOKEN",
-                "message": "Tài khoản không tồn tại.",
+                "message": "Tài khoản không tồn tại hoặc không hợp lệ.",
+            },
+        )
+    if role is not None and role != user.role:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "error_code": "INVALID_TOKEN",
+                "message": "Quyền trong token không khớp tài khoản.",
+            },
+        )
+    return user
+
+
+def _resolve_parent_from_payload(
+    db: Session, payload: dict[str, object]
+) -> User:
+    user = _resolve_user_from_payload(db, payload)
+    if user.role not in (USER_ROLE_PARENT, USER_ROLE_ADMIN):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error_code": "INSUFFICIENT_ROLE",
+                "message": (
+                    "Tài khoản chế độ xem của trẻ không có quyền quản lý."
+                ),
             },
         )
     return user
@@ -615,6 +726,21 @@ def resolve_device_from_payload(
     return device
 
 
+def get_current_user(
+    db: Annotated[Session, Depends(get_db)],
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)
+    ] = None,
+    access_cookie: Annotated[
+        str | None, Cookie(alias=ACCESS_COOKIE_NAME)
+    ] = None,
+) -> User:
+    """Lấy thông tin người dùng hiện tại (parent, child-view hoặc admin)."""
+    token = _extract_raw_access_token(credentials, access_cookie)
+    payload = _decode_access_payload(token)
+    return _resolve_user_from_payload(db, payload)
+
+
 def get_current_parent(
     db: Annotated[Session, Depends(get_db)],
     credentials: Annotated[
@@ -624,7 +750,7 @@ def get_current_parent(
         str | None, Cookie(alias=ACCESS_COOKIE_NAME)
     ] = None,
 ) -> User:
-    """Lấy thông tin phụ huynh hiện tại từ Bearer header hoặc Cookie."""
+    """Lấy thông tin phụ huynh/admin hiện tại từ Bearer header hoặc Cookie."""
     token = _extract_raw_access_token(credentials, access_cookie)
     payload = _decode_access_payload(token)
     return _resolve_parent_from_payload(db, payload)
@@ -642,7 +768,7 @@ def get_current_actor(
         str | None, Header(alias="X-Device-Fingerprint")
     ] = None,
 ) -> tuple[User | None, Device | None]:
-    """Xác thực chủ thể hiện tại (phụ huynh hoặc thiết bị đã ghép đôi)."""
+    """Xác thực chủ thể hiện tại (người dùng hoặc thiết bị đã ghép đôi)."""
     token = _extract_raw_access_token(credentials, access_cookie)
     payload = _decode_access_payload(token)
     if payload.get("role") == "device":
@@ -650,7 +776,7 @@ def get_current_actor(
             db, payload, device_fingerprint_header=x_device_fingerprint
         )
         return None, device
-    user = _resolve_parent_from_payload(db, payload)
+    user = _resolve_user_from_payload(db, payload)
     return user, None
 
 
@@ -864,7 +990,7 @@ def refresh_tokens(
 
 
 @router.post("/logout")
-def logout_parent(
+async def logout_parent(
     request: Request,
     response: Response,
     db: Annotated[Session, Depends(get_db)],
@@ -891,6 +1017,7 @@ def logout_parent(
     actor_id: int | None = None
     actor_email: str = ""
     revoked_sids: set[str] = set()
+    seen_jtis: set[str] = set()
 
     for tok in tokens:
         try:
@@ -898,15 +1025,15 @@ def logout_parent(
         except TokenError:
             continue
         jti = claims.get("jti")
-        raw_exp = claims.get("exp")
-        exp_dt = (
-            datetime.fromtimestamp(int(raw_exp), tz=UTC)
-            if isinstance(raw_exp, (int, float))
-            else None
-        )
-        _revoke_jti(
-            db, jti if isinstance(jti, str) else None, exp_dt
-        )
+        if isinstance(jti, str) and jti and jti not in seen_jtis:
+            seen_jtis.add(jti)
+            raw_exp = claims.get("exp")
+            exp_dt = (
+                datetime.fromtimestamp(int(raw_exp), tz=UTC)
+                if isinstance(raw_exp, (int, float))
+                else None
+            )
+            _revoke_jti(db, jti, exp_dt)
         sid = claims.get("sid")
         if isinstance(sid, str) and sid and sid not in revoked_sids:
             revoked_sids.add(sid)
@@ -931,12 +1058,18 @@ def logout_parent(
         )
     db.commit()
     _clear_auth_cookies(response, secure=resolve_cookie_secure(request))
+    if revoked_sids or seen_jtis:
+        from server.app.api.v1.ws import manager
+
+        await manager.close_revoked_dashboards(
+            sids=revoked_sids, jtis=seen_jtis
+        )
     return {"message": "Đăng xuất thành công."}
 
 
 @router.get("/me", response_model=UserResponse)
 def get_me(
-    current_user: Annotated[User, Depends(get_current_parent)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> UserResponse:
-    """Trả về hồ sơ tài khoản phụ huynh đang đăng nhập."""
+    """Trả về hồ sơ tài khoản đang đăng nhập (parent/child-view/admin)."""
     return UserResponse.model_validate(current_user)

@@ -25,7 +25,9 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from server.app.api.v1.auth import (
+    authorize_child_read_or_403,
     get_current_parent,
+    get_current_user,
     get_owned_child_or_403,
     record_audit_log,
 )
@@ -47,6 +49,7 @@ from server.app.models.device import Device
 from server.app.models.domain_rule import DomainRule
 from server.app.models.policy import Policy
 from server.app.models.user import User
+from server.app.schemas.auth import USER_ROLE_ADMIN, USER_ROLE_CHILD_VIEW
 from server.app.schemas.domain import (
     CATEGORY_LABELS,
     DOMAIN_CATEGORIES,
@@ -102,11 +105,27 @@ def _resolve_target_child(
     db: Session,
     current_user: User,
     child_id: int | None,
+    *,
+    read_only: bool = False,
 ) -> Child | None:
     if child_id is not None:
+        if read_only:
+            return authorize_child_read_or_403(
+                db, child_id, (current_user, None)
+            )
         return get_owned_child_or_403(
-            db, child_id=child_id, parent_id=current_user.id
+            db, child_id=child_id, parent_id=current_user
         )
+    if current_user.role == USER_ROLE_CHILD_VIEW:
+        if current_user.linked_child_id is None:
+            return None
+        return (
+            db.query(Child)
+            .filter(Child.id == current_user.linked_child_id)
+            .first()
+        )
+    if current_user.role == USER_ROLE_ADMIN and read_only:
+        return None
     return (
         db.query(Child)
         .filter(Child.parent_id == current_user.id)
@@ -141,6 +160,23 @@ def _get_rule_or_404(
                 "message": "Không tìm thấy luật tên miền.",
             },
         )
+    if current_user.role == USER_ROLE_ADMIN:
+        return rule
+    if current_user.role == USER_ROLE_CHILD_VIEW:
+        if (
+            current_user.linked_child_id is None
+            or rule.child_id != current_user.linked_child_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "error_code": "FORBIDDEN_DOMAIN_RULE",
+                    "message": (
+                        "Không có quyền truy cập luật tên miền của nhà khác."
+                    ),
+                },
+            )
+        return rule
     owner_parent_id = rule.parent_id
     if owner_parent_id is None and rule.child_id is not None:
         child = db.query(Child).filter(Child.id == rule.child_id).first()
@@ -233,21 +269,24 @@ async def _bump_policies_and_dispatch_sync(
 
 @router.get("/categories", response_model=DomainCategoriesResponse)
 def list_domain_categories(
-    current_user: Annotated[User, Depends(get_current_parent)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
     child_id: Annotated[int | None, Query(gt=0)] = None,
 ) -> DomainCategoriesResponse:
     """Liệt kê 6 nhóm danh mục tên miền chuẩn & 7 miền NT6 theo trẻ."""
-    child = _resolve_target_child(db, current_user, child_id)
-    base_query = db.query(DomainRule.category, func.count(DomainRule.id))
-    rows = (
-        _apply_scope_filter(
-            base_query, parent_id=current_user.id, child=child
-        )
-        .group_by(DomainRule.category)
-        .all()
+    child = _resolve_target_child(
+        db, current_user, child_id, read_only=True
     )
-    count_map = {str(cat): int(cnt) for cat, cnt in rows}
+    if current_user.role == USER_ROLE_CHILD_VIEW and child is None:
+        count_map: dict[str, int] = {}
+    else:
+        base_query = db.query(DomainRule.category, func.count(DomainRule.id))
+        if not (current_user.role == USER_ROLE_ADMIN and child is None):
+            base_query = _apply_scope_filter(
+                base_query, parent_id=current_user.id, child=child
+            )
+        rows = base_query.group_by(DomainRule.category).all()
+        count_map = {str(cat): int(cnt) for cat, cnt in rows}
     categories = [
         DomainCategoryInfo(
             category=cat,
@@ -266,7 +305,7 @@ def list_domain_categories(
 
 @router.get("", response_model=list[DomainRuleResponse])
 def list_domain_rules(
-    current_user: Annotated[User, Depends(get_current_parent)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
     child_id: Annotated[int | None, Query(gt=0)] = None,
     category: Annotated[str | None, Query(max_length=50)] = None,
@@ -278,10 +317,16 @@ def list_domain_rules(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[DomainRuleResponse]:
     """Liệt kê danh sách luật tên miền theo trẻ và bộ lọc."""
-    child = _resolve_target_child(db, current_user, child_id)
-    query = _apply_scope_filter(
-        db.query(DomainRule), parent_id=current_user.id, child=child
+    child = _resolve_target_child(
+        db, current_user, child_id, read_only=True
     )
+    if current_user.role == USER_ROLE_CHILD_VIEW and child is None:
+        return []
+    query = db.query(DomainRule)
+    if not (current_user.role == USER_ROLE_ADMIN and child is None):
+        query = _apply_scope_filter(
+            query, parent_id=current_user.id, child=child
+        )
     if category is not None:
         query = query.filter(DomainRule.category == category.strip().lower())
     if access_mode is not None:
@@ -307,7 +352,7 @@ def list_domain_rules(
 @router.get("/{rule_id}", response_model=DomainRuleResponse)
 def get_domain_rule(
     rule_id: int,
-    current_user: Annotated[User, Depends(get_current_parent)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> DomainRuleResponse:
     """Lấy chi tiết một luật tên miền theo id."""
@@ -382,9 +427,10 @@ async def create_domain_rule(
             "miền cứu nạn khẩn cấp 111.",
         )
 
+    owner_parent_id = child.parent_id if child is not None else current_user.id
     existing = _apply_scope_filter(
         db.query(DomainRule).filter(DomainRule.domain == payload.domain),
-        parent_id=current_user.id,
+        parent_id=owner_parent_id,
         child=child,
     ).first()
     if existing is not None:
@@ -398,7 +444,7 @@ async def create_domain_rule(
 
     scoped_child_id = child.id if child is not None else None
     rule = DomainRule(
-        parent_id=current_user.id,
+        parent_id=owner_parent_id,
         child_id=scoped_child_id,
         domain=payload.domain,
         category=payload.category,
@@ -431,7 +477,7 @@ async def create_domain_rule(
     db.commit()
     db.refresh(rule)
     await _bump_policies_and_dispatch_sync(
-        db, parent_id=current_user.id, child_id=scoped_child_id
+        db, parent_id=owner_parent_id, child_id=scoped_child_id
     )
     return _to_response(rule)
 
@@ -568,7 +614,13 @@ async def update_domain_rule(
     db.commit()
     db.refresh(rule)
     await _bump_policies_and_dispatch_sync(
-        db, parent_id=current_user.id, child_id=rule.child_id
+        db,
+        parent_id=(
+            rule.parent_id
+            if rule.parent_id is not None
+            else current_user.id
+        ),
+        child_id=rule.child_id,
     )
     return _to_response(rule)
 
@@ -590,6 +642,9 @@ async def delete_domain_rule(
 
     deleted_domain = rule.domain
     target_child_id = rule.child_id
+    owner_parent_id = (
+        rule.parent_id if rule.parent_id is not None else current_user.id
+    )
     record_audit_log(
         db,
         actor_id=current_user.id,
@@ -605,7 +660,7 @@ async def delete_domain_rule(
     db.delete(rule)
     db.commit()
     await _bump_policies_and_dispatch_sync(
-        db, parent_id=current_user.id, child_id=target_child_id
+        db, parent_id=owner_parent_id, child_id=target_child_id
     )
     return {
         "message": "Đã xóa luật tên miền.",
@@ -624,11 +679,14 @@ async def seed_domain_rules(
     """Nạp bộ dữ liệu >= 200 tên miền 6 nhóm + 7 NT6 (idempotent theo trẻ)."""
     child = _resolve_target_child(db, current_user, child_id)
     scoped_child_id = child.id if child is not None else None
+    owner_parent_id = (
+        child.parent_id if child is not None else current_user.id
+    )
     child_age = child.age if child is not None else None
     inserted, skipped = seed_domains_from_file(
         db,
         child_id=scoped_child_id,
-        parent_id=current_user.id,
+        parent_id=owner_parent_id,
         child_age=child_age,
     )
     record_audit_log(
@@ -650,12 +708,12 @@ async def seed_domain_rules(
     db.commit()
     if inserted > 0:
         await _bump_policies_and_dispatch_sync(
-            db, parent_id=current_user.id, child_id=scoped_child_id
+            db, parent_id=owner_parent_id, child_id=scoped_child_id
         )
     total = int(
         _apply_scope_filter(
             db.query(func.count(DomainRule.id)),
-            parent_id=current_user.id,
+            parent_id=owner_parent_id,
             child=child,
         ).scalar()
         or 0

@@ -22,6 +22,9 @@ class User(Base):
     role: Mapped[str] = mapped_column(
         String(20), default="parent", nullable=False
     )
+    linked_child_id: Mapped[int | None] = mapped_column(
+        Integer, index=True, nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime, default=utc_now, nullable=False
     )

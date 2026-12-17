@@ -25,6 +25,9 @@ class ChildRequest(Base):
     requested_minutes: Mapped[int] = mapped_column(
         Integer, default=15, nullable=False
     )
+    granted_minutes: Mapped[int | None] = mapped_column(
+        Integer, default=None, nullable=True
+    )
     target_subject: Mapped[str] = mapped_column(
         String(255), default="", nullable=False
     )
