@@ -60,6 +60,16 @@ def list_audit_logs(
     else:
         assert user is not None
         if user.role == USER_ROLE_CHILD_VIEW:
+            if (
+                user.linked_child_id is None
+                or db.query(Child.id)
+                .filter(Child.id == user.linked_child_id)
+                .first()
+                is None
+            ):
+                return AuditLogPageResponse(
+                    total=0, limit=limit, offset=offset, items=[]
+                )
             query = query.filter(
                 AuditLog.target_child_id == user.linked_child_id
             )

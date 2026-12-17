@@ -9,7 +9,7 @@ User=openguard
 Group=openguard
 WorkingDirectory=/opt/openguard-kids
 EnvironmentFile=/opt/openguard-kids/.env
-ExecStart=/opt/openguard-kids/.venv/bin/uvicorn server.app.main:app --host 127.0.0.1 --port 8000 --workers 1 --proxy-headers --forwarded-allow-ips=*
+ExecStart=/opt/openguard-kids/.venv/bin/uvicorn server.app.main:app --host 127.0.0.1 --port 8000 --workers 1 --proxy-headers --forwarded-allow-ips=127.0.0.1,::1
 Restart=always
 RestartSec=3
 TimeoutStopSec=15

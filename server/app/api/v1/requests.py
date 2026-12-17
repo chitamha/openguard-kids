@@ -39,6 +39,7 @@ from server.app.api.v1.policy import (
     ensure_latest_policy,
 )
 from server.app.api.v1.ws import manager
+from server.app.core.domain_seed import collect_child_domain_lists
 from server.app.core.security import extract_client_ip
 from server.app.db.base import utc_now
 from server.app.db.session import get_db
@@ -156,6 +157,7 @@ class ChildRequestResponse(BaseModel):
     request_type: str
     reason: str
     requested_minutes: int
+    granted_minutes: int | None = None
     target_subject: str
     status: str
     parent_response: str
@@ -175,11 +177,34 @@ class ChildRequestListResponse(BaseModel):
     items: list[ChildRequestResponse]
 
 
+def _has_covering_restriction(
+    db: Session, *, child_id: int, domain: str
+) -> bool:
+    """Kiểm tra tên miền có đang bị luật cha hoặc wildcard chặn hay không."""
+    clean = domain[2:] if domain.startswith("*.") else domain
+    parts = clean.split(".")
+    ancestors = {".".join(parts[i:]) for i in range(1, len(parts) - 1)}
+    candidates: set[str] = {clean if domain.startswith("*.") else f"*.{clean}"}
+    for anc in ancestors:
+        candidates.add(anc)
+        candidates.add(f"*.{anc}")
+
+    blocked, _wl, quota_lim, sched_lim = collect_child_domain_lists(
+        db, child_id
+    )
+    restricted = {d.lower() for d in (*blocked, *quota_lim, *sched_lim)}
+    return bool(candidates & restricted)
+
+
 def _apply_unblock_domain(
     db: Session, *, child: Child, domain: str
 ) -> tuple[int, str]:
     norm = normalize_domain_pattern(domain)
     nt6 = is_protected_nt6_domain(norm)
+    use_whitelist = nt6 or _has_covering_restriction(
+        db, child_id=child.id, domain=norm
+    )
+    target_mode = "whitelist" if use_whitelist else "allow"
     rule = (
         db.query(DomainRule)
         .filter(DomainRule.child_id == child.id, DomainRule.domain == norm)
@@ -192,16 +217,16 @@ def _apply_unblock_domain(
                 child_id=child.id,
                 domain=norm,
                 category="emergency_111" if nt6 else "uncategorized",
-                access_mode="whitelist" if nt6 else "allow",
+                access_mode=target_mode,
                 is_blocked=False,
-                is_whitelist=nt6,
+                is_whitelist=use_whitelist,
                 notes="Mở chặn theo yêu cầu của trẻ",
             )
         )
     else:
-        rule.access_mode = "whitelist" if nt6 else "allow"
+        rule.access_mode = target_mode
         rule.is_blocked = False
-        rule.is_whitelist = nt6 or rule.is_whitelist
+        rule.is_whitelist = use_whitelist or rule.is_whitelist
 
     current = ensure_latest_policy(db, child.id)
     new_policy = create_signed_policy_row(
@@ -331,6 +356,10 @@ def list_requests(
     else:
         assert user is not None
         if user.role == USER_ROLE_CHILD_VIEW:
+            if user.linked_child_id is None:
+                return ChildRequestListResponse(
+                    total=0, limit=limit, offset=offset, items=[]
+                )
             query = query.filter(
                 ChildRequest.child_id == user.linked_child_id
             )
@@ -410,6 +439,7 @@ async def resolve_child_request(
             sync_meta = _apply_unblock_domain(
                 db, child=child, domain=req_row.target_subject
             )
+    req_row.granted_minutes = granted
 
     record_audit_log(
         db,

@@ -173,6 +173,25 @@ def ensure_users_schema_migration(db_engine: Engine) -> None:
         )
 
 
+def ensure_child_requests_schema_migration(db_engine: Engine) -> None:
+    """Bổ sung cột granted_minutes cho bảng child_requests cũ."""
+    inspector = inspect(db_engine)
+    if "child_requests" not in inspector.get_table_names():
+        return
+    existing_cols = {
+        col["name"] for col in inspector.get_columns("child_requests")
+    }
+    if "granted_minutes" in existing_cols:
+        return
+    with db_engine.begin() as conn:
+        conn.execute(
+            text(
+                "ALTER TABLE child_requests "
+                "ADD COLUMN granted_minutes INTEGER"
+            )
+        )
+
+
 def get_db():
     """Dùng để cấp và đóng session DB cho từng API request."""
     db = SessionLocal()

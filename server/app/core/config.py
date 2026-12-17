@@ -91,6 +91,18 @@ class Settings(BaseSettings):
         default="OGK_DEV_SECRET_KEY_CHANGE_IN_PRODUCTION_2026_HMAC_SHA256",
         min_length=16,
     )
+
+    @field_validator("SECRET_KEY")
+    @classmethod
+    def reject_placeholder_secret_key(cls, value: str) -> str:
+        """Từ chối chuỗi giữ chỗ CHANGE_ME_* từ .env.example."""
+        cleaned = value.strip()
+        if cleaned.upper().startswith("CHANGE_ME_"):
+            raise ValueError(
+                "OGK_SECRET_KEY must be replaced with a strong random secret."
+            )
+        return cleaned
+
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
@@ -108,6 +120,9 @@ class Settings(BaseSettings):
         default_factory=lambda: list(DEFAULT_CORS_ORIGINS)
     )
     TRUST_PROXY_HEADERS: bool = True
+    FORWARDED_ALLOW_IPS: str = (
+        "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+    )
 
     # --- Local Lab Direct HTTPS/WSS (TLS 1.2+ Self-Signed CA) ---
     SSL_CERTFILE: str | None = None

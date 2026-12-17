@@ -37,11 +37,12 @@ from server.app.api.v1.auth import (
     CSRF_HEADER_NAME,
     REFRESH_COOKIE_NAME,
     _resolve_user_from_payload,
+    authorize_child_read_or_403,
     get_owned_child_or_403,
 )
 from server.app.api.v1.requests import ChildRequestCreateRequest
 from server.app.api.v1.ws import manager
-from server.app.core.config import Settings
+from server.app.core.config import ROOT_DIR, Settings
 from server.app.core.security import create_access_token
 from server.app.core.tls import (
     build_uvicorn_tls_kwargs,
@@ -49,8 +50,13 @@ from server.app.core.tls import (
     generate_local_lab_ca_bundle,
     main as tls_cli_main,
 )
-from server.app.db.session import SessionLocal, ensure_users_schema_migration
+from server.app.db.session import (
+    SessionLocal,
+    ensure_child_requests_schema_migration,
+    ensure_users_schema_migration,
+)
 from server.app.main import app
+from server.app.models.device import Device
 from server.app.models.user import User
 from server.app.schemas.auth import RegisterRequest
 
@@ -268,14 +274,74 @@ def test_tls_config_local_ca_and_live_https(
         with pytest.raises(ssl.SSLError):
             with socket.create_connection(addr, timeout=2.0) as tcp_old:
                 tls11.wrap_socket(tcp_old, server_hostname="localhost")
+
+        strict_ctx = ssl.create_default_context(cafile=info["ca_cert_path"])
+        strict_ctx.verify_flags |= ssl.VERIFY_X509_STRICT
+        with socket.create_connection(addr, timeout=5.0) as tcp_strict:
+            with strict_ctx.wrap_socket(
+                tcp_strict, server_hostname="localhost"
+            ) as s_strict:
+                s_strict.sendall(
+                    f"GET /health HTTP/1.1\r\nHost: localhost:{port}\r\n"
+                    "Connection: close\r\n\r\n".encode("ascii")
+                )
+                assert b"200 OK" in s_strict.recv(1024)
     finally:
         srv.should_exit = True
         thread.join(timeout=5.0)
+
+    tls13_kwargs = build_uvicorn_tls_kwargs(
+        Settings(
+            SSL_CERTFILE=info["fullchain_path"],
+            SSL_KEYFILE=info["server_key_path"],
+            SSL_CA_CERTS=info["ca_cert_path"],
+            TLS_MIN_VERSION="TLSv1.3",
+        )
+    )
+    sock13 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock13.bind(("127.0.0.1", 0))
+    sock13.listen(16)
+    port13 = sock13.getsockname()[1]
+    srv13 = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=port13,
+            log_level="warning",
+            **tls13_kwargs,
+        )
+    )
+    thread13 = threading.Thread(
+        target=srv13.run, kwargs={"sockets": [sock13]}, daemon=True
+    )
+    thread13.start()
+    try:
+        addr13 = ("127.0.0.1", port13)
+        only12 = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        only12.check_hostname = False
+        only12.verify_mode = ssl.CERT_NONE
+        only12.minimum_version = ssl.TLSVersion.TLSv1_2
+        only12.maximum_version = ssl.TLSVersion.TLSv1_2
+        with pytest.raises(ssl.SSLError):
+            with socket.create_connection(addr13, timeout=2.0) as tcp_12:
+                only12.wrap_socket(tcp_12, server_hostname="localhost")
+
+        strict13 = ssl.create_default_context(cafile=info["ca_cert_path"])
+        strict13.verify_flags |= ssl.VERIFY_X509_STRICT
+        with socket.create_connection(addr13, timeout=5.0) as tcp_ok13:
+            with strict13.wrap_socket(
+                tcp_ok13, server_hostname="localhost"
+            ) as s_ok13:
+                assert s_ok13.version() == "TLSv1.3"
+    finally:
+        srv13.should_exit = True
+        thread13.join(timeout=5.0)
 
 
 def test_migration_rbac_cookie_csrf_and_routers() -> None:
     eng = create_engine("sqlite:///:memory:")
     ensure_users_schema_migration(eng)
+    ensure_child_requests_schema_migration(eng)
     with eng.begin() as conn:
         conn.execute(
             text(
@@ -284,11 +350,25 @@ def test_migration_rbac_cookie_csrf_and_routers() -> None:
                 "created_at DATETIME)"
             )
         )
+        conn.execute(
+            text(
+                "CREATE TABLE child_requests (id INTEGER PRIMARY KEY, "
+                "child_id INTEGER, request_type TEXT, reason TEXT, "
+                "requested_minutes INTEGER, target_subject TEXT, "
+                "status TEXT, parent_response TEXT, created_at DATETIME, "
+                "resolved_at DATETIME)"
+            )
+        )
     ensure_users_schema_migration(eng)
+    ensure_child_requests_schema_migration(eng)
     assert "linked_child_id" in {
         c["name"] for c in inspect(eng).get_columns("users")
     }
+    assert "granted_minutes" in {
+        c["name"] for c in inspect(eng).get_columns("child_requests")
+    }
     ensure_users_schema_migration(eng)
+    ensure_child_requests_schema_migration(eng)
     eng.dispose()
 
     with pytest.raises(ValidationError):
@@ -300,7 +380,7 @@ def test_migration_rbac_cookie_csrf_and_routers() -> None:
 
     p_a, tok_a, _ = _create_user_and_login("pa")
     _, tok_b, _ = _create_user_and_login("pb")
-    _, tok_adm, _ = _create_user_and_login("adm", role="admin")
+    adm_user, tok_adm, _ = _create_user_and_login("adm", role="admin")
     cid_a = _create_child(tok_a, "Child A")
     cid_b = _create_child(tok_b, "Child B")
     dev_a = _pair_device(tok_a, cid_a)
@@ -308,6 +388,31 @@ def test_migration_rbac_cookie_csrf_and_routers() -> None:
         "cv", role="child-view", linked_child_id=cid_a
     )
     _, tok_cv_none, _ = _create_user_and_login("cv0", role="child-view")
+
+    rule_a_res = _post(
+        "/api/v1/domains",
+        tok_a,
+        {
+            "child_id": cid_a,
+            "domain": f"read-a-{uuid.uuid4().hex[:6]}.example",
+            "category": "education",
+            "access_mode": "allow",
+        },
+    )
+    assert rule_a_res.status_code == 201
+    rule_a_id = int(rule_a_res.json()["id"])
+    rule_b_res = _post(
+        "/api/v1/domains",
+        tok_b,
+        {
+            "child_id": cid_b,
+            "domain": f"read-b-{uuid.uuid4().hex[:6]}.example",
+            "category": "social_media",
+            "access_mode": "block",
+        },
+    )
+    assert rule_b_res.status_code == 201
+    rule_b_id = int(rule_b_res.json()["id"])
 
     # Cookie HttpOnly/SameSite/Secure + CSRF check
     c_client = TestClient(app, base_url="https://testserver")
@@ -345,10 +450,35 @@ def test_migration_rbac_cookie_csrf_and_routers() -> None:
 
     with SessionLocal() as db:
         assert get_owned_child_or_403(db, cid_a, int(p_a["id"])).id == cid_a
+        adm_orm = db.query(User).filter(User.id == adm_user["id"]).first()
         cv_orm = db.query(User).filter(User.id == cv_user["id"]).first()
-        assert cv_orm is not None
+        assert adm_orm is not None and cv_orm is not None
+        assert get_owned_child_or_403(db, cid_a, adm_orm).id == cid_a
+        for bad_actor in (
+            cv_orm,
+            int(cv_user["id"]),
+            999999,
+            User(
+                email="guest@example.com",
+                password_hash="h",
+                full_name="Guest",
+                role="guest",
+            ),
+        ):
+            with pytest.raises(HTTPException) as exc_owned:
+                get_owned_child_or_403(db, cid_a, bad_actor)
+            assert exc_owned.value.status_code == 403
         with pytest.raises(HTTPException):
-            get_owned_child_or_403(db, cid_a, cv_orm)
+            get_owned_child_or_403(db, 999999, int(p_a["id"]))
+        with pytest.raises(HTTPException):
+            authorize_child_read_or_403(db, cid_a, (None, None))
+        ghost_dev = Device(
+            device_id="dev_ghost_step1a",
+            child_id=999999,
+            fingerprint_hash="0" * 64,
+        )
+        with pytest.raises(HTTPException):
+            authorize_child_read_or_403(db, 999999, (None, ghost_dev))
         bad_u = User(
             email=f"bad_{uuid.uuid4().hex[:8]}@example.com",
             password_hash="h",
@@ -360,10 +490,51 @@ def test_migration_rbac_cookie_csrf_and_routers() -> None:
         with pytest.raises(HTTPException):
             _resolve_user_from_payload(db, {"sub": str(bad_u.id)})
 
-    # 3-role RBAC via centralized auth.py & ws.py (untouched peer routers)
+    # 3-role RBAC across policy, domains, enroll, reports & ws
     assert (
         _get(f"/api/v1/policy/current?child_id={cid_a}", tok_cv).status_code
         == 200
+    )
+    assert _get("/api/v1/policy/current", tok_cv).status_code == 200
+    assert _get("/api/v1/policy/current", tok_cv_none).status_code == 403
+    assert [
+        c["id"] for c in _get("/api/v1/policy/children", tok_cv).json()
+    ] == [cid_a]
+    assert _get("/api/v1/policy/children", tok_cv_none).json() == []
+    assert (
+        _get(f"/api/v1/policy/children/{cid_a}", tok_cv).status_code == 200
+    )
+    assert (
+        _get(f"/api/v1/policy/children/{cid_b}", tok_cv).status_code == 403
+    )
+    assert _get(f"/api/v1/policy/{cid_a}", tok_cv).status_code == 200
+    assert _get(f"/api/v1/policy/{cid_b}", tok_cv).status_code == 403
+    assert (
+        _get(f"/api/v1/domains?child_id={cid_a}", tok_cv).status_code == 200
+    )
+    assert _get("/api/v1/domains", tok_cv).status_code == 200
+    assert (
+        _get(
+            f"/api/v1/domains/categories?child_id={cid_a}", tok_cv
+        ).status_code
+        == 200
+    )
+    assert _get(f"/api/v1/domains/{rule_a_id}", tok_cv).status_code == 200
+    assert _get(f"/api/v1/domains/{rule_b_id}", tok_cv).status_code == 403
+    assert (
+        _get(f"/api/v1/domains?child_id={cid_b}", tok_cv).status_code == 403
+    )
+    assert _get("/api/v1/domains", tok_cv_none).json() == []
+    assert (
+        _get("/api/v1/domains/categories", tok_cv_none).json()["total_rules"]
+        == 0
+    )
+    assert (
+        _get(f"/api/v1/domains/{rule_a_id}", tok_cv_none).status_code == 403
+    )
+    assert _get("/api/v1/enroll/devices", tok_cv).status_code == 403
+    assert (
+        _get(f"/api/v1/export/children/{cid_a}/csv", tok_cv).status_code == 403
     )
     assert (
         _get(f"/api/v1/policy/current?child_id={cid_b}", tok_cv).status_code
@@ -392,6 +563,58 @@ def test_migration_rbac_cookie_csrf_and_routers() -> None:
     )
     assert adm_put.status_code == 200
 
+    # Admin full visibility & preserving real parent ownership
+    adm_children = {
+        c["id"] for c in _get("/api/v1/policy/children", tok_adm).json()
+    }
+    assert {cid_a, cid_b} <= adm_children
+    assert _get("/api/v1/domains", tok_adm).status_code == 200
+    assert (
+        _get("/api/v1/domains/categories", tok_adm).json()["total_rules"] >= 2
+    )
+    assert _get(f"/api/v1/domains/{rule_a_id}", tok_adm).status_code == 200
+    adm_dom = _post(
+        "/api/v1/domains",
+        tok_adm,
+        {
+            "child_id": cid_a,
+            "domain": f"adm-owned-{uuid.uuid4().hex[:6]}.example",
+            "category": "education",
+            "access_mode": "allow",
+        },
+    )
+    assert adm_dom.status_code == 201
+    adm_dom_id = int(adm_dom.json()["id"])
+    parent_upd_adm = client.put(
+        f"/api/v1/domains/{adm_dom_id}",
+        json={"notes": "Parent can manage"},
+        headers=_hdrs(tok_a),
+    )
+    assert parent_upd_adm.status_code == 200
+    assert (
+        client.delete(
+            f"/api/v1/domains/{adm_dom_id}", headers=_hdrs(tok_adm)
+        ).status_code
+        == 200
+    )
+    adm_seed = _post(f"/api/v1/domains/seed?child_id={cid_b}", tok_adm, {})
+    assert adm_seed.status_code == 200
+    assert adm_seed.json()["inserted"] >= 200
+    b_rules = _get(f"/api/v1/domains?child_id={cid_b}", tok_b).json()
+    non_nt6_b = next(r for r in b_rules if not r["is_nt6_protected"])
+    assert (
+        client.put(
+            f"/api/v1/domains/{non_nt6_b['id']}",
+            json={"notes": "Parent B owns seeded rule"},
+            headers=_hdrs(tok_b),
+        ).status_code
+        == 200
+    )
+    adm_devs = {
+        d["device_id"] for d in _get("/api/v1/enroll/devices", tok_adm).json()
+    }
+    assert dev_a["device_id"] in adm_devs
+
     dev_id = dev_a["device_id"]
     ws_url = f"/ws/commands?client_type=dashboard&device_id={dev_id}"
     with pytest.raises(Exception):
@@ -404,6 +627,12 @@ def test_migration_rbac_cookie_csrf_and_routers() -> None:
         adm_ws.send_text(json.dumps({"action": "LOCK_NOW", "params": {}}))
         assert json.loads(adm_ws.receive_text())["type"] == "DISPATCH_RESULT"
 
+    assert (
+        client.delete(
+            f"/api/v1/enroll/devices/{dev_id}", headers=_hdrs(tok_adm)
+        ).status_code
+        == 200
+    )
     del_c = client.delete(
         f"/api/v1/policy/children/{cid_a}", headers=_hdrs(tok_a)
     )
@@ -412,6 +641,12 @@ def test_migration_rbac_cookie_csrf_and_routers() -> None:
         _get(f"/api/v1/policy/current?child_id={cid_a}", tok_cv).status_code
         == 403
     )
+    assert _get("/api/v1/audit", tok_cv).json() == {
+        "total": 0,
+        "limit": 50,
+        "offset": 0,
+        "items": [],
+    }
 
 
 def test_requests_nt3_and_audit_nt5() -> None:
@@ -425,6 +660,7 @@ def test_requests_nt3_and_audit_nt5() -> None:
     _, tok_cv, _ = _create_user_and_login(
         "rcv", role="child-view", linked_child_id=cid_a
     )
+    _, tok_cv_none, _ = _create_user_and_login("rcv0", role="child-view")
 
     _post(
         "/api/v1/domains",
@@ -490,12 +726,14 @@ def test_requests_nt3_and_audit_nt5() -> None:
             },
         ) as a_ws,
     ):
-        mt_id = _post(
+        mt_created = _post(
             "/api/v1/requests",
             dev_tok,
             {"request_type": "more_time", "requested_minutes": 20},
             fp=dev_fp,
-        ).json()["id"]
+        ).json()
+        assert mt_created["granted_minutes"] is None
+        mt_id = mt_created["id"]
         created_msg = json.loads(p_ws.receive_text())
         assert created_msg["type"] == "CHILD_REQUEST_CREATED"
 
@@ -505,6 +743,7 @@ def test_requests_nt3_and_audit_nt5() -> None:
             {"decision": "approved", "granted_minutes": 25},
         )
         assert res_mt.status_code == 200
+        assert res_mt.json()["granted_minutes"] == 25
         assert json.loads(a_ws.receive_text())["action"] == "GRANT_TIME"
         resp_a = json.loads(a_ws.receive_text())
         resp_p = json.loads(p_ws.receive_text())
@@ -533,6 +772,7 @@ def test_requests_nt3_and_audit_nt5() -> None:
                 {"status": dec, "parent_response": "OK"},
             )
             assert r_ub.status_code == 200
+            assert r_ub.json()["granted_minutes"] == 0
             if dec == "approved":
                 sync_msg = json.loads(a_ws.receive_text())
                 assert sync_msg["action"] == "SYNC_POLICY"
@@ -575,9 +815,19 @@ def test_requests_nt3_and_audit_nt5() -> None:
 
     q_ok = _get(f"/api/v1/requests?child_id={cid_a}&status=approved", tok_a)
     assert q_ok.status_code == 200
+    mt_item = next(
+        x for x in q_ok.json()["items"] if x["request_type"] == "more_time"
+    )
+    assert mt_item["granted_minutes"] == 25
     assert _get("/api/v1/requests?status=invalid", tok_a).status_code == 422
     assert _get("/api/v1/requests", dev_tok, fp=dev_fp).json()["total"] >= 4
     assert _get("/api/v1/requests", tok_cv).json()["total"] >= 4
+    assert _get("/api/v1/requests", tok_cv_none).json() == {
+        "total": 0,
+        "limit": 50,
+        "offset": 0,
+        "items": [],
+    }
     assert _get("/api/v1/requests", tok_adm).json()["total"] >= 5
 
     class _BrokenWS:
@@ -608,5 +858,71 @@ def test_requests_nt3_and_audit_nt5() -> None:
     cv_aud = _get("/api/v1/audit", tok_cv).json()["items"]
     assert all(x["target_child_id"] == cid_a for x in dev_aud)
     assert all(x["target_child_id"] == cid_a for x in cv_aud)
+    assert _get("/api/v1/audit", tok_cv_none).json() == {
+        "total": 0,
+        "limit": 50,
+        "offset": 0,
+        "items": [],
+    }
     adm_tot = _get("/api/v1/audit", tok_adm).json()["total"]
     assert adm_tot > len(z_items) and p_a["id"] != p_zero["id"]
+
+    # Duyệt gỡ chặn subdomain / wildcard khi tên miền cha bị chặn -> whitelist
+    blk_parent = _post(
+        "/api/v1/domains",
+        tok_a,
+        {
+            "child_id": cid_a,
+            "domain": "tiktok-test.example",
+            "category": "social_media",
+            "access_mode": "block",
+        },
+    )
+    assert blk_parent.status_code == 201
+    with client.websocket_connect(
+        ws_dash, headers={"Authorization": f"Bearer {tok_adm}"}
+    ) as adm_ws:
+        for sub_dom in (
+            "www.tiktok-test.example",
+            "*.cdn.tiktok-test.example",
+        ):
+            sub_req = _post(
+                "/api/v1/requests",
+                dev_tok,
+                {"request_type": "unblock", "target_subject": sub_dom},
+                fp=dev_fp,
+            )
+            assert sub_req.status_code == 201
+            adm_ev = json.loads(adm_ws.receive_text())
+            assert adm_ev["type"] == "CHILD_REQUEST_CREATED"
+            res_sub = _post(
+                f"/api/v1/requests/{sub_req.json()['id']}/resolve",
+                tok_a,
+                {"decision": "approved"},
+            )
+            assert res_sub.status_code == 200
+            adm_resp = json.loads(adm_ws.receive_text())
+            assert adm_resp["type"] == "CHILD_REQUEST_RESPONSE"
+
+    a_domains = {
+        r["domain"]: r
+        for r in _get(f"/api/v1/domains?child_id={cid_a}", tok_a).json()
+    }
+    assert a_domains["tiktok-test.example"]["access_mode"] == "block"
+    assert a_domains["www.tiktok-test.example"]["access_mode"] == "whitelist"
+    assert a_domains["www.tiktok-test.example"]["is_whitelist"] is True
+    assert (
+        a_domains["*.cdn.tiktok-test.example"]["access_mode"] == "whitelist"
+    )
+
+    nginx_conf = (ROOT_DIR / "deploy/nginx/openguard.conf").read_text(
+        encoding="utf-8"
+    )
+    caddy_conf = (ROOT_DIR / "deploy/caddy/Caddyfile").read_text(
+        encoding="utf-8"
+    )
+    api_specs = (ROOT_DIR / "docs/API_SPECS.md").read_text(encoding="utf-8")
+    assert "proxy_hide_header X-Frame-Options;" in nginx_conf
+    assert 'X-Frame-Options "DENY"' in nginx_conf
+    assert 'X-Frame-Options "DENY"' in caddy_conf
+    assert "FORBIDDEN_AUDIT_LOG" not in api_specs

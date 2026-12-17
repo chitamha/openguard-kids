@@ -11,21 +11,33 @@ import json
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy import event as sa_event
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.websockets import WebSocketDisconnect
 
 from server.app.api.v1.auth import ACCESS_COOKIE_NAME, login_rate_limiter
 from server.app.api.v1.enroll import enrollment_pin_store
-from server.app.api.v1.ws import ConnectionManager, manager
-from server.app.db.base import Base
+from server.app.api.v1.ws import (
+    ConnectionManager,
+    _authenticate_agent_ws,
+    _is_agent_session_valid,
+    _is_dashboard_session_valid,
+    _is_payload_expired,
+    _validate_ws_command_params,
+    manager,
+)
+from server.app.db.base import Base, utc_now
 from server.app.db.session import get_db, set_sqlite_pragma
 from server.app.main import app
 from server.app.models.audit_log import AuditLog
+from server.app.models.auth_session import AuthSession
+from server.app.models.device import Device
 
 FP_WS_1 = "1a" * 32
 FP_WS_2 = "2b" * 32
@@ -57,6 +69,8 @@ def ws_env(
     enrollment_pin_store.clear()
     manager.active_agents.clear()
     manager.dashboards_by_parent.clear()
+    manager.dashboard_meta.clear()
+    manager.agent_meta.clear()
     try:
         with TestClient(app, base_url="https://testserver") as client:
             parent_hdrs, dev_id, agent_hdrs = _enroll_family(
@@ -71,6 +85,8 @@ def ws_env(
     finally:
         manager.active_agents.clear()
         manager.dashboards_by_parent.clear()
+        manager.dashboard_meta.clear()
+        manager.agent_meta.clear()
         login_rate_limiter.clear()
         enrollment_pin_store.clear()
         app.dependency_overrides.pop(get_db, None)
@@ -750,3 +766,270 @@ def test_connection_manager_prunes_dead_sockets() -> None:
         assert len(live_dash.sent) == 1
 
     asyncio.run(exercise_cleanup())
+
+
+def test_ws_command_param_validation_and_live_errors(
+    ws_env: tuple[TestClient, dict[str, str], str, dict[str, str]],
+) -> None:
+    """Validate bounds on WebSocket command params and live error frame."""
+    client, parent_hdrs, dev_id, _ = ws_env
+
+    too_many = {f"k{i}": i for i in range(17)}
+    assert "Too many" in (_validate_ws_command_params("PING", too_many) or "")
+    too_big = {"blob": "x" * 4100}
+    assert "size limit" in (_validate_ws_command_params("PING", too_big) or "")
+    assert "reason" in (
+        _validate_ws_command_params("LOCK_NOW", {"reason": 123}) or ""
+    )
+    assert "reason" in (
+        _validate_ws_command_params("LOCK_NOW", {"reason": "r" * 256}) or ""
+    )
+    assert "command_id" in (
+        _validate_ws_command_params("LOCK_NOW", {"command_id": 123}) or ""
+    )
+    assert "command_id" in (
+        _validate_ws_command_params("LOCK_NOW", {"command_id": "c" * 101})
+        or ""
+    )
+    for bad_grace in (True, -1, 301, "10"):
+        assert "grace_period_sec" in (
+            _validate_ws_command_params(
+                "LOCK_NOW", {"grace_period_sec": bad_grace}
+            )
+            or ""
+        )
+    for bad_min in (0, 181, True, "15"):
+        assert "minutes" in (
+            _validate_ws_command_params("GRANT_TIME", {"minutes": bad_min})
+            or ""
+        )
+    assert "must match" in (
+        _validate_ws_command_params(
+            "EXTEND_TIME", {"minutes": 15, "extra_minutes": 30}
+        )
+        or ""
+    )
+    assert (
+        _validate_ws_command_params("PURGE_LOCAL_DATA", {"scope": "all"})
+        is None
+    )
+    for bad_scope in ("everything", 123):
+        assert "scope" in (
+            _validate_ws_command_params(
+                "PURGE_LOCAL_DATA", {"scope": bad_scope}
+            )
+            or ""
+        )
+
+    with client.websocket_connect(
+        f"/ws/commands?client_type=dashboard&device_id={dev_id}",
+        headers=parent_hdrs,
+    ) as dash_ws:
+        dash_ws.send_text(
+            json.dumps(
+                {
+                    "type": "EMERGENCY_COMMAND",
+                    "action": "GRANT_TIME",
+                    "params": {"minutes": 999},
+                }
+            )
+        )
+        err = json.loads(dash_ws.receive_text())
+        assert err["type"] == "ERROR"
+        assert err["error_code"] == "INVALID_PARAMS"
+
+
+def test_ws_revocation_unpair_and_profile_erase(
+    ws_env: tuple[TestClient, dict[str, str], str, dict[str, str]],
+) -> None:
+    """Verify proactive WS close and in-loop revocation enforcement."""
+    client, parent_hdrs, dev_id, agent_hdrs = ws_env
+
+    # 1. Proactive Dashboard disconnect when parent logs out
+    with client.websocket_connect(
+        f"/ws/commands?client_type=dashboard&device_id={dev_id}",
+        headers=parent_hdrs,
+    ) as dash_ws:
+        dash_ws.send_text(json.dumps({"type": "PING"}))
+        assert json.loads(dash_ws.receive_text())["type"] == "PONG"
+        logout_res = client.post("/api/v1/auth/logout", headers=parent_hdrs)
+        assert logout_res.status_code == 200
+        with pytest.raises(WebSocketDisconnect) as dash_exc:
+            dash_ws.receive_text()
+        assert dash_exc.value.code == 1008
+
+    # Re-login Parent A to get a fresh active session
+    login_2 = client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "ws.parent.a@ogk.vn",
+            "password": "StrongPassword123!",
+        },
+    )
+    assert login_2.status_code == 200
+    tok_2 = login_2.json()["access_token"]
+    parent_hdrs_2 = {"Authorization": f"Bearer {tok_2}"}
+
+    # 2. In-loop Dashboard & Agent session validation
+    assert _is_payload_expired({}) is False
+    db_gen = app.dependency_overrides[get_db]()
+    db: Session = next(db_gen)
+    try:
+        assert (
+            _is_dashboard_session_valid(db, {"exp": time.time() - 5})
+            is False
+        )
+        assert (
+            _is_agent_session_valid(db, dev_id, {"exp": time.time() - 5})
+            is False
+        )
+    finally:
+        db_gen.close()
+
+    with client.websocket_connect(
+        f"/ws/commands?client_type=dashboard&device_id={dev_id}",
+        headers=parent_hdrs_2,
+    ) as dash_ws_2:
+        db_gen = app.dependency_overrides[get_db]()
+        db = next(db_gen)
+        try:
+            db.query(AuthSession).update({"revoked_at": utc_now()})
+            db.commit()
+        finally:
+            db_gen.close()
+        dash_ws_2.send_text(json.dumps({"type": "PING"}))
+        with pytest.raises(WebSocketDisconnect) as exc_in_loop:
+            dash_ws_2.receive_text()
+        assert exc_in_loop.value.code == 1008
+
+    login_3 = client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "ws.parent.a@ogk.vn",
+            "password": "StrongPassword123!",
+        },
+    )
+    assert login_3.status_code == 200
+    tok_3 = login_3.json()["access_token"]
+    parent_hdrs_3 = {"Authorization": f"Bearer {tok_3}"}
+
+    with client.websocket_connect(
+        f"/ws/commands?client_type=agent&device_id={dev_id}",
+        headers=agent_hdrs,
+    ) as agent_ws:
+        db_gen = app.dependency_overrides[get_db]()
+        db = next(db_gen)
+        try:
+            db.query(Device).filter(Device.device_id == dev_id).update(
+                {"is_active": False}
+            )
+            db.commit()
+        finally:
+            db_gen.close()
+        agent_ws.send_text(json.dumps({"type": "PING"}))
+        with pytest.raises(WebSocketDisconnect) as agent_exc:
+            agent_ws.receive_text()
+        assert agent_exc.value.code == 1008
+
+    # Re-enable device & verify proactive close on unpair_device
+    db_gen = app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        db.query(Device).filter(Device.device_id == dev_id).update(
+            {"is_active": True}
+        )
+        db.commit()
+    finally:
+        db_gen.close()
+
+    with client.websocket_connect(
+        f"/ws/commands?client_type=agent&device_id={dev_id}",
+        headers=agent_hdrs,
+    ) as agent_ws_unpair:
+        unpair_res = client.delete(
+            f"/api/v1/enroll/devices/{dev_id}", headers=parent_hdrs_3
+        )
+        assert unpair_res.status_code == 200
+        with pytest.raises(WebSocketDisconnect) as unpair_exc:
+            agent_ws_unpair.receive_text()
+        assert unpair_exc.value.code == 1008
+
+    # 3. Proactive Agent close on erase_child_data(delete_profile=True)
+    p2_hdrs, dev2_id, ag2_hdrs = _enroll_family(
+        client,
+        email="ws.erase.prof@ogk.vn",
+        child_name="Be Erase",
+        fingerprint=FP_WS_2,
+        hostname="ERASE-PC",
+    )
+    child2_id = int(
+        client.get("/api/v1/policy/children", headers=p2_hdrs).json()[0]["id"]
+    )
+    with client.websocket_connect(
+        f"/ws/commands?client_type=agent&device_id={dev2_id}",
+        headers=ag2_hdrs,
+    ) as ag2_ws:
+        erase_res = client.delete(
+            f"/api/v1/events/children/{child2_id}?delete_profile=true",
+            headers=p2_hdrs,
+        )
+        assert erase_res.status_code == 200
+        purge_msg = json.loads(ag2_ws.receive_text())
+        assert purge_msg["action"] == "PURGE_LOCAL_DATA"
+        assert purge_msg["params"]["scope"] == "all"
+        with pytest.raises(WebSocketDisconnect) as erase_exc:
+            ag2_ws.receive_text()
+        assert erase_exc.value.code == 1008
+
+    # 4. Proactive Agent close on delete_child_profile & orphan child guard
+    p3_hdrs, dev3_id, ag3_hdrs = _enroll_family(
+        client,
+        email="ws.del.prof@ogk.vn",
+        child_name="Be PolicyDel",
+        fingerprint=FP_WS_3,
+        hostname="DEL-PC",
+    )
+    child3_id = int(
+        client.get("/api/v1/policy/children", headers=p3_hdrs).json()[0]["id"]
+    )
+    with client.websocket_connect(
+        f"/ws/commands?client_type=agent&device_id={dev3_id}",
+        headers=ag3_hdrs,
+    ) as ag3_ws:
+        del_res = client.delete(
+            f"/api/v1/policy/children/{child3_id}", headers=p3_hdrs
+        )
+        assert del_res.status_code == 200
+        with pytest.raises(WebSocketDisconnect) as del_exc:
+            ag3_ws.receive_text()
+        assert del_exc.value.code == 1008
+
+    # _authenticate_agent_ws returns None if Child row is missing in DB
+    p4_hdrs, dev4_id, ag4_hdrs = _enroll_family(
+        client,
+        email="ws.orphan.child@ogk.vn",
+        child_name="Be Orphan",
+        fingerprint="4d" * 32,
+        hostname="ORPHAN-PC",
+    )
+    child4_id = int(
+        client.get("/api/v1/policy/children", headers=p4_hdrs).json()[0]["id"]
+    )
+    db_gen = app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        db.execute(text("PRAGMA foreign_keys = OFF"))
+        db.execute(
+            text("DELETE FROM children WHERE id = :cid"), {"cid": child4_id}
+        )
+        db.commit()
+        db.execute(text("PRAGMA foreign_keys = ON"))
+        fake_ws: Any = SimpleNamespace(
+            headers={
+                "authorization": ag4_hdrs["Authorization"],
+                "x-device-fingerprint": "4d" * 32,
+            }
+        )
+        assert _authenticate_agent_ws(fake_ws, db, dev4_id) is None
+    finally:
+        db_gen.close()

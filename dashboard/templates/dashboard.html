@@ -635,7 +635,16 @@
             if (token) {
                 headers.Authorization = 'Bearer ' + token;
             }
-            await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'include', headers });
+            try {
+                const res = await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'include', headers });
+                if (!res.ok && res.status !== 401) {
+                    showToast('Đăng xuất thất bại (HTTP ' + res.status + '). Vui lòng thử lại.', 'error');
+                    return;
+                }
+            } catch (_err) {
+                showToast('Không thể kết nối máy chủ khi đăng xuất.', 'error');
+                return;
+            }
             sessionStorage.removeItem(TOKEN_KEY);
             if (wsClient) {
                 wsClient.disconnect();

@@ -251,9 +251,21 @@ def _is_internal_proxy_ip(ip_str: str) -> bool:
     return any(addr in net for net in _INTERNAL_PROXY_NETS)
 
 
+def _is_trusted_proxy_peer(request: HTTPConnection) -> bool:
+    """Chỉ tin cậy header Proxy từ mạng nội bộ tin cậy hoặc TestClient."""
+    client = getattr(request, "client", None)
+    if not settings.TRUST_PROXY_HEADERS or client is None:
+        return False
+    raw_host = (getattr(client, "host", None) or "").strip()
+    if raw_host == "testclient":
+        return True
+    peer_ip = _parse_ip_candidate(raw_host)
+    return peer_ip is not None and _is_internal_proxy_ip(peer_ip)
+
+
 def extract_client_ip(request: HTTPConnection) -> str:
     """Lấy IP thực sau Reverse Proxy (ưu tiên X-Real-IP, chống giả mạo XFF)."""
-    if settings.TRUST_PROXY_HEADERS:
+    if _is_trusted_proxy_peer(request):
         real_ip = request.headers.get("x-real-ip", "")
         if real_ip:
             parsed_real = _parse_ip_candidate(real_ip)
@@ -285,7 +297,7 @@ def is_https_request(request: HTTPConnection | None) -> bool:
     """Xác định request hiện tại có đi qua HTTPS (trực tiếp hoặc Proxy)."""
     if request is None:
         return False
-    if settings.TRUST_PROXY_HEADERS:
+    if _is_trusted_proxy_peer(request):
         forwarded_proto = (
             request.headers.get("x-forwarded-proto", "")
             .split(",")[0]
@@ -339,7 +351,7 @@ def is_same_origin_request(request: HTTPConnection) -> bool:
 
     scheme = "https" if is_https_request(request) else "http"
     host = ""
-    if settings.TRUST_PROXY_HEADERS:
+    if _is_trusted_proxy_peer(request):
         host = (
             request.headers.get("x-forwarded-host", "")
             .split(",")[0]

@@ -104,10 +104,12 @@ class LoginRateLimiter:
         ip_max_attempts: int = settings.AUTH_IP_MAX_FAILED_ATTEMPTS,
         clock: Callable[[], float] = time.monotonic,
         on_clear: Callable[[], None] | None = None,
+        max_tracked_keys: int = 10_000,
     ) -> None:
         self.max_attempts = max_attempts
         self.lockout_seconds = lockout_seconds
         self.ip_max_attempts = ip_max_attempts
+        self.max_tracked_keys = max(1, int(max_tracked_keys))
         self._clock = clock
         self._on_clear = on_clear
         self._attempts: dict[str, _AttemptState] = {}
@@ -170,13 +172,41 @@ class LoginRateLimiter:
         )
         return locked, remaining
 
+    def _prune_expired_and_cap_locked(
+        self,
+        bucket: dict[str, _AttemptState],
+        key: str,
+        now: float,
+        *,
+        is_ip_bucket: bool = False,
+    ) -> None:
+        expired = [
+            k
+            for k, st in bucket.items()
+            if st.locked_until is not None and st.locked_until <= now
+        ]
+        for k in expired:
+            del bucket[k]
+            if is_ip_bucket:
+                self._ip_failed_emails.pop(k, None)
+        while key not in bucket and len(bucket) >= self.max_tracked_keys:
+            oldest = next(iter(bucket))
+            del bucket[oldest]
+            if is_ip_bucket:
+                self._ip_failed_emails.pop(oldest, None)
+
     def _record_bucket_failure_locked(
         self,
         bucket: dict[str, _AttemptState],
         key: str,
         limit: int,
         now: float,
+        *,
+        is_ip_bucket: bool = False,
     ) -> tuple[int, bool]:
+        self._prune_expired_and_cap_locked(
+            bucket, key, now, is_ip_bucket=is_ip_bucket
+        )
         state = bucket.get(key)
         if state is None:
             state = _AttemptState()
@@ -206,7 +236,11 @@ class LoginRateLimiter:
                     email_key
                 )
                 _, ip_locked = self._record_bucket_failure_locked(
-                    self._ip_attempts, ip_key, self.ip_max_attempts, now
+                    self._ip_attempts,
+                    ip_key,
+                    self.ip_max_attempts,
+                    now,
+                    is_ip_bucket=True,
                 )
             return failures, (email_locked or ip_locked)
 
@@ -264,44 +298,41 @@ def record_audit_log(
     return entry
 
 
+def _raise_child_forbidden(
+    message: str = "Không tìm thấy hồ sơ trẻ thuộc quyền quản lý của bạn.",
+) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail={
+            "error_code": "CHILD_PROFILE_NOT_FOUND",
+            "message": message,
+        },
+    )
+
+
 def get_owned_child_or_403(
     db: Session, child_id: int, parent_id: User | int
 ) -> Child:
-    """Truy vấn hồ sơ trẻ theo quyền sở hữu 3 vai trò để chống IDOR."""
-    query = db.query(Child).filter(Child.id == child_id)
+    """Kiểm tra quyền quản lý hồ sơ trẻ (chỉ parent sở hữu hoặc admin)."""
     actor = (
         parent_id
         if isinstance(parent_id, User)
         else db.query(User).filter(User.id == parent_id).first()
     )
-    if actor is None or actor.role == USER_ROLE_PARENT:
-        owner_id = parent_id.id if isinstance(parent_id, User) else parent_id
-        query = query.filter(Child.parent_id == owner_id)
-    elif actor.role == USER_ROLE_CHILD_VIEW:
-        if (
-            isinstance(parent_id, User)
-            or actor.linked_child_id != child_id
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail={
-                    "error_code": "CHILD_PROFILE_NOT_FOUND",
-                    "message": (
-                        "Không tìm thấy hồ sơ trẻ thuộc quyền quản lý."
-                    ),
-                },
-            )
-    child = query.first()
-    if child is None:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={
-                "error_code": "CHILD_PROFILE_NOT_FOUND",
-                "message": (
-                    "Không tìm thấy hồ sơ trẻ thuộc quyền quản lý của bạn."
-                ),
-            },
+    if actor is None:
+        raise _raise_child_forbidden()
+    if actor.role == USER_ROLE_ADMIN:
+        child = db.query(Child).filter(Child.id == child_id).first()
+    elif actor.role == USER_ROLE_PARENT:
+        child = (
+            db.query(Child)
+            .filter(Child.id == child_id, Child.parent_id == actor.id)
+            .first()
         )
+    else:
+        raise _raise_child_forbidden()
+    if child is None:
+        raise _raise_child_forbidden()
     return child
 
 
@@ -314,20 +345,25 @@ def authorize_child_read_or_403(
     user, device = actor
     if device is not None:
         if device.child_id != child_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail={
-                    "error_code": "CHILD_PROFILE_NOT_FOUND",
-                    "message": (
-                        "Thiết bị không có quyền truy cập hồ sơ trẻ khác."
-                    ),
-                },
+            raise _raise_child_forbidden(
+                "Thiết bị không có quyền truy cập hồ sơ trẻ khác."
             )
         child = db.query(Child).filter(Child.id == child_id).first()
-        assert child is not None
+        if child is None:
+            raise _raise_child_forbidden()
         return child
-    assert user is not None
-    return get_owned_child_or_403(db, child_id, user.id)
+    if user is None:
+        raise _raise_child_forbidden()
+    if user.role == USER_ROLE_CHILD_VIEW:
+        if user.linked_child_id != child_id:
+            raise _raise_child_forbidden(
+                "Không tìm thấy hồ sơ trẻ thuộc quyền quản lý."
+            )
+        child = db.query(Child).filter(Child.id == child_id).first()
+        if child is None:
+            raise _raise_child_forbidden()
+        return child
+    return get_owned_child_or_403(db, child_id, user)
 
 
 def _create_parent_session(db: Session, user_id: int) -> AuthSession:
@@ -348,6 +384,8 @@ def _revoke_jti(
     db: Session, jti: str | None, expires_at: datetime | None = None
 ) -> None:
     if not jti:
+        return
+    if any(isinstance(obj, RevokedToken) and obj.jti == jti for obj in db.new):
         return
     exists = db.query(RevokedToken.id).filter(RevokedToken.jti == jti).first()
     if exists is not None:
@@ -952,7 +990,7 @@ def refresh_tokens(
 
 
 @router.post("/logout")
-def logout_parent(
+async def logout_parent(
     request: Request,
     response: Response,
     db: Annotated[Session, Depends(get_db)],
@@ -979,6 +1017,7 @@ def logout_parent(
     actor_id: int | None = None
     actor_email: str = ""
     revoked_sids: set[str] = set()
+    seen_jtis: set[str] = set()
 
     for tok in tokens:
         try:
@@ -986,15 +1025,15 @@ def logout_parent(
         except TokenError:
             continue
         jti = claims.get("jti")
-        raw_exp = claims.get("exp")
-        exp_dt = (
-            datetime.fromtimestamp(int(raw_exp), tz=UTC)
-            if isinstance(raw_exp, (int, float))
-            else None
-        )
-        _revoke_jti(
-            db, jti if isinstance(jti, str) else None, exp_dt
-        )
+        if isinstance(jti, str) and jti and jti not in seen_jtis:
+            seen_jtis.add(jti)
+            raw_exp = claims.get("exp")
+            exp_dt = (
+                datetime.fromtimestamp(int(raw_exp), tz=UTC)
+                if isinstance(raw_exp, (int, float))
+                else None
+            )
+            _revoke_jti(db, jti, exp_dt)
         sid = claims.get("sid")
         if isinstance(sid, str) and sid and sid not in revoked_sids:
             revoked_sids.add(sid)
@@ -1019,6 +1058,12 @@ def logout_parent(
         )
     db.commit()
     _clear_auth_cookies(response, secure=resolve_cookie_secure(request))
+    if revoked_sids or seen_jtis:
+        from server.app.api.v1.ws import manager
+
+        await manager.close_revoked_dashboards(
+            sids=revoked_sids, jtis=seen_jtis
+        )
     return {"message": "Đăng xuất thành công."}
 
 

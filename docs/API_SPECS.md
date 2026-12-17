@@ -197,7 +197,7 @@ Tuân thủ Điều 19 Nghị định 13/2023/NĐ-CP.
   * Lưu `ChildRequest` trạng thái `"pending"`, ghi `audit_logs` (`CREATE_CHILD_REQUEST`) và đẩy ngay sự kiện WebSocket `CHILD_REQUEST_CREATED` tới bảng điều khiển của phụ huynh sở hữu.
 * `GET /api/v1/requests` (`?child_id=&status=&limit=50&offset=0`): Truy xuất danh sách yêu cầu theo quyền sở hữu 3 vai trò và thiết bị (chặn IDOR `403`).
 * `POST /api/v1/requests/{request_id}/resolve` (`200 OK`, chỉ `parent` sở hữu hoặc `admin` + CSRF):
-  * Body `ChildRequestResolveRequest`: `{"decision": "approved" | "rejected", "parent_response": "...", "granted_minutes": 20}` (hỗ trợ bí danh `"status"` thay cho `"decision"`). Trả `409 REQUEST_ALREADY_RESOLVED` nếu yêu cầu không còn ở trạng thái `pending`.
+  * Body `ChildRequestResolveRequest`: `{"decision": "approved" | "rejected", "parent_response": "...", "granted_minutes": 20}` (hỗ trợ bí danh `"status"` thay cho `"decision"`). Trả `409 REQUEST_ALREADY_RESOLVED` nếu yêu cầu không còn ở trạng thái `pending`. Lưu `granted_minutes` vào `child_requests` và trả về trong `ChildRequestResponse`.
   * Khi `"approved"`:
     * Với `more_time`: đẩy lệnh WebSocket `EMERGENCY_COMMAND` (`action: "GRANT_TIME"`, `params: {"minutes", "extra_minutes", "request_id", "command_id"}`) xuống các Agent đang kết nối của trẻ.
     * Với `unblock` tên miền FQDN: tự động mở quyền `access_mode="allow"` trong `domain_rules` cho `child_id`, tăng `Policy.version` kèm chữ ký HMAC mới và đẩy `EMERGENCY_COMMAND` (`action: "SYNC_POLICY"`).
@@ -357,4 +357,4 @@ sequenceDiagram
 | `POST /events/batch` | `200 OK` | `DUPLICATE_BATCH_IGNORED` | Trùng `idempotency_key`; không ghi trùng sự kiện vào CSDL. |
 | API ghi/Dashboard (`child-view`) | `403 Forbidden` | `INSUFFICIENT_ROLE` | Tài khoản `child-view` bị cấm sửa cấu hình hoặc duyệt yêu cầu. |
 | `POST /requests/{id}/resolve` | `409 Conflict` | `REQUEST_ALREADY_RESOLVED` | Yêu cầu NT3 đã được phụ huynh phê duyệt hoặc từ chối trước đó. |
-| `GET /audit`, `GET /requests` | `403 Forbidden` | `CHILD_PROFILE_NOT_FOUND` / `FORBIDDEN_AUDIT_LOG` | Cố truy cập nhật ký hoặc yêu cầu của gia đình/trẻ khác (IDOR). |
+| `GET /audit`, `GET /requests` | `403 Forbidden` | `CHILD_PROFILE_NOT_FOUND` | Cố truy cập nhật ký hoặc yêu cầu của gia đình/trẻ khác (IDOR). |

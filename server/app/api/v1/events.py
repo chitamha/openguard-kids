@@ -19,6 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from server.app.api.v1.auth import (
+    authorize_child_read_or_403,
     get_current_actor,
     get_current_device,
     get_current_parent,
@@ -166,21 +167,7 @@ def get_child_events_summary(
     event_type: Annotated[str | None, Query(max_length=50)] = None,
 ) -> ChildEventsSummaryResponse:
     """Xem thống kê và nhật ký sự kiện NT2 của trẻ (cho phụ huynh/trẻ)."""
-    parent_user, device = actor
-    if device is not None:
-        if device.child_id != child_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail={
-                    "error_code": "CHILD_PROFILE_NOT_FOUND",
-                    "message": (
-                        "Thiết bị không có quyền xem dữ liệu trẻ khác."
-                    ),
-                },
-            )
-    else:
-        assert parent_user is not None
-        get_owned_child_or_403(db, child_id, parent_user.id)
+    authorize_child_read_or_403(db, child_id, actor)
 
     base_query = db.query(Event).filter(Event.child_id == child_id)
     if event_type is not None:
@@ -283,6 +270,9 @@ async def erase_child_data(
     await _notify_agents_purge_queue(
         active_dev_ids, delete_profile=delete_profile
     )
+    if delete_profile:
+        for dev_id in active_dev_ids:
+            await manager.close_device_sockets(dev_id)
     return EraseChildDataResponse(
         message="Đã xóa vĩnh viễn toàn bộ dữ liệu hoạt động của con.",
         child_id=child_id,

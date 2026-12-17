@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -25,16 +26,19 @@ from server.app.api.v1.auth import (
     CSRF_COOKIE_NAME,
     CSRF_HEADER_NAME,
     LoginRateLimiter,
+    _revoke_jti,
     login_rate_limiter,
 )
-from server.app.core.config import settings
+from server.app.core.config import Settings, settings
 from server.app.core.security import (
     InvalidTokenError,
     TokenExpiredError,
     create_access_token,
     create_refresh_token,
     decode_token,
+    extract_client_ip,
     hash_password,
+    is_https_request,
     is_same_origin_request,
     resolve_cookie_secure,
     verify_password,
@@ -42,7 +46,7 @@ from server.app.core.security import (
 from server.app.db.base import Base
 from server.app.db.session import get_db, set_sqlite_pragma
 from server.app.main import app
-from server.app.models.auth_session import AuthSession
+from server.app.models.auth_session import AuthSession, RevokedToken
 from server.app.models.user import User
 from server.app.schemas.auth import LoginRequest, RegisterRequest
 
@@ -825,3 +829,127 @@ def test_csrf_protection_and_auto_cookie_secure(
         assert https_proxy_login.status_code == 200
         for hdr in https_proxy_login.headers.get_list("set-cookie"):
             assert "; secure" in hdr.lower()
+
+
+def test_logout_bearer_plus_cookie_and_duplicate_jti(
+    auth_client: TestClient,
+) -> None:
+    """Logout gửi kèm Bearer + Cookie không lỗi 500 IntegrityError."""
+    _, login_res = _register_and_login(
+        auth_client, email="dual.logout@example.com"
+    )
+    access_token = login_res.json()["access_token"]
+    csrf_token = auth_client.cookies.get(CSRF_COOKIE_NAME) or ""
+    assert csrf_token
+
+    res = auth_client.post(
+        "/api/v1/auth/logout",
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            CSRF_HEADER_NAME: csrf_token,
+        },
+    )
+    assert res.status_code == 200
+    assert (
+        auth_client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {access_token}"},
+        ).status_code
+        == 401
+    )
+
+    db_gen = app.dependency_overrides[get_db]()
+    db: Session = next(db_gen)
+    try:
+        _revoke_jti(db, None)
+        _revoke_jti(db, "dup-pending-jti")
+        _revoke_jti(db, "dup-pending-jti")
+        db.commit()
+        assert (
+            db.query(RevokedToken)
+            .filter(RevokedToken.jti == "dup-pending-jti")
+            .count()
+            == 1
+        )
+    finally:
+        db_gen.close()
+
+
+def test_config_rejects_placeholder_secret_and_proxy_spoofing() -> None:
+    """Chặn SECRET_KEY CHANGE_ME_* và chặn giả mạo header Proxy."""
+    with pytest.raises(ValidationError, match="strong random"):
+        Settings(SECRET_KEY="CHANGE_ME_dev_only_secret_12345")
+
+    public_req: Any = SimpleNamespace(
+        client=SimpleNamespace(host="198.51.100.50"),
+        headers={
+            "x-real-ip": "10.0.0.1",
+            "x-forwarded-for": "10.0.0.2",
+            "x-forwarded-proto": "https",
+            "x-forwarded-host": "evil.example",
+            "host": "app.local",
+            "origin": "https://evil.example",
+        },
+        url=SimpleNamespace(scheme="http", netloc="app.local"),
+    )
+    assert extract_client_ip(public_req) == "198.51.100.50"
+    assert is_https_request(public_req) is False
+    assert is_same_origin_request(public_req) is False
+
+    public_same_origin: Any = SimpleNamespace(
+        client=SimpleNamespace(host="198.51.100.50"),
+        headers={
+            "x-forwarded-proto": "https",
+            "x-forwarded-host": "evil.example",
+            "host": "app.local",
+            "origin": "http://app.local",
+        },
+        url=SimpleNamespace(scheme="http", netloc="app.local"),
+    )
+    assert is_same_origin_request(public_same_origin) is True
+
+    proxy_blank_proto: Any = SimpleNamespace(
+        client=SimpleNamespace(host="127.0.0.1"),
+        headers={
+            "x-forwarded-proto": "   ",
+            "x-forwarded-host": "proxy.local",
+            "origin": "http://proxy.local",
+        },
+        url=SimpleNamespace(scheme="http", netloc="fallback.local"),
+    )
+    assert is_https_request(proxy_blank_proto) is False
+    assert is_same_origin_request(proxy_blank_proto) is True
+
+    no_host_req: Any = SimpleNamespace(
+        client=None,
+        headers={"origin": "http://onlyurl.local"},
+        url=SimpleNamespace(scheme="http", netloc="onlyurl.local"),
+    )
+    assert is_same_origin_request(no_host_req) is True
+
+
+def test_rate_limiter_pruning_and_memory_cap() -> None:
+    """Dọn khóa quá hạn và giới hạn số key trong LoginRateLimiter."""
+    clock_now = {"t": 100.0}
+    lim = LoginRateLimiter(
+        max_attempts=2,
+        lockout_seconds=60,
+        ip_max_attempts=2,
+        clock=lambda: clock_now["t"],
+        max_tracked_keys=2,
+    )
+    for _ in range(2):
+        lim.record_failure("exp1@ogk.vn", ip_address="1.1.1.1")
+        lim.record_failure("exp2@ogk.vn", ip_address="2.2.2.2")
+
+    clock_now["t"] = 200.0
+    lim.record_failure("new1@ogk.vn", ip_address="3.3.3.3")
+    assert "exp1@ogk.vn" not in lim._attempts
+    assert "1.1.1.1" not in lim._ip_attempts
+
+    lim.record_failure("new2@ogk.vn", ip_address="4.4.4.4")
+    lim.record_failure("new3@ogk.vn", ip_address="5.5.5.5")
+    assert len(lim._attempts) == 2
+    assert len(lim._ip_attempts) == 2
+    assert "new1@ogk.vn" not in lim._attempts
+    assert "3.3.3.3" not in lim._ip_attempts

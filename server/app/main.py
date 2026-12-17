@@ -50,6 +50,7 @@ from server.app.core.security import (
 from server.app.db.base import Base
 from server.app.db.session import (
     engine,
+    ensure_child_requests_schema_migration,
     ensure_domain_rules_migration,
     ensure_users_schema_migration,
     get_db,
@@ -63,6 +64,7 @@ STATIC_DIR = DASHBOARD_DIR / "static"
 Base.metadata.create_all(bind=engine)
 ensure_domain_rules_migration(engine)
 ensure_users_schema_migration(engine)
+ensure_child_requests_schema_migration(engine)
 
 
 @asynccontextmanager
@@ -322,6 +324,6 @@ if __name__ == "__main__":
         host=settings.HOST,
         port=settings.PORT,
         proxy_headers=settings.TRUST_PROXY_HEADERS,
-        forwarded_allow_ips="*",
+        forwarded_allow_ips=settings.FORWARDED_ALLOW_IPS,
         **build_uvicorn_tls_kwargs(settings),
     )

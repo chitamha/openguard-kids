@@ -15,8 +15,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from server.app.api.v1.auth import (
+    authorize_child_read_or_403,
     get_current_actor,
     get_current_parent,
+    get_current_user,
     get_owned_child_or_403,
     record_audit_log,
 )
@@ -38,6 +40,7 @@ from server.app.models.child import Child
 from server.app.models.device import Device
 from server.app.models.policy import Policy
 from server.app.models.user import User
+from server.app.schemas.auth import USER_ROLE_ADMIN, USER_ROLE_CHILD_VIEW
 from server.app.schemas.policy import (
     TOTAL_SCHEDULE_BITS,
     AuditLogResponse,
@@ -251,27 +254,29 @@ def create_child_profile(
 
 @router.get("/children", response_model=list[ChildResponse])
 def list_child_profiles(
-    current_user: Annotated[User, Depends(get_current_parent)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> list[ChildResponse]:
-    """Liệt kê danh sách hồ sơ trẻ thuộc quyền quản lý của phụ huynh."""
-    children = (
-        db.query(Child)
-        .filter(Child.parent_id == current_user.id)
-        .order_by(Child.id.asc())
-        .all()
-    )
+    """Liệt kê hồ sơ trẻ theo 3 vai trò (parent/child-view/admin)."""
+    query = db.query(Child)
+    if current_user.role == USER_ROLE_CHILD_VIEW:
+        if current_user.linked_child_id is None:
+            return []
+        query = query.filter(Child.id == current_user.linked_child_id)
+    elif current_user.role != USER_ROLE_ADMIN:
+        query = query.filter(Child.parent_id == current_user.id)
+    children = query.order_by(Child.id.asc()).all()
     return [ChildResponse.model_validate(c) for c in children]
 
 
 @router.get("/children/{child_id}", response_model=ChildResponse)
 def get_child_profile(
     child_id: int,
-    current_user: Annotated[User, Depends(get_current_parent)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> ChildResponse:
     """Lấy chi tiết một hồ sơ trẻ (chống IDOR ở tầng DB)."""
-    child = get_owned_child_or_403(db, child_id, current_user.id)
+    child = authorize_child_read_or_403(db, child_id, (current_user, None))
     return ChildResponse.model_validate(child)
 
 
@@ -309,7 +314,7 @@ def update_child_profile(
 
 
 @router.delete("/children/{child_id}")
-def delete_child_profile(
+async def delete_child_profile(
     child_id: int,
     request: Request,
     current_user: Annotated[User, Depends(get_current_parent)],
@@ -317,6 +322,12 @@ def delete_child_profile(
 ) -> dict[str, Any]:
     """Xóa hồ sơ trẻ (chống IDOR) và ghi nhật ký audit_logs."""
     child = get_owned_child_or_403(db, child_id, current_user.id)
+    device_ids = [
+        str(row[0])
+        for row in db.query(Device.device_id)
+        .filter(Device.child_id == child.id)
+        .all()
+    ]
     old_data = {"name": child.name, "age": child.age}
     record_audit_log(
         db,
@@ -329,6 +340,8 @@ def delete_child_profile(
     )
     db.delete(child)
     db.commit()
+    for dev_id in device_ids:
+        await manager.close_device_sockets(dev_id)
     return {"message": "Đã xóa hồ sơ trẻ.", "child_id": child_id}
 
 
@@ -356,6 +369,18 @@ def get_current_policy(
         target_child_id = device.child_id
     else:
         assert parent_user is not None
+        if child_id is None and parent_user.role == USER_ROLE_CHILD_VIEW:
+            if parent_user.linked_child_id is None:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={
+                        "error_code": "CHILD_PROFILE_NOT_FOUND",
+                        "message": (
+                            "Không tìm thấy hồ sơ trẻ thuộc quyền quản lý."
+                        ),
+                    },
+                )
+            child_id = parent_user.linked_child_id
         if child_id is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -364,7 +389,7 @@ def get_current_policy(
                     "message": "Cần truyền tham số child_id.",
                 },
             )
-        get_owned_child_or_403(db, child_id, parent_user.id)
+        authorize_child_read_or_403(db, child_id, actor)
         target_child_id = child_id
 
     policy = ensure_latest_policy(db, target_child_id)
@@ -374,11 +399,11 @@ def get_current_policy(
 @router.get("/{child_id}", response_model=PolicyResponse)
 def get_child_policy(
     child_id: int,
-    current_user: Annotated[User, Depends(get_current_parent)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> PolicyResponse:
     """Lấy chính sách hiện tại của hồ sơ trẻ (chống IDOR)."""
-    get_owned_child_or_403(db, child_id, current_user.id)
+    authorize_child_read_or_403(db, child_id, (current_user, None))
     policy = ensure_latest_policy(db, child_id)
     return _verify_and_build_policy_response(db, policy)
 
@@ -481,21 +506,7 @@ def get_child_audit_logs(
     db: Annotated[Session, Depends(get_db)],
 ) -> list[AuditLogResponse]:
     """Lấy lịch sử thay đổi luật theo NT5 cho phụ huynh hoặc trẻ của hồ sơ."""
-    parent_user, device = actor
-    if device is not None:
-        if device.child_id != child_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail={
-                    "error_code": "CHILD_PROFILE_NOT_FOUND",
-                    "message": (
-                        "Thiết bị không có quyền xem nhật ký trẻ khác."
-                    ),
-                },
-            )
-    else:
-        assert parent_user is not None
-        get_owned_child_or_403(db, child_id, parent_user.id)
+    authorize_child_read_or_403(db, child_id, actor)
 
     logs = (
         db.query(AuditLog)

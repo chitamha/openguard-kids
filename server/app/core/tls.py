@@ -10,7 +10,7 @@ import hashlib
 import ipaddress
 import json
 import ssl
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -75,6 +75,7 @@ def generate_local_lab_ca_bundle(
     ca_name = x509.Name(
         [x509.NameAttribute(NameOID.COMMON_NAME, "OpenGuard Local Root CA")]
     )
+    ca_ski = x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key())
     ca_cert = (
         x509.CertificateBuilder()
         .subject_name(ca_name)
@@ -85,6 +86,27 @@ def generate_local_lab_ca_bundle(
         .not_valid_after(now + timedelta(days=3650))
         .add_extension(
             x509.BasicConstraints(ca=True, path_length=0), critical=True
+        )
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=False,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=True,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(ca_ski, critical=False)
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(
+                ca_ski
+            ),
+            critical=False,
         )
         .sign(ca_key, hashes.SHA256())
     )
@@ -105,7 +127,31 @@ def generate_local_lab_ca_bundle(
             x509.BasicConstraints(ca=False, path_length=None), critical=True
         )
         .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=True,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=False,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(
             x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
+            critical=False,
+        )
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(leaf_key.public_key()),
+            critical=False,
+        )
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(
+                ca_ski
+            ),
             critical=False,
         )
         .add_extension(san_ext, critical=False)
@@ -156,11 +202,26 @@ def build_uvicorn_tls_kwargs(cfg: Settings | None = None) -> dict[str, Any]:
         if path_str is not None and not Path(path_str).is_file():
             raise FileNotFoundError(f"Không tìm thấy tệp TLS: {path_str}")
 
+    min_tls_version = (
+        ssl.TLSVersion.TLSv1_3
+        if active_cfg.TLS_MIN_VERSION == "TLSv1.3"
+        else ssl.TLSVersion.TLSv1_2
+    )
+
+    def _ssl_context_factory(
+        _config: Any,
+        default_factory: Callable[[], ssl.SSLContext],
+    ) -> ssl.SSLContext:
+        ctx = default_factory()
+        ctx.minimum_version = min_tls_version
+        return ctx
+
     kwargs: dict[str, Any] = {
         "ssl_certfile": certfile,
         "ssl_keyfile": keyfile,
         "ssl_version": ssl.PROTOCOL_TLS_SERVER,
         "ssl_ciphers": DEFAULT_TLS_CIPHERS,
+        "ssl_context_factory": _ssl_context_factory,
     }
     if active_cfg.SSL_CA_CERTS is not None:
         kwargs["ssl_ca_certs"] = active_cfg.SSL_CA_CERTS
