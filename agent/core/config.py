@@ -14,6 +14,7 @@ Tuân thủ:
 from __future__ import annotations
 
 import base64
+import binascii
 import ctypes
 from dataclasses import dataclass
 from datetime import timedelta, timezone
@@ -38,11 +39,30 @@ ENV_FAIL_MODE: str = "OGK_FAIL_MODE"
 ENV_OFFLINE_MAX_DAYS: str = "OGK_OFFLINE_MAX_DAYS"
 ENV_POLICY_TZ_OFFSET: str = "OGK_POLICY_TZ_OFFSET"
 ENV_MASTER_KEY: str = "OGK_MASTER_KEY"
+ENV_SERVER_SPKI_PIN: str = "OGK_SERVER_SPKI_PIN"
+ENV_TLS_SPKI_PINS: str = "OGK_TLS_SPKI_PINS"
+ENV_CA_BUNDLE: str = "OGK_CA_BUNDLE"
+ENV_TLS_PIN_MODE: str = "OGK_TLS_PIN_MODE"
+ENV_VERIFY_TLS: str = "OGK_VERIFY_TLS"
 
 DEFAULT_SERVER_URL: str = "http://127.0.0.1:8000"
 DEFAULT_OFFLINE_MAX_DAYS: int = 7
 DEFAULT_POLICY_TZ_OFFSET_HOURS: int = 7
+DEFAULT_TLS_PIN_MODE: str = "ca_or_peer"
 VALID_FAIL_MODES: tuple[str, ...] = ("fail_open", "fail_closed")
+VALID_TLS_PIN_MODES: tuple[str, ...] = ("ca_or_peer", "strict_peer")
+FAIL_MODE_RATIONALE: dict[str, str] = {
+    "fail_open": (
+        "Sau khi quá hạn offline_max_days, giữ nguyên chính sách đệm gần nhất "
+        "và báo cảnh báo cho trẻ/phụ huynh để không làm gián đoạn việc học "
+        "khi máy tính mất mạng dài ngày hoặc Server bảo trì."
+    ),
+    "fail_closed": (
+        "Sau khi quá hạn offline_max_days (hoặc chưa có chính sách đệm), "
+        "tự động khóa màn hình để ngăn trẻ cố tình ngắt mạng nhằm vô hiệu "
+        "hóa cập nhật luật mới."
+    ),
+}
 
 CRYPTPROTECT_UI_FORBIDDEN: int = 0x01
 CRYPTPROTECT_LOCAL_MACHINE: int = 0x04
@@ -51,6 +71,10 @@ AESGCM_DPAPI_PREFIX: str = "aesgcm_dpapi:"
 AESGCM_ENV_PREFIX: str = "aesgcm_env:"
 _AES_KEY_BYTES: int = 32
 _AES_NONCE_BYTES: int = 12
+_SECONDS_PER_DAY: float = 86_400.0
+_HEX_CHARS: frozenset[str] = frozenset("0123456789abcdef")
+_TRUE_STRINGS: frozenset[str] = frozenset({"1", "true", "yes", "on"})
+_FALSE_STRINGS: frozenset[str] = frozenset({"0", "false", "no", "off"})
 
 
 class DATA_BLOB(ctypes.Structure):
@@ -192,6 +216,56 @@ def _coerce_int_option(raw: Any, field_name: str) -> int:
     return int(raw)
 
 
+def _coerce_bool_option(raw: Any, field_name: str) -> bool:
+    """Chuyển đổi cấu hình boolean từ JSON/ENV an toàn."""
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        cleaned = raw.strip().lower()
+        if cleaned in _TRUE_STRINGS:
+            return True
+        if cleaned in _FALSE_STRINGS:
+            return False
+    raise ValueError(f"{field_name} must be a boolean.")
+
+
+def normalize_spki_pin_value(raw: str) -> str:
+    """Chuẩn hóa SPKI pin SHA-256 về dạng RFC 7469 'sha256/<base64>'."""
+    cleaned = raw.strip()
+    if cleaned.lower().startswith("sha256/"):
+        b64_part = cleaned[7:].strip()
+        try:
+            decoded = base64.b64decode(b64_part, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError(f"Invalid base64 SPKI pin: {raw!r}") from exc
+        if len(decoded) != _AES_KEY_BYTES:
+            raise ValueError("SPKI SHA-256 pin must decode to 32 bytes.")
+        return "sha256/" + base64.b64encode(decoded).decode("ascii")
+
+    hex_part = (
+        cleaned[7:].strip()
+        if cleaned.lower().startswith("sha256:")
+        else cleaned
+    )
+    hex_lower = hex_part.lower()
+    if len(hex_lower) == 64 and all(ch in _HEX_CHARS for ch in hex_lower):
+        digest = bytes.fromhex(hex_lower)
+        return "sha256/" + base64.b64encode(digest).decode("ascii")
+    raise ValueError(f"Unsupported SPKI SHA-256 pin format: {raw!r}")
+
+
+def parse_spki_pins(raw: str | None) -> tuple[str, ...]:
+    """Tách, chuẩn hóa và khử trùng chuỗi SPKI pin ngăn cách dấu phẩy."""
+    if raw is None:
+        return ()
+    normalized = [
+        normalize_spki_pin_value(part)
+        for part in str(raw).split(",")
+        if part.strip()
+    ]
+    return tuple(dict.fromkeys(normalized))
+
+
 def _parse_master_key(raw: str) -> bytes:
     """Giải mã khóa AES-256 (32 byte) từ chuỗi hex 64 ký tự hoặc Base64."""
     cleaned = raw.strip()
@@ -283,9 +357,13 @@ class AgentConfig:
     fail_mode: str = "fail_open"
     offline_max_days: int = DEFAULT_OFFLINE_MAX_DAYS
     policy_timezone_offset_hours: int = DEFAULT_POLICY_TZ_OFFSET_HOURS
+    server_spki_pin: str | None = None
+    ca_bundle_path: str | None = None
+    tls_pin_mode: str = DEFAULT_TLS_PIN_MODE
+    verify_tls: bool = True
 
     def __post_init__(self) -> None:
-        """Chuẩn hóa URL máy chủ, fail_mode, offline_max_days và múi giờ."""
+        """Chuẩn hóa URL máy chủ, fail_mode, offline_max_days và TLS pin."""
         self.server_url = normalize_server_url(self.server_url)
         mode = self.fail_mode.strip().lower()
         if mode not in VALID_FAIL_MODES:
@@ -311,10 +389,68 @@ class AgentConfig:
             )
         self.policy_timezone_offset_hours = tz_hours
 
+        pins = parse_spki_pins(self.server_spki_pin)
+        self.server_spki_pin = ",".join(pins) if pins else None
+
+        if self.ca_bundle_path is not None:
+            cleaned_ca = self.ca_bundle_path.strip()
+            self.ca_bundle_path = cleaned_ca or None
+
+        pin_mode = self.tls_pin_mode.strip().lower()
+        if pin_mode not in VALID_TLS_PIN_MODES:
+            raise ValueError(
+                f"tls_pin_mode must be one of {VALID_TLS_PIN_MODES}."
+            )
+        self.tls_pin_mode = pin_mode
+        self.verify_tls = _coerce_bool_option(self.verify_tls, "verify_tls")
+
     @property
     def policy_timezone(self) -> timezone:
         """Trả về múi giờ cố định áp dụng cho ScheduleMatrix (chống lách)."""
         return timezone(timedelta(hours=self.policy_timezone_offset_hours))
+
+    @property
+    def server_spki_pins(self) -> tuple[str, ...]:
+        """Trả về tuple các pin SPKI SHA-256 đã chuẩn hóa."""
+        return parse_spki_pins(self.server_spki_pin)
+
+    @property
+    def fail_mode_rationale(self) -> str:
+        """Trả về lý giải bảo mật của chính sách hết hạn offline hiện hành."""
+        return FAIL_MODE_RATIONALE[self.fail_mode]
+
+    @property
+    def has_tls_pinning_settings(self) -> bool:
+        """True nếu config khai báo rõ CA/SPKI/mode hoặc tắt verify_tls."""
+        return (
+            not self.verify_tls
+            or bool(self.server_spki_pin)
+            or bool(self.ca_bundle_path)
+            or self.tls_pin_mode != DEFAULT_TLS_PIN_MODE
+        )
+
+    def is_offline_policy_expired(
+        self,
+        last_online_utc: float | None,
+        now_utc: float,
+    ) -> bool:
+        """Kiểm tra chính sách đệm đã quá offline_max_days hay chưa."""
+        if last_online_utc is None:
+            return False
+        max_offline_sec = float(self.offline_max_days) * _SECONDS_PER_DAY
+        return (float(now_utc) - float(last_online_utc)) > max_offline_sec
+
+    def to_tls_env_overrides(self) -> dict[str, str]:
+        """Xuất dict biến môi trường OGK_* tương thích tls_pinning.py."""
+        env_map: dict[str, str] = {
+            ENV_VERIFY_TLS: "true" if self.verify_tls else "false",
+            ENV_TLS_PIN_MODE: self.tls_pin_mode,
+        }
+        if self.ca_bundle_path:
+            env_map[ENV_CA_BUNDLE] = self.ca_bundle_path
+        if self.server_spki_pin:
+            env_map[ENV_TLS_SPKI_PINS] = self.server_spki_pin
+        return env_map
 
     @property
     def api_base_url(self) -> str:
@@ -535,6 +671,43 @@ class AgentConfigManager:
             tz_raw, "policy_timezone_offset_hours"
         )
 
+        env_spki = (
+            (
+                self._env.get(ENV_SERVER_SPKI_PIN, "").strip()
+                or self._env.get(ENV_TLS_SPKI_PINS, "").strip()
+            )
+            if apply_env
+            else ""
+        )
+        raw_pin = data.get("server_spki_pin")
+        server_spki_pin = env_spki or (
+            str(raw_pin).strip() if raw_pin else None
+        )
+
+        env_ca = (
+            self._env.get(ENV_CA_BUNDLE, "").strip() if apply_env else ""
+        )
+        raw_ca = data.get("ca_bundle_path")
+        ca_bundle_path = env_ca or (str(raw_ca).strip() if raw_ca else None)
+
+        env_pin_mode = (
+            self._env.get(ENV_TLS_PIN_MODE, "").strip() if apply_env else ""
+        )
+        tls_pin_mode = env_pin_mode or str(
+            data.get("tls_pin_mode") or DEFAULT_TLS_PIN_MODE
+        )
+
+        env_verify = (
+            self._env.get(ENV_VERIFY_TLS, "").strip() if apply_env else ""
+        )
+        raw_verify = data.get("verify_tls")
+        verify_raw: Any = (
+            env_verify
+            if env_verify
+            else (True if raw_verify is None else raw_verify)
+        )
+        verify_tls = _coerce_bool_option(verify_raw, "verify_tls")
+
         device_raw = data.get("device_id")
         device_id = str(device_raw).strip() if device_raw else None
 
@@ -553,6 +726,10 @@ class AgentConfigManager:
             fail_mode=fail_mode,
             offline_max_days=offline_max_days,
             policy_timezone_offset_hours=policy_tz_offset,
+            server_spki_pin=server_spki_pin,
+            ca_bundle_path=ca_bundle_path,
+            tls_pin_mode=tls_pin_mode,
+            verify_tls=verify_tls,
         )
 
     def load(self, *, apply_env: bool = True) -> AgentConfig:
@@ -580,6 +757,10 @@ class AgentConfigManager:
             "policy_timezone_offset_hours": (
                 config.policy_timezone_offset_hours
             ),
+            "server_spki_pin": config.server_spki_pin,
+            "ca_bundle_path": config.ca_bundle_path,
+            "tls_pin_mode": config.tls_pin_mode,
+            "verify_tls": config.verify_tls,
         }
         serialized = json.dumps(payload, indent=2, ensure_ascii=False)
         with self._lock:

@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+from dataclasses import dataclass
 import importlib
+import inspect
 import json
 import logging
 from pathlib import Path
@@ -51,6 +53,7 @@ from agent.core.config import (  # noqa: E402
     AgentConfig,
     AgentConfigManager,
     normalize_server_url,
+    parse_spki_pins,
 )
 from agent.core.schedule_matrix import ScheduleMatrix  # noqa: E402
 from agent.core.time_tracker import TimeTracker  # noqa: E402
@@ -79,6 +82,7 @@ from agent.storage.local_cache import (  # noqa: E402
 
 logger = logging.getLogger("OGK-Service")
 _DEFAULT_REQUESTS_GET = requests.get
+_DEFAULT_REQUESTS_POST = requests.post
 
 SERVICE_NAME: str = "OpenGuardKidsAgent"
 SERVICE_DISPLAY_NAME: str = "OpenGuard Kids Protection Service"
@@ -140,6 +144,79 @@ def wts_disconnect_active_session(*, windll: Any | None = None) -> bool:
     return ok != 0
 
 
+def resolve_tls_config_for_agent(
+    agent_config: AgentConfig | None = None,
+    *,
+    tls_config: TlsPinningConfig | None = None,
+    verify_tls: bool = True,
+    env: Mapping[str, str] | None = None,
+) -> TlsPinningConfig:
+    """Ưu tiên tls_config, sau đó AgentConfig (config.json), rồi env/LE."""
+    if tls_config is not None:
+        return tls_config
+    if not verify_tls:
+        return TlsPinningConfig(verify_tls=False)
+    if agent_config is not None and agent_config.has_tls_pinning_settings:
+        return resolve_default_tls_config(
+            verify_tls=verify_tls,
+            env=agent_config.to_tls_env_overrides(),
+        )
+    return resolve_default_tls_config(verify_tls=verify_tls, env=env)
+
+
+@dataclass(frozen=True)
+class ChildRequestFlushResult:
+    """Tổng hợp kết quả đồng bộ yêu cầu NT3 lên POST /api/v1/requests."""
+
+    requests_synced: int
+    requests_dropped: int
+    stopped_on_error: bool
+    error: str = ""
+
+
+class _ServiceWebSocketClient(AgentWebSocketClient):
+    """Mở rộng AgentWebSocketClient của TV2 để bắt CHILD_REQUEST_RESPONSE."""
+
+    def __init__(
+        self,
+        *args: Any,
+        on_server_event: Callable[[Mapping[str, Any]], Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._on_server_event = on_server_event
+
+    async def process_raw_message(self, raw_data: str | bytes) -> str | None:
+        """Chuyển CHILD_REQUEST_RESPONSE; ủy quyền frame khác cho lớp cha."""
+        text = (
+            raw_data.decode("utf-8", errors="replace")
+            if isinstance(raw_data, bytes)
+            else raw_data
+        )
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            return await super().process_raw_message(raw_data)
+
+        if isinstance(parsed, Mapping) and (
+            str(parsed.get("type", "")).strip().upper()
+            == "CHILD_REQUEST_RESPONSE"
+        ):
+            if self._on_server_event is not None:
+                try:
+                    ev_res = self._on_server_event(parsed)
+                    if inspect.isawaitable(ev_res):
+                        await ev_res
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "Server event handler failed (%s): %s",
+                        "CHILD_REQUEST_RESPONSE",
+                        exc,
+                    )
+            return None
+        return await super().process_raw_message(raw_data)
+
+
 class AgentServiceCoordinator:
     """Bộ điều phối trung tâm của OpenGuard Kids Windows Service."""
 
@@ -158,6 +235,7 @@ class AgentServiceCoordinator:
         pipe_server: NamedPipeServer | None = None,
         screen_locker: ScreenLocker | None = None,
         http_get: Callable[..., Any] | None = None,
+        http_post: Callable[..., Any] | None = None,
         comm_sync_fn: (
             Callable[[AgentConfig], Mapping[str, Any] | None] | None
         ) = None,
@@ -231,7 +309,12 @@ class AgentServiceCoordinator:
             dns_proxy if dns_proxy is not None else LocalDNSProxy()
         )
         self._http_get = requests.get if http_get is None else http_get
+        self._http_post = (
+            _DEFAULT_REQUESTS_POST if http_post is None else http_post
+        )
+        self._child_request_flush_lock = threading.Lock()
         self._comm_sync_fn = comm_sync_fn
+        self._explicit_tls_config = tls_config is not None
         self._tls_config = resolve_default_tls_config(tls_config)
         self._enroll_client = enroll_client
         self._heartbeat_client = heartbeat_client
@@ -273,6 +356,7 @@ class AgentServiceCoordinator:
         )
         self._loop_thread: threading.Thread | None = None
         self._dns_thread: threading.Thread | None = None
+        self._last_req_flush_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
 
         self._time_tracker = (
@@ -288,6 +372,7 @@ class AgentServiceCoordinator:
                 status_provider=self.get_status_snapshot,
                 on_user_idle=self._update_user_idle,
                 on_lock_ack=self._handle_user_lock_ack,
+                on_child_request=self._on_child_request_enqueued,
             )
         )
         self._screen_locker = (
@@ -520,6 +605,8 @@ class AgentServiceCoordinator:
         self._acl_applier(self._data_dir)
         cfg = self._config_manager.load()
         self._config = cfg
+        if not self._explicit_tls_config:
+            self._tls_config = resolve_tls_config_for_agent(cfg)
         self._clock_guard.set_policy_timezone(cfg.policy_timezone)
 
         # Miễn chặn tên miền Cloud VPS trong DNS Proxy để Agent luôn kết nối
@@ -634,11 +721,7 @@ class AgentServiceCoordinator:
 
         last_online = self._cache.get_float_state(STATE_KEY_LAST_ONLINE_UTC)
         now_utc = self._clock_guard.effective_utc_now().timestamp()
-        max_offline_sec = float(cfg.offline_max_days) * _SECONDS_PER_DAY
-        offline_expired = (
-            last_online is not None
-            and (now_utc - last_online) > max_offline_sec
-        )
+        offline_expired = cfg.is_offline_policy_expired(last_online, now_utc)
 
         if cfg.fail_mode == "fail_closed":
             if self._cache.load_policy() is None:
@@ -700,9 +783,184 @@ class AgentServiceCoordinator:
             )
         return self._heartbeat_client
 
+    def _post_child_request_http(
+        self,
+        cfg: AgentConfig,
+        url: str,
+        headers: Mapping[str, str],
+        body: Mapping[str, Any],
+    ) -> Any:
+        if (
+            self._http_post is _DEFAULT_REQUESTS_POST
+            and cfg.is_https
+            and self._tls_config.has_custom_tls
+        ):
+            with build_pinned_requests_session(self._tls_config) as sess:
+                return sess.post(
+                    url, headers=headers, json=body, timeout=10.0
+                )
+        return self._http_post(
+            url, headers=headers, json=body, timeout=10.0
+        )
+
+    def flush_child_requests(
+        self,
+        config: AgentConfig | None = None,
+        *,
+        limit: int = 50,
+        drop_invalid: bool = True,
+    ) -> ChildRequestFlushResult:
+        """Đồng bộ hàng đợi yêu cầu NT3 lên POST /api/v1/requests (TV1)."""
+        with self._child_request_flush_lock:
+            cfg = self._config_manager.load() if config is None else config
+            if not cfg.is_enrolled:
+                return ChildRequestFlushResult(0, 0, False)
+
+            pending = self._cache.list_pending_requests(limit=limit)
+            if not pending:
+                return ChildRequestFlushResult(0, 0, False)
+
+            url = f"{cfg.api_base_url}/requests"
+            active_cfg = cfg
+            synced = 0
+            dropped = 0
+            last_error = ""
+
+            def _headers(c: AgentConfig) -> dict[str, str]:
+                return {
+                    "Authorization": f"Bearer {c.access_token}",
+                    "X-Device-Fingerprint": self._get_device_fingerprint(),
+                }
+
+            for row in pending:
+                row_id = int(row["id"])
+                req_type = str(row["request_type"])
+                minutes = (
+                    0
+                    if req_type == "unblock"
+                    else int(row["requested_minutes"])
+                )
+                body = {
+                    "request_type": req_type,
+                    "reason": str(row["reason"]),
+                    "requested_minutes": minutes,
+                    "target_subject": str(row["target_subject"]),
+                }
+                try:
+                    resp = self._post_child_request_http(
+                        active_cfg, url, _headers(active_cfg), body
+                    )
+                    if int(resp.status_code) == 401:
+                        active_cfg = self._get_enroll_client().refresh_tokens()
+                        resp = self._post_child_request_http(
+                            active_cfg, url, _headers(active_cfg), body
+                        )
+                except (
+                    requests.RequestException,
+                    OSError,
+                    EnrollmentError,
+                    Exception,
+                ) as exc:
+                    logger.warning("Child request flush error: %s", exc)
+                    return ChildRequestFlushResult(
+                        synced, dropped, True, str(exc)
+                    )
+
+                code = int(resp.status_code)
+                if code in (200, 201):
+                    self._cache.mark_request_synced(row_id)
+                    synced += 1
+                elif code == 422 and drop_invalid:
+                    logger.error(
+                        "Dropped invalid child request (HTTP 422, id=%s)",
+                        row_id,
+                    )
+                    self._cache.mark_request_synced(row_id)
+                    dropped += 1
+                    last_error = (
+                        f"Child request rejected with HTTP 422 (id={row_id})"
+                    )
+                else:
+                    msg = f"Child request rejected with HTTP {code}"
+                    logger.warning("%s (id=%s)", msg, row_id)
+                    return ChildRequestFlushResult(synced, dropped, True, msg)
+
+            return ChildRequestFlushResult(synced, dropped, False, last_error)
+
+    def _flush_child_requests_once(self) -> None:
+        """Xả hàng đợi yêu cầu NT3 lên Server an toàn (không làm lỗi Pipe)."""
+        try:
+            self.flush_child_requests()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Immediate child request flush failed: %s", exc)
+
+    def _on_child_request_enqueued(self, _req_info: dict[str, Any]) -> None:
+        """Đẩy ngay yêu cầu NT3 vừa nhận từ Tray UI khi đã ghép đôi."""
+        cfg = (
+            self._config
+            if self._config is not None
+            else self._config_manager.load()
+        )
+        if self._manage_comm and self._comm_sync_fn is None and (
+            cfg.is_enrolled
+        ):
+            thread = threading.Thread(
+                target=self._flush_child_requests_once,
+                name="OGK-ReqFlush",
+                daemon=True,
+            )
+            self._last_req_flush_thread = thread
+            thread.start()
+
+    def handle_server_event(self, message: Mapping[str, Any]) -> None:
+        """Chuyển tiếp sự kiện CHILD_REQUEST_RESPONSE từ WS xuống Tray UI."""
+        if str(message.get("type", "")).strip().upper() != (
+            "CHILD_REQUEST_RESPONSE"
+        ):
+            return
+        decision = str(
+            message.get("decision") or message.get("status") or ""
+        ).strip().lower()
+        approved = decision == "approved"
+        req_type = str(message.get("request_type", "")).strip().lower()
+        granted = _parse_non_negative_int(message.get("granted_minutes")) or 0
+        subject = str(message.get("target_subject", "")).strip()
+        parent_msg = str(message.get("parent_response", "")).strip()
+
+        if approved and req_type == "more_time":
+            title = f"Phụ huynh đã đồng ý +{granted} phút"
+            detail = f"Yêu cầu xin thêm giờ đã được duyệt ({granted} phút)."
+        elif approved:
+            title = "Phụ huynh đã mở chặn"
+            detail = f"Yêu cầu mở chặn '{subject}' đã được duyệt."
+        elif req_type == "more_time":
+            title = "Phụ huynh chưa duyệt thêm giờ"
+            detail = "Yêu cầu xin thêm giờ đã bị từ chối."
+        else:
+            title = "Phụ huynh chưa duyệt mở chặn"
+            detail = f"Yêu cầu mở chặn '{subject}' đã bị từ chối."
+        if parent_msg:
+            detail = f"{detail} Lời nhắn: {parent_msg}"
+
+        self._pipe_server.push_notification(
+            IpcNotification(
+                kind="child_request_response",
+                title=title,
+                message=detail,
+                actor="Phụ huynh",
+                metadata={
+                    "request_id": message.get("request_id"),
+                    "request_type": req_type,
+                    "status": decision,
+                    "granted_minutes": granted,
+                    "target_subject": subject,
+                },
+            )
+        )
+
     def _get_ws_client(self) -> AgentWebSocketClient:
         if self._ws_client is None:
-            self._ws_client = AgentWebSocketClient(
+            self._ws_client = _ServiceWebSocketClient(
                 self._config_manager,
                 self.handle_remote_command,
                 clock_guard=self._clock_guard,
@@ -711,6 +969,7 @@ class AgentServiceCoordinator:
                 refresh_token_fn=lambda: (
                     self._get_enroll_client().refresh_tokens()
                 ),
+                on_server_event=self.handle_server_event,
             )
         return self._ws_client
 
@@ -798,6 +1057,8 @@ class AgentServiceCoordinator:
             new_policy = hb_client.as_comm_sync_callback()(cfg)
         if new_policy is not None:
             self.apply_policy(new_policy, persist=True)
+        if cfg.is_enrolled and self._comm_sync_fn is None:
+            self.flush_child_requests(self._config_manager.load())
 
         return True
 
@@ -1342,6 +1603,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Lưu OGK_SERVER_URL vào config.json cục bộ rồi thoát",
     )
     parser.add_argument(
+        "--spki-pin",
+        default=None,
+        help="Lưu server_spki_pin (SPKI SHA-256) khi dùng --configure-url",
+    )
+    parser.add_argument(
+        "--ca-bundle",
+        default=None,
+        help="Lưu đường dẫn ca_bundle_path khi dùng --configure-url",
+    )
+    parser.add_argument(
         "--pair",
         default=None,
         help="Ghép đôi thiết bị bằng mã PIN 8 số từ Dashboard rồi thoát",
@@ -1360,6 +1631,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         url_cfg_mgr = AgentConfigManager(cfg_dir / "config.json")
         current = url_cfg_mgr.load(apply_env=False)
         current.server_url = normalize_server_url(args.configure_url)
+        if args.spki_pin is not None:
+            pins = parse_spki_pins(args.spki_pin)
+            current.server_spki_pin = ",".join(pins) if pins else None
+        if args.ca_bundle is not None:
+            current.ca_bundle_path = args.ca_bundle.strip() or None
         url_cfg_mgr.save(current)
         return 0
 
@@ -1373,7 +1649,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             cfg_dir / "config.json", env=env_override
         )
         enroll = EnrollClient(
-            pair_cfg_mgr, tls_config=resolve_default_tls_config()
+            pair_cfg_mgr,
+            tls_config=resolve_tls_config_for_agent(pair_cfg_mgr.load()),
         )
         try:
             pair_res = enroll.pair(args.pair, server_url=args.server_url)
