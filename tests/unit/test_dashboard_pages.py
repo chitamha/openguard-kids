@@ -320,4 +320,3 @@ def test_upgraded_ui_routes_timeline_block_and_design_tokens(
     matrix_js = client.get("/dashboard/static/js/matrix_editor.js")
     assert matrix_js.status_code == 200
     assert "matrix-mobile-view" in matrix_js.text
-

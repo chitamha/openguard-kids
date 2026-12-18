@@ -1,7 +1,8 @@
 {% extends "base.html" %}
+{% block head %}<link rel="stylesheet" href="/dashboard/static/css/family.css">{% endblock %}
 {% set active_nav = 'audit' %}
 
-{% block title %}Nhật ký Minh bạch (NT5) — OpenGuard Kids{% endblock %}
+{% block title %}Nhật ký Minh bạch — OpenGuard Kids{% endblock %}
 
 {% block content %}
 <div class="dashboard-shell">
@@ -9,7 +10,7 @@
     <section class="card">
         <div class="child-bar-top">
             <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
-                <h1>Nhật ký thay đổi luật (NT5)</h1>
+                <h1>Nhật ký thay đổi</h1>
                 <span id="audit-total-pill" class="pill pill-primary tabular-nums">0 bản ghi</span>
             </div>
             <div class="report-controls">
@@ -58,6 +59,7 @@
             <summary class="small-text" style="cursor: pointer; font-weight: 700; color: var(--primary); margin-bottom: 0.65rem;">
                 Xem bảng chi tiết kỹ thuật (IP &amp; dữ liệu gốc)
             </summary>
+            <p class="small-text muted">NT5 · Minh bạch hai chiều — phụ huynh và con cùng xem lịch sử thay đổi quy tắc.</p>
             <div class="table-scroll">
                 <table class="data-table">
                     <thead>
@@ -122,10 +124,10 @@
         UPDATE_DOMAIN_RULE: { label: 'Cập nhật luật tên miền', tone: 'pill-info' },
         DELETE_DOMAIN_RULE: { label: 'Xóa luật tên miền', tone: 'pill-warn' },
         SEED_DOMAIN_RULES: { label: 'Nạp danh sách tên miền mẫu', tone: 'pill-info' },
-        CREATE_CHILD_REQUEST: { label: 'Trẻ gửi yêu cầu NT3', tone: 'pill-warn' },
+        CREATE_CHILD_REQUEST: { label: 'Trẻ gửi yêu cầu', tone: 'pill-warn' },
         RESOLVE_CHILD_REQUEST_APPROVED: { label: 'Phê duyệt yêu cầu của trẻ', tone: 'pill-safe' },
         RESOLVE_CHILD_REQUEST_REJECTED: { label: 'Từ chối yêu cầu của trẻ', tone: 'pill-danger' },
-        ERASE_CHILD_DATA: { label: 'Xóa dữ liệu của trẻ (F3)', tone: 'pill-danger' },
+        ERASE_CHILD_DATA: { label: 'Xóa dữ liệu của trẻ', tone: 'pill-danger' },
         ERASE_ALL_CHILDREN_DATA: { label: 'Xóa toàn bộ dữ liệu gia đình', tone: 'pill-danger' },
         EXPORT_REPORT_CSV: { label: 'Xuất báo cáo CSV', tone: 'pill-neutral' },
         EXPORT_REPORT_PDF: { label: 'Xuất báo cáo PDF', tone: 'pill-neutral' }
@@ -305,7 +307,16 @@
             timelineList.appendChild(p);
             return;
         }
+        let previousDay = '';
         items.slice(0, 10).forEach((entry) => {
+            const date = new Date(entry.timestamp);
+            const day = date.toLocaleDateString('vi-VN');
+            if (Number.isFinite(date.getTime()) && day !== previousDay) {
+                const heading = document.createElement('h4');
+                heading.textContent = day;
+                document.getElementById('audit-timeline-list').appendChild(heading);
+                previousDay = day;
+            }
             const card = document.createElement('div');
             card.className = 'audit-timeline-card';
 

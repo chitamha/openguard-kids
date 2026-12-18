@@ -1,15 +1,16 @@
 {% extends "base.html" %}
+{% block head %}<link rel="stylesheet" href="/dashboard/static/css/family.css">{% endblock %}
 {% set active_nav = 'overview' %}
 
-{% block title %}Tổng quan — OpenGuard Kids{% endblock %}
+{% block title %}OpenGuard Kids{% endblock %}
 
 {% block content %}
-<div class="dashboard-shell">
+<div class="dashboard-shell" id="parent-dashboard" data-view="overview">
     <!-- 1. Header & Điều khiển nhanh -->
     <section class="card overview-hero">
         <div class="overview-hero-top">
             <div class="overview-title-block">
-                <h1 id="overview-heading">Hoạt động ngày --</h1>
+                <h1 id="overview-heading">Tổng quan</h1>
                 <div class="overview-meta-row">
                     <div class="selector-inline">
                         <select id="child-select" class="select-input" aria-label="Chọn hồ sơ trẻ">
@@ -21,7 +22,7 @@
                         <button type="button" id="toggle-add-child-btn" class="btn btn-primary-soft btn-sm btn-pill">+ Thêm bé</button>
                     </div>
                     <span id="overview-usage-pill" class="usage-summary-pill hidden">
-                        <span>Hôm nay:</span>
+                        <span id="usage-period">Thời gian sử dụng</span>
                         <strong id="overview-usage-text">0p / 120p</strong>
                     </span>
                 </div>
@@ -72,6 +73,7 @@
     </div>
 
     <div id="workspace-grid" class="dashboard-shell hidden">
+        <div id="overview-section" class="dashboard-shell">
         <!-- 2. Bộ lọc thời gian + Dải cột ngày mini -->
         <section class="card time-filter-card" aria-label="Bộ lọc thời gian">
             <div class="time-filter-row">
@@ -106,16 +108,18 @@
                 <button type="button" id="btn-reset-overview-filter" class="btn btn-outline btn-xs">Xóa lọc</button>
             </div>
 
-            <div id="mini-day-strip" class="mini-day-strip" aria-label="Biểu đồ ngày mini"></div>
+            <details class="compact-disclosure">
+                <summary>Chọn nhanh trong 14 ngày qua</summary>
+                <div id="mini-day-strip" class="mini-day-strip" aria-label="Biểu đồ ngày mini"></div>
+            </details>
         </section>
 
         <!-- 3. Sub-tabs -->
         <div class="subtab-bar" role="tablist" aria-label="Chế độ xem">
             <button type="button" class="subtab-btn active" role="tab" aria-selected="true" data-subtab="summary">Tóm tắt</button>
             <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="apps">Ứng dụng</button>
-            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="domains">Tên miền (DNS)</button>
+            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="domains">Trang web</button>
             <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="blocked">Bị chặn</button>
-            <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-subtab="child_preview">Xem trước góc của bé</button>
         </div>
 
         <!-- TAB 1: Tóm tắt (2 hàng × 3 cột) -->
@@ -134,12 +138,16 @@
 
                 <article class="card analytics-card">
                     <div class="analytics-card-head">
-                        <h3>Top 10 Ứng dụng</h3>
+                        <h3>Ứng dụng dùng nhiều nhất</h3>
                         <button type="button" id="btn-more-apps" class="btn btn-outline btn-xs">Xem thêm</button>
                     </div>
                     <div id="top-apps-list" class="stayfree-list"></div>
                 </article>
 
+                </section>
+            <details class="extra-charts">
+                <summary>Xem thêm biểu đồ và trang web</summary>
+                <section class="analytics-grid-3">
                 <article class="card analytics-card">
                     <div class="analytics-card-head">
                         <div>
@@ -182,13 +190,14 @@
                     </div>
                 </article>
             </section>
+            </details>
         </div>
 
         <!-- TAB 2: Ứng dụng -->
         <div id="subtab-panel-apps" class="card hidden">
             <div class="card-header">
                 <h3>Ứng dụng đã sử dụng</h3>
-                <a href="/dashboard/domains#app-hash-section" class="btn btn-outline btn-sm">Chặn App SHA-256</a>
+                <a href="/dashboard/domains#app-hash-section" class="btn btn-outline btn-sm">Chọn ứng dụng cần chặn</a>
             </div>
             <div id="subtab-apps-detail" class="stayfree-list"></div>
         </div>
@@ -196,8 +205,8 @@
         <!-- TAB 3: Tên miền (DNS) -->
         <div id="subtab-panel-domains" class="card hidden">
             <div class="card-header">
-                <h3>Tên miền cấp hai (DNS)</h3>
-                <a href="/dashboard/domains" class="btn btn-primary-soft btn-sm">Quản lý tên miền</a>
+                <h3>Trang web đã truy cập</h3>
+                <a href="/dashboard/domains" class="btn btn-primary-soft btn-sm">Chọn miền cần chặn</a>
             </div>
             <div id="subtab-domains-detail" class="stayfree-list"></div>
         </div>
@@ -211,28 +220,42 @@
             <div id="subtab-blocked-detail" class="stayfree-list"></div>
         </div>
 
-        <!-- TAB 5: Xem trước góc của bé -->
-        <div id="subtab-panel-child_preview" class="card card-tint hidden">
-            <div class="card-header">
-                <h3>Góc của bé</h3>
-                <div class="header-btn-group">
-                    <a href="/dashboard/child-view" class="btn btn-primary btn-sm">Hôm nay em đã dùng gì</a>
-                    <a href="/dashboard/child-view#transparency-section" class="btn btn-outline btn-sm">Ứng dụng này ghi nhận gì về em</a>
-                    <a href="/dashboard/block" class="btn btn-outline btn-sm">Mẫu màn hình khóa</a>
-                </div>
-            </div>
+        <details class="card compact-disclosure">
+            <summary>Hoạt động và thay đổi gần đây</summary>
+                    <div class="stats-row" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; margin-bottom: 0.75rem;">
+                        <div class="stat-tile" style="background: var(--bg-soft); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 0.5rem;">
+                            <span class="small-text muted">Sự kiện</span>
+                            <strong id="stat-total-events" class="tabular-nums">0</strong>
+                        </div>
+                        <div class="stat-tile" style="background: var(--bg-soft); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 0.5rem;">
+                            <span class="small-text muted">Thời gian</span>
+                            <strong id="stat-active-minutes" class="tabular-nums">0 phút</strong>
+                        </div>
+                        <div class="stat-tile" style="background: var(--bg-soft); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 0.5rem;">
+                            <span class="small-text muted">Bị chặn</span>
+                            <strong id="stat-blocked-count" class="tabular-nums">0</strong>
+                        </div>
+                    </div>
+                    <ul id="events-list" class="item-list"></ul>
+                    <ul id="audit-list" class="item-list mt-1"></ul>
+        </details>
+        <details class="card compact-disclosure">
+            <summary>Xem trước thông tin của con</summary>
             <div id="child-preview-content" class="dashboard-shell"></div>
+            <div class="header-btn-group mt-1">
+                <a href="/dashboard/child-view" class="section-head-link">Hôm nay em đã dùng gì?</a>
+                <a href="/dashboard/child-view#transparency-section" class="section-head-link">Ứng dụng này ghi nhận gì về em?</a>
+            </div>
+        </details>
         </div>
 
-        <!-- 4. Lịch tuần 7×48 & Ghép đôi / Cài đặt -->
-        <div class="workspace-grid">
             <section id="schedule-section" class="card">
                 <div class="card-header">
                     <div>
-                        <h3>Lịch tuần 7×48</h3>
+                        <h3>Giới hạn và khung giờ</h3>
                         <small class="muted" id="policy-meta-info">Phiên bản: --</small>
                     </div>
-                    <button type="button" id="btn-save-policy" class="btn btn-primary btn-sm">Lưu &amp; Đẩy luật</button>
+                    <button type="button" id="btn-save-policy" class="btn btn-primary btn-sm">Lưu thay đổi</button>
                 </div>
 
                 <div class="quota-grid">
@@ -246,13 +269,15 @@
                     </div>
                 </div>
 
-                <div class="form-group checkbox-row">
-                    <label class="checkbox-label">
-                        <input id="safesearch-toggle" type="checkbox" checked>
-                        <span>Bật SafeSearch (Google / Bing / YouTube)</span>
-                    </label>
+                <div class="quick-hours">
+                    <label>Ngày <select id="days"><option value="01234">Thứ 2 – Thứ 6</option><option value="56">Cuối tuần</option><option value="0123456">Cả tuần</option></select></label>
+                    <label>Từ <select id="from-slot"></select></label>
+                    <label>Đến <select id="to-slot"></select></label>
+                    <button type="button" class="btn btn-primary-soft" id="allow-hours">Cho phép</button>
+                    <button type="button" class="btn btn-outline" id="deny-hours">Chặn</button>
+                    <button type="button" class="btn btn-outline" id="undo-hours" disabled>Hoàn tác</button>
                 </div>
-
+                <p class="muted">Chỉ đổi các ô trong khung giờ đã chọn. Kiểm tra lịch bên dưới trước khi lưu.</p>
                 <div class="matrix-toolbar">
                     <div class="preset-group">
                         <button type="button" class="btn btn-outline btn-xs" data-preset="school_hours">Ngày đi học</button>
@@ -268,8 +293,16 @@
 
                 <div id="schedule-matrix-container" class="matrix-scroll"></div>
 
-                <details class="mt-1">
-                    <summary class="small-text" style="cursor: pointer; font-weight: 600; color: var(--primary);">Nâng cao: Mã SHA-256 ứng dụng cấm</summary>
+                <details class="compact-disclosure">
+                    <summary>Tùy chọn nâng cao cho tìm kiếm và ứng dụng</summary>
+                <div class="form-group checkbox-row">
+                    <label class="checkbox-label">
+                        <input id="safesearch-toggle" type="checkbox" checked>
+                        <span>Bật SafeSearch (Google / Bing / YouTube)</span>
+                    </label>
+                </div>
+
+                    <label for="blocked-hashes-input">Mã SHA-256 của ứng dụng bị chặn</label>
                     <div class="form-group mt-1" style="margin-bottom: 0;">
                         <textarea id="blocked-hashes-input" rows="2" placeholder="Mỗi dòng 1 mã hex 64 ký tự (tùy chọn)"></textarea>
                     </div>
@@ -279,13 +312,13 @@
             <div id="settings-section" class="stack-col">
                 <section class="card">
                     <div class="card-header">
-                        <h3>Ghép đôi Thiết bị</h3>
-                        <span class="pill pill-primary">PIN 8 số • 10p</span>
+                        <h3>Kết nối máy của con</h3>
+                        <span class="pill pill-primary">Mã có hiệu lực 10 phút</span>
                     </div>
 
                     <form id="pin-form" class="inline-form" style="margin-top: 0;">
                         <input id="pin-device-name" type="text" maxlength="100" value="Laptop Học Tập" placeholder="Tên thiết bị">
-                        <button type="submit" id="btn-generate-pin" class="btn btn-primary btn-sm">Sinh mã PIN</button>
+                        <button type="submit" id="btn-generate-pin" class="btn btn-primary btn-sm">Tạo mã PIN</button>
                     </form>
 
                     <div id="pin-result-box" class="pin-box hidden">
@@ -303,36 +336,9 @@
                     </div>
                 </section>
 
-                <section class="card">
-                    <div class="card-header">
-                        <h3>Gần đây</h3>
-                        <a href="/dashboard/audit" class="section-head-link">Nhật ký &rarr;</a>
-                    </div>
-                    <div class="stats-row" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; margin-bottom: 0.75rem;">
-                        <div class="stat-tile" style="background: var(--bg-soft); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 0.5rem;">
-                            <span class="small-text muted">Sự kiện</span>
-                            <strong id="stat-total-events" class="tabular-nums">0</strong>
-                        </div>
-                        <div class="stat-tile" style="background: var(--bg-soft); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 0.5rem;">
-                            <span class="small-text muted">Thời gian</span>
-                            <strong id="stat-active-minutes" class="tabular-nums">0 phút</strong>
-                        </div>
-                        <div class="stat-tile" style="background: var(--bg-soft); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 0.5rem;">
-                            <span class="small-text muted">Bị chặn</span>
-                            <strong id="stat-blocked-count" class="tabular-nums">0</strong>
-                        </div>
-                    </div>
-                    <ul id="events-list" class="item-list"></ul>
-                    <ul id="audit-list" class="item-list mt-1"></ul>
-                </section>
-
-                <section class="card danger-zone-card">
-                    <div class="card-header" style="margin-bottom: 0.5rem;">
-                        <div>
-                            <h3>Khu vực nguy hiểm</h3>
-                            <small class="muted">Xóa vĩnh viễn nhật ký và yêu cầu của bé đang chọn.</small>
-                        </div>
-                    </div>
+                <details class="card compact-disclosure">
+                    <summary>Quản lý dữ liệu của con</summary>
+                    <p>Xóa vĩnh viễn nhật ký và yêu cầu của bé đang chọn.</p>
                     <button type="button" id="btn-erase-data" class="btn btn-danger btn-sm">
                         Xóa toàn bộ dữ liệu của con tôi
                     </button>
@@ -343,9 +349,8 @@
                             <button type="button" id="btn-cancel-erase" class="btn btn-outline btn-xs">Hủy</button>
                         </div>
                     </div>
-                </section>
+                </details>
             </div>
-        </div>
     </div>
 </div>
 {% endblock %}
@@ -409,11 +414,6 @@
         return base.toISOString().slice(0, 10);
     }
 
-    function updateOverviewHeaderDate() {
-        const target = dateInput.value || todayIsoUtc();
-        document.getElementById('overview-heading').textContent = 'Hoạt động ngày ' + target;
-    }
-
     function updateMatrixStats() {
         if (!matrixEditor) {
             return;
@@ -424,13 +424,46 @@
     }
 
     function initMatrixEditor() {
+        const start = document.getElementById('from-slot');
+        const end = document.getElementById('to-slot');
+        const undo = document.getElementById('undo-hours');
+        for (let slot = 0; slot <= 48; slot++) {
+            const time = String(Math.floor(slot / 2)).padStart(2, '0') + (slot % 2 ? ':30' : ':00');
+            if (slot < 48) start.add(new Option(time, slot));
+            if (slot > 0) end.add(new Option(time, slot));
+        }
+        start.value = '36';
+        end.value = '40';
+        let previous;
+        function editHours(bit) {
+            if (+start.value >= +end.value) {
+                window.alert('Giờ kết thúc cần sau giờ bắt đầu.');
+                return;
+            }
+            previous = matrixEditor.getBitstring();
+            const bits = previous.split('');
+            for (const day of document.getElementById('days').value) {
+                bits.fill(bit, day * 48 + Number(start.value), day * 48 + Number(end.value));
+            }
+            matrixEditor.setBitstring(bits.join(''));
+            updateMatrixStats();
+            undo.disabled = false;
+        }
+        document.getElementById('allow-hours').onclick = () => editHours('1');
+        document.getElementById('deny-hours').onclick = () => editHours('0');
+        undo.onclick = () => {
+            matrixEditor.setBitstring(previous);
+            updateMatrixStats();
+            undo.disabled = true;
+        };
         const container = document.getElementById('schedule-matrix-container');
         matrixEditor = new window.ScheduleMatrixEditor(container, {
-            onChange: () => updateMatrixStats()
+            onChange: () => { undo.disabled = true; updateMatrixStats(); }
         });
         updateMatrixStats();
         document.querySelectorAll('[data-preset]').forEach((btn) => {
             btn.addEventListener('click', () => {
+                undo.disabled = true;
                 matrixEditor.applyPreset(btn.getAttribute('data-preset'));
                 updateMatrixStats();
             });
@@ -515,7 +548,7 @@
                 badge.className = 'pill pill-neutral';
                 badge.textContent = 'Chưa ghép máy';
             }
-            document.getElementById('command-status-feedback').textContent = 'Sinh mã PIN bên dưới để ghép máy tính';
+            document.getElementById('command-status-feedback').textContent = 'Vào Cài đặt để kết nối máy của con';
             document.getElementById('command-latency-metric').textContent = '';
         }
     }
@@ -531,6 +564,7 @@
     }
 
     function renderDevices(devices) {
+        document.getElementById('parent-dashboard').classList.toggle('no-devices', !devices.length);
         deviceSelect.textContent = '';
         const listEl = document.getElementById('device-list');
         if (!devices.length) {
@@ -600,6 +634,7 @@
             (policy.blocked_app_hashes || []).join('\n');
         document.getElementById('policy-meta-info').textContent = 'v' + policy.policy_version;
         if (matrixEditor && policy.schedule_matrix) {
+            document.getElementById('undo-hours').disabled = true;
             matrixEditor.setBitstring(policy.schedule_matrix);
             updateMatrixStats();
         }
@@ -763,7 +798,6 @@
             btn.appendChild(lbl);
             btn.addEventListener('click', () => {
                 dateInput.value = pt.date;
-                updateOverviewHeaderDate();
                 loadOverviewAnalytics();
             });
             strip.appendChild(btn);
@@ -801,7 +835,10 @@
             ? list.filter((it) => classifySubject(it.subject, cachedDomainCatMap, it.blocked_count > 0) === selectedCat)
             : list;
 
-        const visible = opts.showAll ? filtered.slice(0, 10) : filtered.slice(0, 5);
+        if (opts.moreButton) {
+            document.getElementById(opts.moreButton).classList.toggle('hidden', filtered.length <= 3);
+        }
+        const visible = filtered.slice(0, opts.showAll ? 10 : 3);
         if (!visible.length) {
             const empty = document.createElement('p');
             empty.className = 'muted small-text';
@@ -1065,11 +1102,11 @@
         if (!report) {
             return;
         }
-        const dayOfWeek = new Date().getDay();
+        const dayOfWeek = new Date(report.end_date + 'T00:00:00Z').getUTCDay();
         const limit = (dayOfWeek === 0 || dayOfWeek === 6)
             ? Number(report.weekend_limit_minutes || 180)
             : Number(report.daily_limit_minutes || 120);
-        const used = Number(report.total_active_minutes || 0);
+        const used = Number(currentRangeDays === 1 ? report.total_active_minutes : report.avg_daily_active_minutes) || 0;
         const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
 
         const box = document.createElement('div');
@@ -1077,7 +1114,9 @@
         const hdr = document.createElement('div');
         hdr.className = 'child-quota-header';
         const txt = document.createElement('span');
-        txt.textContent = 'Bé ' + report.child_name + ': ' + formatShortDuration(used) + ' / ' + formatShortDuration(limit);
+        txt.textContent = currentRangeDays === 1
+            ? report.child_name + ' · ' + formatShortDuration(used) + ' / ' + formatShortDuration(limit)
+            : report.child_name + ' · Trung bình ' + formatShortDuration(used) + ' mỗi ngày';
         const ss = document.createElement('span');
         ss.className = 'pill pill-safe';
         ss.textContent = currentPolicy && currentPolicy.safesearch_enforced ? 'SafeSearch: BẬT' : 'SafeSearch: TẮT';
@@ -1092,7 +1131,7 @@
         track.appendChild(fill);
 
         box.appendChild(hdr);
-        box.appendChild(track);
+        if (currentRangeDays === 1) box.appendChild(track);
         container.appendChild(box);
     }
 
@@ -1108,8 +1147,11 @@
         const dayOfWeek = new Date((dateInput.value || todayIsoUtc()) + 'T00:00:00Z').getUTCDay();
         const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
         const limitMin = isWeekend ? (report.weekend_limit_minutes || 180) : (report.daily_limit_minutes || 120);
-        document.getElementById('overview-usage-text').textContent =
-            formatShortDuration(report.total_active_minutes) + ' / ' + formatShortDuration(limitMin);
+        const usedMinutes = Number(report.total_active_minutes || 0);
+        document.getElementById('usage-period').textContent = currentRangeDays === 1
+            ? 'Đã dùng trong ngày' : 'Tổng ' + currentRangeDays + ' ngày';
+        document.getElementById('overview-usage-text').textContent = formatShortDuration(usedMinutes)
+            + (currentRangeDays === 1 ? ' · Còn ' + formatShortDuration(Math.max(0, limitMin - usedMinutes)) : '');
 
         const trendTitle = document.getElementById('card-trend-title');
         const rangePill = document.getElementById('trend-range-pill');
@@ -1135,11 +1177,13 @@
         }
 
         renderStayFreeList(document.getElementById('top-apps-list'), report.top_apps, {
+            moreButton: 'btn-more-apps',
             showAll: showAllApps,
             isDomain: false,
             emptyText: 'Chưa có dữ liệu ứng dụng.'
         });
         renderStayFreeList(document.getElementById('top-domains-list'), sldDomains, {
+            moreButton: 'btn-more-domains',
             showAll: showAllDomains,
             isDomain: true,
             emptyText: 'Chưa có dữ liệu tên miền.'
@@ -1276,6 +1320,7 @@
         if (!childId) {
             return;
         }
+        document.getElementById('undo-hours').disabled = true;
         currentChildId = Number(childId);
         hidePinResultBox();
         document.getElementById('erase-confirm-box').classList.add('hidden');
@@ -1299,6 +1344,33 @@
             loadPendingRequestsBanner(),
             updateNavbarPendingBadge(currentChildId)
         ]);
+    }
+
+    function rememberDashboardChild(id) {
+        // The shared helper writes ?child_id and discards the current fragment.
+        const hash = location.hash;
+        persistSelectedChildId(id);
+        if (hash) history.replaceState(history.state, '', location.pathname + location.search + hash);
+    }
+
+    // Switch views in place so edits, the selected device and the PIN timer survive navigation.
+    function revealDashboardSection() {
+        const view = location.hash === '#schedule-section' ? 'schedule'
+            : location.hash === '#settings-section' ? 'settings' : 'overview';
+        const title = { overview: 'Tổng quan', schedule: 'Lịch tuần', settings: 'Cài đặt' }[view];
+        document.getElementById('parent-dashboard').dataset.view = view;
+        document.getElementById('overview-heading').textContent = title;
+        document.title = title + ' — OpenGuard Kids';
+        document.querySelectorAll('.family-nav [data-key]').forEach(link => {
+            if (link.dataset.key === view) link.setAttribute('aria-current', 'page');
+            else link.removeAttribute('aria-current');
+        });
+        document.querySelectorAll('#mobile-drawer a[href^="#"]').forEach(link => {
+            link.classList.toggle('active', link.hash === '#' + view + '-section');
+        });
+        document.getElementById('erase-confirm-box').classList.add('hidden');
+        if (view === 'overview' && cachedReport) renderAllOverviewViews();
+        window.scrollTo({top: 0, behavior: 'instant'});
     }
 
     async function loadChildrenList(preferredId) {
@@ -1346,7 +1418,7 @@
             childSelect.appendChild(opt);
         });
         childSelect.value = String(selected);
-        persistSelectedChildId(selected);
+        rememberDashboardChild(selected);
         await loadChildWorkspace(selected);
     }
 
@@ -1356,7 +1428,7 @@
             btn.classList.toggle('active', active);
             btn.setAttribute('aria-selected', String(active));
         });
-        ['summary', 'apps', 'domains', 'blocked', 'child_preview'].forEach((k) => {
+        ['summary', 'apps', 'domains', 'blocked'].forEach((k) => {
             const panel = document.getElementById('subtab-panel-' + k);
             if (panel) {
                 panel.classList.toggle('hidden', k !== tabKey);
@@ -1367,7 +1439,7 @@
     function bindEvents() {
         childSelect.addEventListener('change', () => {
             if (childSelect.value) {
-                persistSelectedChildId(childSelect.value);
+                rememberDashboardChild(childSelect.value);
                 loadChildWorkspace(childSelect.value);
             }
         });
@@ -1425,17 +1497,14 @@
         });
 
         dateInput.addEventListener('change', () => {
-            updateOverviewHeaderDate();
             loadOverviewAnalytics();
         });
         document.getElementById('btn-prev-date').addEventListener('click', () => {
             dateInput.value = shiftIsoDate(dateInput.value || todayIsoUtc(), -1);
-            updateOverviewHeaderDate();
             loadOverviewAnalytics();
         });
         document.getElementById('btn-next-date').addEventListener('click', () => {
             dateInput.value = shiftIsoDate(dateInput.value || todayIsoUtc(), 1);
-            updateOverviewHeaderDate();
             loadOverviewAnalytics();
         });
         document.getElementById('btn-toggle-filters').addEventListener('click', () => {
@@ -1521,7 +1590,11 @@
             const devId = requireActiveDevice();
             if (devId && wsClient) {
                 const reason = document.getElementById('command-reason').value;
-                wsClient.lockNow(reason, 0, devId);
+                const selected = id => document.getElementById(id).selectedOptions[0]?.textContent;
+                if (window.confirm('Khóa ngay máy ' + (selected('device-select') || devId) +
+                    ' của ' + selected('child-select') + '?')) {
+                    wsClient.lockNow(reason, 0, devId);
+                }
             }
         });
         document.getElementById('btn-unlock').addEventListener('click', () => {
@@ -1604,7 +1677,20 @@
 
     async function bootstrap() {
         dateInput.value = todayIsoUtc();
-        updateOverviewHeaderDate();
+        // Keep the shared heading visible even on a second click on the current view.
+        document.querySelectorAll('a[href^="/dashboard#"]').forEach(link => {
+            // Fragment-only links retain the current child_id without reloading the document.
+            link.setAttribute('href', link.hash);
+            link.addEventListener('click', event => {
+                if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                if (link.hash === location.hash) {
+                    event.preventDefault();
+                    window.scrollTo({top: 0, behavior: 'instant'});
+                }
+            });
+        });
+        revealDashboardSection();
+        window.addEventListener('hashchange', revealDashboardSection);
         initMatrixEditor();
         bindEvents();
         const meRes = await apiFetch('/api/v1/auth/me');

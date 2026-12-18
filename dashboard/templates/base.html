@@ -8,17 +8,21 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/dashboard/static/css/style.css">
+    {% set active_nav = active_nav | default('') %}
+    {% set family_nav = active_nav in ['overview', 'requests', 'audit', 'child_view', 'reports', 'timeline', 'domains'] and not hide_primary_nav | default(false) %}
+    {% if family_nav %}
+    <link rel="stylesheet" href="/dashboard/static/css/family_nav.css">
+    {% endif %}
     {% block head %}{% endblock %}
 </head>
 <body class="{% block body_class %}{% endblock %}">
-    {% set active_nav = active_nav | default('') %}
     <header class="topbar">
         <div class="container topbar-inner">
             <!-- Cụm Trái: Tổng quan, Dòng thời gian, Lịch tuần -->
             <div class="nav-cluster nav-cluster-left">
                 {% if not hide_primary_nav | default(false) %}
                 <nav class="topbar-nav" aria-label="Điều hướng trái">
-                    <a href="/dashboard" class="nav-link {% if active_nav == 'overview' %}active{% endif %}" {% if active_nav == 'overview' %}aria-current="page"{% endif %} data-nav-role="parent">Tổng quan</a>
+                    <a href="/dashboard{% if active_nav == 'overview' %}#overview-section{% endif %}" class="nav-link {% if active_nav == 'overview' %}active{% endif %}" {% if active_nav == 'overview' %}aria-current="page"{% endif %} data-nav-role="parent">Tổng quan</a>
                     <a href="/dashboard/timeline" class="nav-link {% if active_nav == 'timeline' %}active{% endif %}" {% if active_nav == 'timeline' %}aria-current="page"{% endif %} data-nav-role="parent">Dòng thời gian</a>
                     <a href="/dashboard#schedule-section" class="nav-link" data-nav-role="parent">Lịch tuần</a>
                 </nav>
@@ -28,7 +32,7 @@
 
             <!-- Cụm Giữa: Logo + Tên + Vai trò -->
             <div class="nav-cluster nav-cluster-center">
-                <a href="/dashboard" class="brand">
+                <a href="/dashboard{% if active_nav == 'overview' %}#overview-section{% endif %}" class="brand">
                     <span class="brand-badge" aria-hidden="true">
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
                             <path d="M12 2L4 5.5V11.5C4 16.8 7.4 21.1 12 22.5C16.6 21.1 20 16.8 20 11.5V5.5L12 2Z" fill="rgba(255,255,255,0.22)" stroke="#FFFFFF" stroke-width="1.8"/>
@@ -51,13 +55,13 @@
                     <a href="/dashboard/domains" class="nav-link {% if active_nav == 'domains' %}active{% endif %}" {% if active_nav == 'domains' %}aria-current="page"{% endif %} data-nav-role="parent">Tên miền</a>
                     <a href="/dashboard/requests" class="nav-link {% if active_nav == 'requests' %}active{% endif %}" {% if active_nav == 'requests' %}aria-current="page"{% endif %} data-nav-role="all">
                         <span>Yêu cầu</span>
-                        <span id="nav-pending-badge" class="nav-count-badge hidden" title="Yêu cầu chờ duyệt">0</span>
+                        {% if not family_nav %}<span id="nav-pending-badge" class="nav-count-badge hidden" title="Yêu cầu chờ duyệt">0</span>{% endif %}
                     </a>
                     <a href="/dashboard/audit" class="nav-link {% if active_nav == 'audit' %}active{% endif %}" {% if active_nav == 'audit' %}aria-current="page"{% endif %} data-nav-role="all">Nhật ký</a>
                 </nav>
 
                 <details id="user-account-menu" class="user-menu">
-                    <summary class="user-menu-trigger" aria-label="Tài khoản và tiện ích">
+                    <summary class="user-menu-trigger" aria-label="Tài khoản">
                         <span id="user-avatar-initial" class="user-avatar-dot" aria-hidden="true">P</span>
                         <span id="user-short-label" class="user-short-label">Tài khoản</span>
                         <span aria-hidden="true" class="user-caret">▾</span>
@@ -66,11 +70,6 @@
                         <div id="user-menu-head" class="user-menu-head hidden">
                             <span id="parent-email-badge" class="user-menu-email hidden"></span>
                         </div>
-                        <a href="/dashboard/reports" class="user-menu-item" data-nav-role="parent">📊 Báo cáo &amp; Xuất PDF/CSV</a>
-                        <a href="/dashboard/child-view" class="user-menu-item" data-nav-role="all">☺ Góc của bé</a>
-                        <a href="/dashboard/block" class="user-menu-item" data-nav-role="all">🛡️ Xem mẫu màn hình khóa</a>
-                        <a href="/dashboard#settings-section" class="user-menu-item" data-nav-role="parent">⚙ Cài đặt &amp; Ghép đôi PIN</a>
-                        <div class="user-menu-divider"></div>
                         <button type="button" id="logout-btn" class="user-menu-logout">Đăng xuất</button>
                     </div>
                 </details>
@@ -85,13 +84,13 @@
         <!-- Mobile Drawer -->
         <div id="mobile-drawer" class="mobile-drawer" aria-label="Menu di động">
             <div class="mobile-drawer-links">
-                <a href="/dashboard" class="nav-link {% if active_nav == 'overview' %}active{% endif %}" data-nav-role="parent">Tổng quan</a>
+                <a href="/dashboard{% if active_nav == 'overview' %}#overview-section{% endif %}" class="nav-link {% if active_nav == 'overview' %}active{% endif %}" data-nav-role="parent">Tổng quan</a>
                 <a href="/dashboard/timeline" class="nav-link {% if active_nav == 'timeline' %}active{% endif %}" data-nav-role="parent">Dòng thời gian</a>
                 <a href="/dashboard#schedule-section" class="nav-link" data-nav-role="parent">Lịch tuần</a>
-                <a href="/dashboard/reports" class="nav-link {% if active_nav == 'reports' %}active{% endif %}" data-nav-role="parent">Báo cáo PDF/CSV</a>
-                <a href="/dashboard/domains" class="nav-link {% if active_nav == 'domains' %}active{% endif %}" data-nav-role="parent">Ứng dụng &amp; Tên miền</a>
+                <a href="/dashboard/reports" class="nav-link {% if active_nav == 'reports' %}active{% endif %}" data-nav-role="parent">Báo cáo</a>
+                <a href="/dashboard/domains" class="nav-link {% if active_nav == 'domains' %}active{% endif %}" data-nav-role="parent">Trang web</a>
                 <a href="/dashboard/requests" class="nav-link {% if active_nav == 'requests' %}active{% endif %}" data-nav-role="all">Yêu cầu</a>
-                <a href="/dashboard/audit" class="nav-link {% if active_nav == 'audit' %}active{% endif %}" data-nav-role="all">Nhật ký luật</a>
+                <a href="/dashboard/audit" class="nav-link {% if active_nav == 'audit' %}active{% endif %}" data-nav-role="all">Nhật ký</a>
                 <a href="/dashboard/child-view" class="nav-link {% if active_nav == 'child_view' %}active{% endif %}" data-nav-role="all">Góc của bé</a>
                 <a href="/dashboard#settings-section" class="nav-link" data-nav-role="parent">Cài đặt</a>
             </div>
@@ -102,6 +101,7 @@
         </div>
     </header>
 
+    {% if family_nav %}{% include 'family_nav.html' %}{% endif %}
     <main class="container main-content">
         <div id="toast-container" class="toast-container" aria-live="polite"></div>
         {% block content %}{% endblock %}
@@ -119,7 +119,7 @@
         </div>
     </footer>
 
-    {% if not hide_primary_nav | default(false) %}
+    {% if not family_nav and not hide_primary_nav | default(false) %}
     <nav class="mobile-bottom-nav" aria-label="Điều hướng nhanh">
         <a href="/dashboard" class="bottom-nav-item {% if active_nav == 'overview' %}active{% endif %}" data-nav-role="parent">
             <span class="bottom-nav-icon" aria-hidden="true">⌂</span>

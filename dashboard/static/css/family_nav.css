@@ -1,0 +1,94 @@
+/* One set of destinations for the desktop rail and compact mobile bar. */
+/* This sheet is loaded only for the shared dashboard navigation.
+   Clip horizontal overflow without making body the sticky header's scroll container. */
+html { scrollbar-gutter: stable; }
+body { overflow-x: clip; }
+body .topbar { font-family: var(--font-sans); }
+body .brand-title-row strong { inline-size: 9em; }
+body .role-pill { min-inline-size: 7.5em; justify-content: center; }
+body .topbar-nav { display: none; }
+body .topbar-inner { grid-template-columns: auto 1fr auto; }
+body .nav-cluster-center { justify-content: start; }
+.family-nav {
+    position: fixed;
+    z-index: 35;
+    background: white;
+    display: flex;
+    gap: 6px;
+    inset: 63px auto 0 0;
+    flex-direction: column;
+    width: 208px;
+    padding: 24px 12px;
+    overflow-y: auto;
+    border-right: 1px solid var(--border-subtle);
+}
+.family-nav :is(a,button) {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px;
+    min-height: 46px;
+    border-radius: 14px;
+    color: #485471;
+    text-decoration: none;
+    font: 600 14px "Be Vietnam Pro", sans-serif;
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+}
+.family-nav button { display: none; }
+.family-nav :is(a,button):hover { background: #f5f6fd; }
+.family-nav :is([aria-current],[aria-expanded="true"]) { background: #eeeaff; color: #5335bc; }
+.family-nav svg { flex-shrink: 0; }
+#schedule-section, #settings-section { scroll-margin-top: 84px; }
+@media (min-width: 1141px) {
+    body { padding-left: 208px; }
+    body .topbar { margin-left: -208px; }
+    .family-nav [data-key="settings"] { margin-top: auto; }
+
+}
+@media (max-width: 1140px) {
+    body { padding-bottom: calc(82px + env(safe-area-inset-bottom)); }
+    .family-nav {
+        inset: auto 0 0;
+        width: auto;
+        flex-direction: row;
+        gap: 2px;
+        border: 0;
+        border-top: 1px solid #e5e4f2;
+        padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+        box-shadow: 0 -5px 20px #3526730a;
+    }
+    .family-nav :is(a,button) {
+        flex: 1 1 0;
+        flex-direction: column;
+        justify-content: center;
+        min-width: 0;
+        padding: 6px 0;
+        font-size: clamp(10px, 2.95vw, 13px);
+        gap: 5px;
+    }
+    .family-nav button { display: flex; }
+    .family-nav:has([data-key="overview"]:not(.hidden)):has([aria-current]:is(
+        [data-key="domains"], [data-key="timeline"], [data-key="audit"],
+        [data-key="child_view"], [data-key="settings"])) button {
+        background: #eeeaff;
+        color: #5335bc;
+    }
+    .family-nav [data-key]:is([data-key="settings"],[data-key="timeline"],[data-key="domains"]),
+    .family-nav:has([data-key="overview"]:not(.hidden)) :is([data-key="child_view"],[data-key="audit"]) { display: none; }
+    .family-nav .nav-count-badge { position: absolute; top: 0; left: 55%; }
+    body .mobile-drawer.open { max-height: calc(100dvh - 155px - env(safe-area-inset-bottom)); overflow-y: auto; }
+    body .mobile-menu-btn { min-width: 44px; min-height: 44px; }
+    html { scroll-padding-bottom: 90px; }
+}
+@media (max-width: 540px) {
+    body .topbar-inner { gap: 4px; }
+    body .brand { gap: 6px; padding: 0; }
+    body .brand-title-row { flex-direction: column; align-items: start; gap: 1px; }
+    body .brand-title-row strong { font-size: 13px; }
+    body .user-caret { display: none; }
+    body .user-menu-trigger { padding: 8px; }
+    body .mobile-drawer-footer { flex-wrap: wrap; overflow-wrap: anywhere; }
+}

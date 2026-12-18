@@ -1,7 +1,8 @@
 {% extends "base.html" %}
+{% block head %}<link rel="stylesheet" href="/dashboard/static/css/family.css">{% endblock %}
 {% set active_nav = 'requests' %}
 
-{% block title %}Phê duyệt Yêu cầu (NT3) — OpenGuard Kids{% endblock %}
+{% block title %}Phê duyệt Yêu cầu — OpenGuard Kids{% endblock %}
 
 {% block content %}
 <div class="dashboard-shell">
@@ -9,7 +10,7 @@
     <section class="card">
         <div class="child-bar-top">
             <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
-                <h1>Yêu cầu của trẻ</h1>
+                <h1>Yêu cầu từ con</h1>
                 <span id="ws-connection-badge" class="pill pill-neutral">Chờ kết nối</span>
                 <span id="req-ws-note" class="small-text muted"></span>
             </div>
@@ -18,8 +19,8 @@
                     <option value="">Tất cả hồ sơ con</option>
                 </select>
                 <div class="segmented-group" role="group" aria-label="Lọc trạng thái yêu cầu">
-                    <button type="button" class="seg-btn active" data-status="">Tất cả</button>
-                    <button type="button" class="seg-btn" data-status="pending">Chờ duyệt</button>
+                    <button type="button" class="seg-btn " data-status="">Tất cả</button>
+                    <button type="button" class="seg-btn active" data-status="pending">Chờ duyệt</button>
                     <button type="button" class="seg-btn" data-status="approved">Đã duyệt</button>
                     <button type="button" class="seg-btn" data-status="rejected">Từ chối</button>
                 </div>
@@ -33,8 +34,8 @@
     <section id="create-req-card" class="card card-tint hidden">
         <div class="card-header">
             <div>
-                <h3>Gửi yêu cầu mới tới Phụ huynh (NT3)</h3>
-                <small class="muted">Tuân thủ NT2: Chỉ nhập tên miền cấp hai hoặc tên ứng dụng, không nhập URL chi tiết.</small>
+                <h3>Gửi yêu cầu mới tới Phụ huynh</h3>
+                <small class="muted">Nhập tên trang web (ví dụ example.com) hoặc tên ứng dụng.</small>
             </div>
             <button type="button" id="btn-close-create-req" class="btn btn-outline btn-xs">Đóng</button>
         </div>
@@ -148,7 +149,7 @@
     let currentUser = null;
     let childrenList = [];
     let childrenMap = new Map();
-    let currentStatus = '';
+    let currentStatus = 'pending';
     let currentOffset = 0;
     let currentTotal = 0;
     let wsClient = null;
@@ -265,7 +266,7 @@
         if (reqItem.target_subject) {
             const subjLine = document.createElement('div');
             subjLine.className = 'small-text muted mt-1';
-            subjLine.textContent = 'Đối tượng liên quan (NT2): ';
+            subjLine.textContent = 'Trang web hoặc ứng dụng: ';
             const codeEl = document.createElement('code');
             codeEl.textContent = toSecondLevelDomain(reqItem.target_subject) || reqItem.target_subject;
             subjLine.appendChild(codeEl);
@@ -372,7 +373,7 @@
                             'success'
                         );
                     } else {
-                        showToast('Đã từ chối yêu cầu #' + reqItem.id + ' và ghi Audit Log NT5.', 'info');
+                        showToast('Đã từ chối yêu cầu #' + reqItem.id + '.', 'info');
                     }
                     await refreshAll();
                 } catch (_err) {
@@ -630,7 +631,7 @@
             if (isParentOrAdmin()) {
                 createCard.classList.add('hidden');
             }
-            showToast('Đã gửi yêu cầu NT3 thành công!', 'success');
+            showToast('Đã gửi yêu cầu thành công!', 'success');
             currentOffset = 0;
             await refreshAll();
         } finally {

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% block head %}<link rel="stylesheet" href="/dashboard/static/css/family.css">{% endblock %}
 {% set active_nav = 'child_view' %}
 
 {% block body_class %}child-view-theme{% endblock %}
@@ -10,14 +11,7 @@
     <section class="card child-hero-card">
         <div class="child-hero-top">
             <div class="child-hero-identity">
-                <div class="child-mascot" aria-hidden="true">
-                    <svg width="36" height="36" viewBox="0 0 36 36" fill="none">
-                        <path d="M18 3L5 8.5V17.5C5 25.5 10.6 31.8 18 33.5C25.4 31.8 31 25.5 31 17.5V8.5L18 3Z" fill="#6D4AFF"/>
-                        <circle cx="13.5" cy="17" r="2.2" fill="#FFFFFF"/>
-                        <circle cx="22.5" cy="17" r="2.2" fill="#FFFFFF"/>
-                        <path d="M14 22.5C15.2 24.2 20.8 24.2 22 22.5" stroke="#FEF08A" stroke-width="2.2" stroke-linecap="round"/>
-                    </svg>
-                </div>
+                {% include 'may.html' %}
                 <div>
                     <h1 id="cv-greeting-title">Chào em! Hôm nay em đã dùng gì?</h1>
                     <p class="subtle-text">Em và ba mẹ cùng xem chung một bộ số liệu trung thực.</p>
@@ -36,6 +30,7 @@
         </div>
 
         <div id="cv-quota-box" class="child-quota-box hidden">
+            <strong id="remaining"></strong>
             <div class="child-quota-header">
                 <span id="cv-quota-summary">Thời gian em đã dùng: 0 phút / 120 phút</span>
                 <span id="cv-safesearch-pill" class="pill pill-safe">Tìm kiếm an toàn: Đang bật</span>
@@ -44,7 +39,7 @@
                 <div id="cv-progress-fill" class="quota-progress-fill" style="width: 0%;"></div>
             </div>
             <div class="small-text subtle-text mt-1" id="cv-quota-hint">
-                Cần làm bài tập thêm? Nhắn ba mẹ ở mục bên dưới hoặc <a href="/dashboard/block">xem màn hình tạm khóa</a>.
+                <a class="btn btn-primary" href="#cv-tab-more-time">Nhắn cho ba mẹ</a> hoặc <a href="/dashboard/block">xem màn hình tạm khóa</a>.
             </div>
         </div>
     </section>
@@ -89,7 +84,7 @@
         <section class="child-two-col">
             <article class="card">
                 <div class="card-header">
-                    <h3>Phần mềm em đã mở</h3>
+                    <h3>Ứng dụng em đã dùng</h3>
                 </div>
                 <div id="cv-top-apps-list" class="friendly-bar-list"></div>
             </article>
@@ -234,6 +229,14 @@
     const childSelect = document.getElementById('cv-child-select');
     const emptyState = document.getElementById('cv-empty-state');
     const workspace = document.getElementById('cv-workspace');
+    const may = document.getElementById('may');
+    let quotaMood = 'hello';
+    let sentTimer;
+    function showMood(mood) {
+        clearTimeout(sentTimer);
+        may.dataset.mood = mood;
+    }
+
     const quotaBox = document.getElementById('cv-quota-box');
     const tabMoreTime = document.getElementById('cv-tab-more-time');
     const tabUnblock = document.getElementById('cv-tab-unblock');
@@ -465,6 +468,13 @@
             ? 'Hôm nay em đã dùng: ' + formatMinutes(usedMin) + ' / Hạn mức ' + formatMinutes(activeLimit)
             : '7 ngày qua em đã dùng: ' + formatMinutes(usedMin) + ' (Trung bình ' + formatMinutes(report.avg_daily_active_minutes) + '/ngày)';
 
+        const remaining = Math.max(0, activeLimit - usedMin);
+        quotaMood = currentPeriod !== 'day' || usedMin === 0 ? 'hello'
+            : remaining === 0 ? 'rest' : remaining <= 15 ? 'soon' : 'happy';
+        showMood(quotaMood);
+        document.getElementById('remaining').textContent = currentPeriod !== 'day' ? ''
+            : remaining === 0 ? 'Đã đến giờ nghỉ rồi!'
+            : 'Em còn ' + formatMinutes(remaining) + (remaining <= 15 ? ' · Nhớ lưu bài nhé!' : '');
         fill.style.width = pct + '%';
         fill.className = 'quota-progress-fill' + (pct >= 95 ? ' level-limit' : (pct >= 75 ? ' level-warn' : ''));
         bar.setAttribute('aria-valuenow', String(pct));
@@ -669,7 +679,12 @@
             reqSubjectInput.value = '';
             document.getElementById('cv-req-reason').value = '';
             showToast('Đã gửi lời nhắn tới ba mẹ thành công!', 'success');
+            const recipient = payload.child_id;
             await loadChildViewData();
+            if (recipient === currentChildId) {
+                showMood('sent');
+                sentTimer = setTimeout(() => showMood(quotaMood), 4500);
+            }
         } finally {
             submitBtn.disabled = false;
         }
