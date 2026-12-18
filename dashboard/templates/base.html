@@ -4,22 +4,100 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}{{ app_name | default("OpenGuard Kids") }}{% endblock %}</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/dashboard/static/css/style.css">
     {% block head %}{% endblock %}
 </head>
-<body>
+<body class="{% block body_class %}{% endblock %}">
+    {% set active_nav = active_nav | default('') %}
     <header class="topbar">
         <div class="container topbar-inner">
-            <a href="/dashboard" class="brand">
-                <span class="brand-badge" aria-hidden="true">OGK</span>
-                <span class="brand-text">
-                    <strong>OpenGuard Kids</strong>
-                    <small>Bảng điều khiển Phụ huynh (Cloud / Local)</small>
-                </span>
-            </a>
-            {% block nav %}{% endblock %}
-            <div class="topbar-actions">
-                {% block header_actions %}{% endblock %}
+            <!-- Cụm Trái: Tổng quan, Dòng thời gian, Lịch tuần -->
+            <div class="nav-cluster nav-cluster-left">
+                {% if not hide_primary_nav | default(false) %}
+                <nav class="topbar-nav" aria-label="Điều hướng trái">
+                    <a href="/dashboard" class="nav-link {% if active_nav == 'overview' %}active{% endif %}" {% if active_nav == 'overview' %}aria-current="page"{% endif %} data-nav-role="parent">Tổng quan</a>
+                    <a href="/dashboard/timeline" class="nav-link {% if active_nav == 'timeline' %}active{% endif %}" {% if active_nav == 'timeline' %}aria-current="page"{% endif %} data-nav-role="parent">Dòng thời gian</a>
+                    <a href="/dashboard#schedule-section" class="nav-link" data-nav-role="parent">Lịch tuần</a>
+                </nav>
+                {% endif %}
+                <button type="button" id="mobile-menu-toggle" class="mobile-menu-btn" aria-label="Mở menu điều hướng" aria-expanded="false">☰</button>
+            </div>
+
+            <!-- Cụm Giữa: Logo + Tên + Vai trò -->
+            <div class="nav-cluster nav-cluster-center">
+                <a href="/dashboard" class="brand">
+                    <span class="brand-badge" aria-hidden="true">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+                            <path d="M12 2L4 5.5V11.5C4 16.8 7.4 21.1 12 22.5C16.6 21.1 20 16.8 20 11.5V5.5L12 2Z" fill="rgba(255,255,255,0.22)" stroke="#FFFFFF" stroke-width="1.8"/>
+                            <path d="M9 12.2L11.2 14.4L15.5 9.8" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                    </span>
+                    <span class="brand-title-row">
+                        <strong>OpenGuard Kids</strong>
+                        <span id="nav-role-badge" class="role-pill {% if active_nav == 'child_view' %}role-child{% endif %}">
+                            {% if active_nav == 'child_view' %}Góc của bé{% else %}Phụ huynh{% endif %}
+                        </span>
+                    </span>
+                </a>
+            </div>
+
+            <!-- Cụm Phải: Tên miền, Yêu cầu, Nhật ký & Menu Tài khoản gọn gàng -->
+            <div class="nav-cluster nav-cluster-right">
+                {% if not hide_primary_nav | default(false) %}
+                <nav class="topbar-nav" aria-label="Điều hướng phải">
+                    <a href="/dashboard/domains" class="nav-link {% if active_nav == 'domains' %}active{% endif %}" {% if active_nav == 'domains' %}aria-current="page"{% endif %} data-nav-role="parent">Tên miền</a>
+                    <a href="/dashboard/requests" class="nav-link {% if active_nav == 'requests' %}active{% endif %}" {% if active_nav == 'requests' %}aria-current="page"{% endif %} data-nav-role="all">
+                        <span>Yêu cầu</span>
+                        <span id="nav-pending-badge" class="nav-count-badge hidden" title="Yêu cầu chờ duyệt">0</span>
+                    </a>
+                    <a href="/dashboard/audit" class="nav-link {% if active_nav == 'audit' %}active{% endif %}" {% if active_nav == 'audit' %}aria-current="page"{% endif %} data-nav-role="all">Nhật ký</a>
+                </nav>
+
+                <details id="user-account-menu" class="user-menu">
+                    <summary class="user-menu-trigger" aria-label="Tài khoản và tiện ích">
+                        <span id="user-avatar-initial" class="user-avatar-dot" aria-hidden="true">P</span>
+                        <span id="user-short-label" class="user-short-label">Tài khoản</span>
+                        <span aria-hidden="true" class="user-caret">▾</span>
+                    </summary>
+                    <div class="user-menu-dropdown">
+                        <div id="user-menu-head" class="user-menu-head hidden">
+                            <span id="parent-email-badge" class="user-menu-email hidden"></span>
+                        </div>
+                        <a href="/dashboard/reports" class="user-menu-item" data-nav-role="parent">📊 Báo cáo &amp; Xuất PDF/CSV</a>
+                        <a href="/dashboard/child-view" class="user-menu-item" data-nav-role="all">☺ Góc của bé</a>
+                        <a href="/dashboard/block" class="user-menu-item" data-nav-role="all">🛡️ Xem mẫu màn hình khóa</a>
+                        <a href="/dashboard#settings-section" class="user-menu-item" data-nav-role="parent">⚙ Cài đặt &amp; Ghép đôi PIN</a>
+                        <div class="user-menu-divider"></div>
+                        <button type="button" id="logout-btn" class="user-menu-logout">Đăng xuất</button>
+                    </div>
+                </details>
+                {% else %}
+                <div class="topbar-actions">
+                    {% block header_actions %}{% endblock %}
+                </div>
+                {% endif %}
+            </div>
+        </div>
+
+        <!-- Mobile Drawer -->
+        <div id="mobile-drawer" class="mobile-drawer" aria-label="Menu di động">
+            <div class="mobile-drawer-links">
+                <a href="/dashboard" class="nav-link {% if active_nav == 'overview' %}active{% endif %}" data-nav-role="parent">Tổng quan</a>
+                <a href="/dashboard/timeline" class="nav-link {% if active_nav == 'timeline' %}active{% endif %}" data-nav-role="parent">Dòng thời gian</a>
+                <a href="/dashboard#schedule-section" class="nav-link" data-nav-role="parent">Lịch tuần</a>
+                <a href="/dashboard/reports" class="nav-link {% if active_nav == 'reports' %}active{% endif %}" data-nav-role="parent">Báo cáo PDF/CSV</a>
+                <a href="/dashboard/domains" class="nav-link {% if active_nav == 'domains' %}active{% endif %}" data-nav-role="parent">Ứng dụng &amp; Tên miền</a>
+                <a href="/dashboard/requests" class="nav-link {% if active_nav == 'requests' %}active{% endif %}" data-nav-role="all">Yêu cầu</a>
+                <a href="/dashboard/audit" class="nav-link {% if active_nav == 'audit' %}active{% endif %}" data-nav-role="all">Nhật ký luật</a>
+                <a href="/dashboard/child-view" class="nav-link {% if active_nav == 'child_view' %}active{% endif %}" data-nav-role="all">Góc của bé</a>
+                <a href="/dashboard#settings-section" class="nav-link" data-nav-role="parent">Cài đặt</a>
+            </div>
+            <div class="mobile-drawer-footer">
+                <span id="mobile-email-display" class="small-text muted"></span>
+                <button type="button" id="mobile-logout-btn" class="btn btn-outline btn-xs">Đăng xuất</button>
             </div>
         </div>
     </header>
@@ -29,12 +107,42 @@
         {% block content %}{% endblock %}
     </main>
 
+    <!-- Footer tối giản, nhẹ mắt -->
     <footer class="footer">
         <div class="container footer-inner">
-            <span>OpenGuard Kids — Bảo vệ trẻ em minh bạch &amp; nhân văn (NT2, NT5, F1–F5)</span>
-            <span>Dữ liệu nhật ký tự động xóa vĩnh viễn sau {{ retention_days | default(90) }} ngày (Nghị định 13/2023/NĐ-CP)</span>
+            <span>OpenGuard Kids · Tự động xóa nhật ký sau {{ retention_days | default(90) }} ngày</span>
+            <div class="footer-minimal-links">
+                <a href="/dashboard/child-view">Góc của bé</a>
+                <span aria-hidden="true">·</span>
+                <a href="https://111.vn" target="_blank" rel="noopener noreferrer">Tổng đài 111</a>
+            </div>
         </div>
     </footer>
+
+    {% if not hide_primary_nav | default(false) %}
+    <nav class="mobile-bottom-nav" aria-label="Điều hướng nhanh">
+        <a href="/dashboard" class="bottom-nav-item {% if active_nav == 'overview' %}active{% endif %}" data-nav-role="parent">
+            <span class="bottom-nav-icon" aria-hidden="true">⌂</span>
+            <span>Tổng quan</span>
+        </a>
+        <a href="/dashboard/timeline" class="bottom-nav-item {% if active_nav == 'timeline' %}active{% endif %}" data-nav-role="parent">
+            <span class="bottom-nav-icon" aria-hidden="true">▤</span>
+            <span>Timeline</span>
+        </a>
+        <a href="/dashboard/domains" class="bottom-nav-item {% if active_nav == 'domains' %}active{% endif %}" data-nav-role="parent">
+            <span class="bottom-nav-icon" aria-hidden="true">⊞</span>
+            <span>Tên miền</span>
+        </a>
+        <a href="/dashboard/requests" class="bottom-nav-item {% if active_nav == 'requests' %}active{% endif %}" data-nav-role="all">
+            <span class="bottom-nav-icon" aria-hidden="true">✉</span>
+            <span>Yêu cầu</span>
+        </a>
+        <a href="/dashboard/child-view" class="bottom-nav-item {% if active_nav == 'child_view' %}active{% endif %}" data-nav-role="all">
+            <span class="bottom-nav-icon" aria-hidden="true">☺</span>
+            <span>Góc của bé</span>
+        </a>
+    </nav>
+    {% endif %}
 
     {% block scripts %}{% endblock %}
 </body>

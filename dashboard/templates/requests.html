@@ -1,0 +1,657 @@
+{% extends "base.html" %}
+{% set active_nav = 'requests' %}
+
+{% block title %}Phê duyệt Yêu cầu (NT3) — OpenGuard Kids{% endblock %}
+
+{% block content %}
+<div class="dashboard-shell">
+    <!-- Thanh bộ lọc hồ sơ & trạng thái -->
+    <section class="card">
+        <div class="child-bar-top">
+            <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+                <h1>Yêu cầu của trẻ</h1>
+                <span id="ws-connection-badge" class="pill pill-neutral">Chờ kết nối</span>
+                <span id="req-ws-note" class="small-text muted"></span>
+            </div>
+            <div class="report-controls">
+                <select id="req-child-select" class="select-input" aria-label="Lọc theo hồ sơ trẻ">
+                    <option value="">Tất cả hồ sơ con</option>
+                </select>
+                <div class="segmented-group" role="group" aria-label="Lọc trạng thái yêu cầu">
+                    <button type="button" class="seg-btn active" data-status="">Tất cả</button>
+                    <button type="button" class="seg-btn" data-status="pending">Chờ duyệt</button>
+                    <button type="button" class="seg-btn" data-status="approved">Đã duyệt</button>
+                    <button type="button" class="seg-btn" data-status="rejected">Từ chối</button>
+                </div>
+                <button type="button" id="btn-refresh-requests" class="btn btn-outline btn-sm">Làm mới</button>
+                <button type="button" id="btn-toggle-create-req" class="btn btn-primary-soft btn-sm">+ Gửi yêu cầu</button>
+            </div>
+        </div>
+    </section>
+
+    <!-- Form gửi yêu cầu NT3 (dùng cho child-view hoặc phụ huynh thử nhanh) -->
+    <section id="create-req-card" class="card card-tint hidden">
+        <div class="card-header">
+            <div>
+                <h3>Gửi yêu cầu mới tới Phụ huynh (NT3)</h3>
+                <small class="muted">Tuân thủ NT2: Chỉ nhập tên miền cấp hai hoặc tên ứng dụng, không nhập URL chi tiết.</small>
+            </div>
+            <button type="button" id="btn-close-create-req" class="btn btn-outline btn-xs">Đóng</button>
+        </div>
+        <form id="create-req-form" class="domain-form-grid">
+            <div class="form-group">
+                <label for="create-req-child">Hồ sơ trẻ</label>
+                <select id="create-req-child" class="select-input" required></select>
+            </div>
+            <div class="form-group">
+                <label for="create-req-type">Loại yêu cầu</label>
+                <select id="create-req-type" class="select-input">
+                    <option value="more_time">Xin thêm giờ sử dụng</option>
+                    <option value="unblock">Báo chặn nhầm trang web / ứng dụng</option>
+                </select>
+            </div>
+            <div id="create-req-minutes-group" class="form-group">
+                <label for="create-req-minutes">Số phút xin thêm (1–180)</label>
+                <input id="create-req-minutes" type="number" min="1" max="180" value="15">
+            </div>
+            <div id="create-req-subject-group" class="form-group hidden">
+                <label for="create-req-subject">Tên miền hoặc ứng dụng bị chặn nhầm</label>
+                <input id="create-req-subject" type="text" maxlength="255" placeholder="vd: khanacademy.org hoặc scratch.exe">
+            </div>
+            <div class="form-group" style="grid-column: 1 / -1;">
+                <label for="create-req-reason">Lý do gửi ba mẹ</label>
+                <input id="create-req-reason" type="text" maxlength="255" placeholder="vd: Con cần làm nốt bài tập Toán trực tuyến">
+            </div>
+            <div class="domain-form-actions">
+                <button type="submit" id="btn-submit-create-req" class="btn btn-primary">Gửi yêu cầu</button>
+                <button type="button" id="btn-cancel-create-req" class="btn btn-outline">Hủy</button>
+            </div>
+        </form>
+    </section>
+
+    <!-- 4 KPI tóm tắt -->
+    <section class="kpi-grid" aria-label="Thống kê yêu cầu">
+        <article class="card kpi-card">
+            <span class="kpi-label">Đang chờ duyệt</span>
+            <strong id="stat-req-pending" class="kpi-value">0</strong>
+        </article>
+        <article class="card kpi-card kpi-teal">
+            <span class="kpi-label">Đã phê duyệt</span>
+            <strong id="stat-req-approved" class="kpi-value">0</strong>
+        </article>
+        <article class="card kpi-card kpi-danger">
+            <span class="kpi-label">Đã từ chối</span>
+            <strong id="stat-req-rejected" class="kpi-value">0</strong>
+        </article>
+        <article class="card kpi-card">
+            <span class="kpi-label">Tổng yêu cầu</span>
+            <strong id="stat-req-total" class="kpi-value">0</strong>
+        </article>
+    </section>
+
+    <!-- Danh sách yêu cầu -->
+    <section id="requests-empty-state" class="card empty-state hidden">
+        <h3>Chưa có yêu cầu nào phù hợp</h3>
+        <p class="muted">
+            Khi trẻ nhấn <strong>"Xin thêm giờ"</strong> hoặc <strong>"Báo chặn nhầm"</strong> trên màn hình thông báo khóa hoặc Góc của bé, yêu cầu sẽ xuất hiện tại đây theo thời gian thực.
+        </p>
+    </section>
+
+    <div id="requests-list" class="requests-list" aria-live="polite"></div>
+
+    <div id="requests-pagination" class="card pagination-bar hidden">
+        <span id="req-page-info" class="muted small-text tabular-nums">Hiển thị 0–0 / 0</span>
+        <div class="pagination-actions">
+            <button type="button" id="req-prev-btn" class="btn btn-outline btn-sm">← Trước</button>
+            <button type="button" id="req-next-btn" class="btn btn-outline btn-sm">Sau →</button>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/dashboard/static/js/common.js"></script>
+<script src="/dashboard/static/js/websocket.js"></script>
+<script>
+(function initRequestsPage() {
+    'use strict';
+
+    const PAGE_SIZE = 20;
+    const {
+        toSecondLevelDomain,
+        getSavedChildId,
+        persistSelectedChildId,
+        showToast,
+        apiFetch,
+        extractErrorMessage,
+        formatTimestamp,
+        initNavigationShell,
+        updateNavbarPendingBadge
+    } = window.OGKCommon;
+
+    const childSelect = document.getElementById('req-child-select');
+    const createChildSelect = document.getElementById('create-req-child');
+    const createCard = document.getElementById('create-req-card');
+    const createForm = document.getElementById('create-req-form');
+    const createTypeSelect = document.getElementById('create-req-type');
+    const createMinutesGroup = document.getElementById('create-req-minutes-group');
+    const createSubjectGroup = document.getElementById('create-req-subject-group');
+    const requestsList = document.getElementById('requests-list');
+    const emptyState = document.getElementById('requests-empty-state');
+    const paginationBox = document.getElementById('requests-pagination');
+    const pageInfoEl = document.getElementById('req-page-info');
+    const prevBtn = document.getElementById('req-prev-btn');
+    const nextBtn = document.getElementById('req-next-btn');
+    const wsBadge = document.getElementById('ws-connection-badge');
+    const wsNote = document.getElementById('req-ws-note');
+
+    let currentUser = null;
+    let childrenList = [];
+    let childrenMap = new Map();
+    let currentStatus = '';
+    let currentOffset = 0;
+    let currentTotal = 0;
+    let wsClient = null;
+
+    function isParentOrAdmin() {
+        return Boolean(currentUser && (currentUser.role === 'parent' || currentUser.role === 'admin'));
+    }
+
+    function updateCreateTypeFields() {
+        const isMoreTime = createTypeSelect.value === 'more_time';
+        createMinutesGroup.classList.toggle('hidden', !isMoreTime);
+        createSubjectGroup.classList.toggle('hidden', isMoreTime);
+        document.getElementById('create-req-minutes').required = isMoreTime;
+        document.getElementById('create-req-subject').required = !isMoreTime;
+    }
+
+    function buildQuery(extraParams) {
+        const params = new URLSearchParams();
+        if (childSelect.value) {
+            params.set('child_id', childSelect.value);
+        }
+        Object.keys(extraParams || {}).forEach((k) => {
+            const val = extraParams[k];
+            if (val !== undefined && val !== null && val !== '') {
+                params.set(k, String(val));
+            }
+        });
+        return params.toString();
+    }
+
+    async function loadSummaryCounts() {
+        const [pRes, aRes, rRes] = await Promise.all([
+            apiFetch('/api/v1/requests?' + buildQuery({ status: 'pending', limit: 1 })),
+            apiFetch('/api/v1/requests?' + buildQuery({ status: 'approved', limit: 1 })),
+            apiFetch('/api/v1/requests?' + buildQuery({ status: 'rejected', limit: 1 }))
+        ]);
+        const pCount = pRes.ok ? Number((await pRes.json()).total || 0) : 0;
+        const aCount = aRes.ok ? Number((await aRes.json()).total || 0) : 0;
+        const rCount = rRes.ok ? Number((await rRes.json()).total || 0) : 0;
+        document.getElementById('stat-req-pending').textContent = String(pCount);
+        document.getElementById('stat-req-approved').textContent = String(aCount);
+        document.getElementById('stat-req-rejected').textContent = String(rCount);
+        document.getElementById('stat-req-total').textContent = String(pCount + aCount + rCount);
+    }
+
+    function createPill(className, text) {
+        const span = document.createElement('span');
+        span.className = 'pill ' + className;
+        span.textContent = text;
+        return span;
+    }
+
+    function renderRequestCard(reqItem) {
+        const card = document.createElement('article');
+        card.className = 'request-card status-' + reqItem.status;
+
+        const top = document.createElement('div');
+        top.className = 'request-card-top';
+
+        const titleGroup = document.createElement('div');
+        titleGroup.className = 'request-title-group';
+
+        const badges = document.createElement('div');
+        badges.className = 'request-badges';
+
+        const childName = childrenMap.get(reqItem.child_id) || ('Trẻ #' + reqItem.child_id);
+        badges.appendChild(createPill('pill-neutral', childName));
+
+        if (reqItem.request_type === 'more_time') {
+            badges.appendChild(
+                createPill('pill-primary', 'Xin thêm ' + reqItem.requested_minutes + ' phút')
+            );
+        } else {
+            badges.appendChild(
+                createPill('pill-warn', 'Báo chặn nhầm: ' + (toSecondLevelDomain(reqItem.target_subject) || reqItem.target_subject || '--'))
+            );
+        }
+
+        if (reqItem.status === 'pending') {
+            badges.appendChild(createPill('pill-warn', 'Đang chờ duyệt'));
+        } else if (reqItem.status === 'approved') {
+            const extra = reqItem.request_type === 'more_time' && reqItem.granted_minutes
+                ? ' (+' + reqItem.granted_minutes + 'p)'
+                : '';
+            badges.appendChild(createPill('pill-safe', 'Đã duyệt' + extra));
+        } else {
+            badges.appendChild(createPill('pill-danger', 'Đã từ chối'));
+        }
+
+        const timeMeta = document.createElement('small');
+        timeMeta.className = 'muted tabular-nums';
+        timeMeta.textContent = 'Gửi lúc: ' + formatTimestamp(reqItem.created_at) +
+            (reqItem.resolved_at ? ' • Xử lý lúc: ' + formatTimestamp(reqItem.resolved_at) : '');
+
+        titleGroup.appendChild(badges);
+        titleGroup.appendChild(timeMeta);
+
+        const idTag = document.createElement('span');
+        idTag.className = 'muted small-text tabular-nums';
+        idTag.textContent = '#' + reqItem.id;
+
+        top.appendChild(titleGroup);
+        top.appendChild(idTag);
+        card.appendChild(top);
+
+        const reasonBox = document.createElement('div');
+        reasonBox.className = 'request-reason-box';
+        const reasonLabel = document.createElement('strong');
+        reasonLabel.textContent = 'Lời nhắn của trẻ: ';
+        const reasonText = document.createElement('span');
+        reasonText.textContent = reqItem.reason || 'Không có lời nhắn kèm theo.';
+        reasonBox.appendChild(reasonLabel);
+        reasonBox.appendChild(reasonText);
+        if (reqItem.target_subject) {
+            const subjLine = document.createElement('div');
+            subjLine.className = 'small-text muted mt-1';
+            subjLine.textContent = 'Đối tượng liên quan (NT2): ';
+            const codeEl = document.createElement('code');
+            codeEl.textContent = toSecondLevelDomain(reqItem.target_subject) || reqItem.target_subject;
+            subjLine.appendChild(codeEl);
+            reasonBox.appendChild(subjLine);
+        }
+        card.appendChild(reasonBox);
+
+        if (reqItem.status === 'pending' && isParentOrAdmin()) {
+            const resolveBox = document.createElement('div');
+            resolveBox.className = 'request-resolve-box';
+
+            const inputsRow = document.createElement('div');
+            inputsRow.className = 'resolve-inputs-row' +
+                (reqItem.request_type === 'more_time' ? '' : ' no-minutes');
+
+            let minutesInput = null;
+            if (reqItem.request_type === 'more_time') {
+                const minGroup = document.createElement('div');
+                minGroup.className = 'form-group';
+                minGroup.style.marginBottom = '0';
+                const minLabel = document.createElement('label');
+                minLabel.textContent = 'Số phút thưởng (1–180)';
+                minutesInput = document.createElement('input');
+                minutesInput.type = 'number';
+                minutesInput.min = '1';
+                minutesInput.max = '180';
+                minutesInput.value = String(reqItem.requested_minutes || 15);
+                minGroup.appendChild(minLabel);
+                minGroup.appendChild(minutesInput);
+                inputsRow.appendChild(minGroup);
+            }
+
+            const respGroup = document.createElement('div');
+            respGroup.className = 'form-group';
+            respGroup.style.marginBottom = '0';
+            const respLabel = document.createElement('label');
+            respLabel.textContent = 'Phản hồi gửi cho con (tùy chọn)';
+            const respInput = document.createElement('input');
+            respInput.type = 'text';
+            respInput.maxLength = 255;
+            respInput.placeholder = 'Ví dụ: Ba/mẹ đồng ý để con làm nốt bài nhé';
+            respGroup.appendChild(respLabel);
+            respGroup.appendChild(respInput);
+            inputsRow.appendChild(respGroup);
+            resolveBox.appendChild(inputsRow);
+
+            const actionsRow = document.createElement('div');
+            actionsRow.className = 'resolve-actions-row';
+
+            const approveBtn = document.createElement('button');
+            approveBtn.type = 'button';
+            approveBtn.className = 'btn btn-soft-safe btn-sm btn-pill';
+            approveBtn.textContent = 'Phê duyệt';
+
+            const rejectBtn = document.createElement('button');
+            rejectBtn.type = 'button';
+            rejectBtn.className = 'btn btn-danger-soft btn-sm btn-pill';
+            rejectBtn.textContent = 'Từ chối';
+
+            async function handleResolve(decision) {
+                approveBtn.disabled = true;
+                rejectBtn.disabled = true;
+                const payload = {
+                    decision,
+                    parent_response: respInput.value.trim()
+                };
+                if (decision === 'approved' && minutesInput) {
+                    const mins = Number(minutesInput.value);
+                    if (!Number.isInteger(mins) || mins < 1 || mins > 180) {
+                        showToast('Số phút thưởng phải là số nguyên từ 1 đến 180.', 'error');
+                        approveBtn.disabled = false;
+                        rejectBtn.disabled = false;
+                        return;
+                    }
+                    payload.granted_minutes = mins;
+                }
+                try {
+                    const res = await apiFetch(
+                        '/api/v1/requests/' + encodeURIComponent(reqItem.id) + '/resolve',
+                        {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(payload)
+                        }
+                    );
+                    if (!res.ok) {
+                        showToast(await extractErrorMessage(res, 'Không thể xử lý yêu cầu'), 'error');
+                        approveBtn.disabled = false;
+                        rejectBtn.disabled = false;
+                        return;
+                    }
+                    const updated = await res.json();
+                    const sentCount = (updated.dispatch_results || []).filter(
+                        (d) => d && d.status === 'SENT'
+                    ).length;
+                    if (decision === 'approved') {
+                        const actionLabel = updated.request_type === 'more_time'
+                            ? 'Đã duyệt +' + updated.granted_minutes + ' phút'
+                            : 'Đã duyệt mở chặn ' + updated.target_subject;
+                        showToast(
+                            actionLabel + (sentCount > 0
+                                ? ' & đẩy lệnh tới ' + sentCount + ' thiết bị online!'
+                                : ' (đã lưu, sẽ đồng bộ khi thiết bị online).'),
+                            'success'
+                        );
+                    } else {
+                        showToast('Đã từ chối yêu cầu #' + reqItem.id + ' và ghi Audit Log NT5.', 'info');
+                    }
+                    await refreshAll();
+                } catch (_err) {
+                    showToast('Lỗi kết nối khi xử lý yêu cầu.', 'error');
+                    approveBtn.disabled = false;
+                    rejectBtn.disabled = false;
+                }
+            }
+
+            approveBtn.addEventListener('click', () => handleResolve('approved'));
+            rejectBtn.addEventListener('click', () => handleResolve('rejected'));
+            actionsRow.appendChild(approveBtn);
+            actionsRow.appendChild(rejectBtn);
+            resolveBox.appendChild(actionsRow);
+            card.appendChild(resolveBox);
+        } else if (reqItem.status !== 'pending') {
+            const resNote = document.createElement('div');
+            resNote.className = 'request-resolution-note';
+            const line1 = document.createElement('div');
+            const strong = document.createElement('strong');
+            strong.textContent = 'Phản hồi của phụ huynh: ';
+            const msg = document.createElement('span');
+            msg.textContent = reqItem.parent_response || (
+                reqItem.status === 'approved' ? 'Đã đồng ý.' : 'Chưa đồng ý lần này.'
+            );
+            line1.appendChild(strong);
+            line1.appendChild(msg);
+            resNote.appendChild(line1);
+            card.appendChild(resNote);
+        }
+
+        return card;
+    }
+
+    async function loadRequests() {
+        const qs = buildQuery({
+            status: currentStatus,
+            limit: PAGE_SIZE,
+            offset: currentOffset
+        });
+        const res = await apiFetch('/api/v1/requests?' + qs);
+        if (!res.ok) {
+            showToast(await extractErrorMessage(res, 'Không thể tải danh sách yêu cầu'), 'error');
+            return;
+        }
+        const data = await res.json();
+        currentTotal = Number(data.total || 0);
+        const items = Array.isArray(data.items) ? data.items : [];
+
+        requestsList.textContent = '';
+        if (items.length === 0) {
+            emptyState.classList.remove('hidden');
+            paginationBox.classList.add('hidden');
+            return;
+        }
+
+        emptyState.classList.add('hidden');
+        items.forEach((item) => {
+            requestsList.appendChild(renderRequestCard(item));
+        });
+
+        const startIdx = currentOffset + 1;
+        const endIdx = currentOffset + items.length;
+        pageInfoEl.textContent = 'Hiển thị ' + startIdx + '–' + endIdx + ' / ' + currentTotal + ' yêu cầu';
+        prevBtn.disabled = currentOffset <= 0;
+        nextBtn.disabled = currentOffset + PAGE_SIZE >= currentTotal;
+        paginationBox.classList.toggle('hidden', currentTotal <= PAGE_SIZE && currentOffset === 0);
+    }
+
+    async function refreshAll() {
+        await Promise.all([loadSummaryCounts(), loadRequests(), updateNavbarPendingBadge(childSelect.value)]);
+    }
+
+    async function initRealtimeWebSocket() {
+        if (!isParentOrAdmin()) {
+            if (wsBadge) {
+                wsBadge.className = 'badge badge-connected';
+                wsBadge.textContent = 'Góc của bé';
+            }
+            wsNote.textContent = '';
+            return;
+        }
+        const qs = childSelect.value ? '?child_id=' + encodeURIComponent(childSelect.value) : '';
+        const devRes = await apiFetch('/api/v1/enroll/devices' + qs);
+        if (!devRes.ok) {
+            wsNote.textContent = 'Làm mới thủ công';
+            return;
+        }
+        const devices = await devRes.json();
+        if (!Array.isArray(devices) || devices.length === 0) {
+            if (wsClient) {
+                wsClient.disconnect();
+            }
+            if (wsBadge) {
+                wsBadge.className = 'pill pill-neutral';
+                wsBadge.textContent = 'Chưa ghép thiết bị';
+            }
+            wsNote.textContent = '';
+            return;
+        }
+        const activeDeviceId = devices[0].device_id;
+        if (!wsClient) {
+            wsClient = new window.OpenGuardWebSocketClient({
+                deviceId: activeDeviceId,
+                onStatusChange: (status) => {
+                    if (wsBadge) {
+                        wsBadge.className = 'badge badge-' + String(status).toLowerCase();
+                        wsBadge.textContent = status === 'CONNECTED' ? 'Trực tuyến' : status;
+                    }
+                    if (status === 'CONNECTED') {
+                        wsNote.textContent = activeDeviceId;
+                    }
+                },
+                onChildRequestCreated: (msg) => {
+                    const who = msg.child_name || ('Trẻ #' + msg.child_id);
+                    showToast('Yêu cầu mới từ ' + who + '!', 'info');
+                    refreshAll();
+                },
+                onChildRequestResponse: () => {
+                    refreshAll();
+                },
+                onAuthExpired: () => {
+                    window.sessionStorage.removeItem(window.OGKCommon.TOKEN_KEY);
+                    window.location.replace('/dashboard/login');
+                }
+            });
+        }
+        wsClient.connect(activeDeviceId);
+    }
+
+    async function bootstrap() {
+        const meRes = await apiFetch('/api/v1/auth/me');
+        if (!meRes.ok) {
+            return;
+        }
+        currentUser = await meRes.json();
+        initNavigationShell(currentUser, () => wsClient);
+
+        const childRes = await apiFetch('/api/v1/policy/children');
+        if (childRes.ok) {
+            childrenList = await childRes.json();
+        }
+        childrenMap = new Map();
+        childSelect.textContent = '';
+        createChildSelect.textContent = '';
+
+        if (isParentOrAdmin()) {
+            const allOpt = document.createElement('option');
+            allOpt.value = '';
+            allOpt.textContent = 'Tất cả hồ sơ con';
+            childSelect.appendChild(allOpt);
+        }
+
+        if (!childrenList.length) {
+            const emptyOpt = document.createElement('option');
+            emptyOpt.value = '';
+            emptyOpt.textContent = '-- Chưa có hồ sơ --';
+            createChildSelect.appendChild(emptyOpt);
+        }
+
+        childrenList.forEach((child) => {
+            childrenMap.set(child.id, child.name + ' (' + child.age + ' tuổi)');
+            const opt1 = document.createElement('option');
+            opt1.value = String(child.id);
+            opt1.textContent = child.name + ' (' + child.age + ' tuổi)';
+            childSelect.appendChild(opt1);
+
+            const opt2 = document.createElement('option');
+            opt2.value = String(child.id);
+            opt2.textContent = child.name + ' (' + child.age + ' tuổi)';
+            createChildSelect.appendChild(opt2);
+        });
+
+        const savedId = getSavedChildId();
+        if (!isParentOrAdmin() && currentUser.linked_child_id) {
+            childSelect.value = String(currentUser.linked_child_id);
+            childSelect.disabled = true;
+            createChildSelect.value = String(currentUser.linked_child_id);
+            createChildSelect.disabled = true;
+            createCard.classList.remove('hidden');
+        } else if (savedId && childrenMap.has(savedId)) {
+            childSelect.value = String(savedId);
+            createChildSelect.value = String(savedId);
+        }
+
+        updateCreateTypeFields();
+        await Promise.all([refreshAll(), initRealtimeWebSocket()]);
+    }
+
+    document.querySelectorAll('.seg-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('active'));
+            btn.classList.add('active');
+            currentStatus = btn.getAttribute('data-status') || '';
+            currentOffset = 0;
+            loadRequests();
+        });
+    });
+
+    childSelect.addEventListener('change', () => {
+        persistSelectedChildId(childSelect.value || null);
+        if (childSelect.value) {
+            createChildSelect.value = childSelect.value;
+        }
+        currentOffset = 0;
+        refreshAll();
+        initRealtimeWebSocket();
+    });
+
+    document.getElementById('btn-refresh-requests').addEventListener('click', refreshAll);
+    document.getElementById('btn-toggle-create-req').addEventListener('click', () => {
+        createCard.classList.toggle('hidden');
+    });
+    document.getElementById('btn-close-create-req').addEventListener('click', () => {
+        createCard.classList.add('hidden');
+    });
+    document.getElementById('btn-cancel-create-req').addEventListener('click', () => {
+        createCard.classList.add('hidden');
+    });
+    createTypeSelect.addEventListener('change', updateCreateTypeFields);
+
+    createForm.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const targetChildId = Number(createChildSelect.value);
+        if (!targetChildId) {
+            showToast('Chưa có hồ sơ trẻ để gửi yêu cầu.', 'error');
+            return;
+        }
+        const reqType = createTypeSelect.value;
+        const payload = {
+            child_id: targetChildId,
+            request_type: reqType,
+            requested_minutes: reqType === 'more_time'
+                ? Number(document.getElementById('create-req-minutes').value || 15)
+                : 0,
+            target_subject: reqType === 'unblock'
+                ? document.getElementById('create-req-subject').value.trim()
+                : '',
+            reason: document.getElementById('create-req-reason').value.trim()
+        };
+        const submitBtn = document.getElementById('btn-submit-create-req');
+        submitBtn.disabled = true;
+        try {
+            const res = await apiFetch('/api/v1/requests', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            if (!res.ok) {
+                showToast(await extractErrorMessage(res, 'Gửi yêu cầu thất bại'), 'error');
+                return;
+            }
+            document.getElementById('create-req-subject').value = '';
+            document.getElementById('create-req-reason').value = '';
+            if (isParentOrAdmin()) {
+                createCard.classList.add('hidden');
+            }
+            showToast('Đã gửi yêu cầu NT3 thành công!', 'success');
+            currentOffset = 0;
+            await refreshAll();
+        } finally {
+            submitBtn.disabled = false;
+        }
+    });
+
+    prevBtn.addEventListener('click', () => {
+        if (currentOffset > 0) {
+            currentOffset = Math.max(0, currentOffset - PAGE_SIZE);
+            loadRequests();
+        }
+    });
+    nextBtn.addEventListener('click', () => {
+        if (currentOffset + PAGE_SIZE < currentTotal) {
+            currentOffset += PAGE_SIZE;
+            loadRequests();
+        }
+    });
+
+    bootstrap();
+})();
+</script>
+{% endblock %}

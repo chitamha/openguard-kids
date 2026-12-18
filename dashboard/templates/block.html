@@ -1,0 +1,229 @@
+{% extends "base.html" %}
+{% set active_nav = 'block' %}
+
+{% block title %}Thông báo tạm khóa — OpenGuard Kids{% endblock %}
+
+{% block content %}
+<section class="block-screen-stage" aria-label="Thông báo tạm khóa thân thiện">
+    <article class="block-card">
+        <div class="block-brand-eyebrow">OPENGUARD KIDS</div>
+        <h1 id="blk-title" class="block-title">youtube.com đang tạm khóa</h1>
+
+        <div class="block-metrics-pair">
+            <span>Hạn mức: <strong id="blk-limit-val">--</strong></span>
+            <span aria-hidden="true">|</span>
+            <span>Đã dùng hôm nay: <strong id="blk-used-val">--</strong></span>
+        </div>
+
+        <div class="block-explain-box">
+            <div><strong>Lý do:</strong> <span id="blk-reason-text">Đã hết hạn mức thời gian hoặc đang trong giờ nghỉ.</span></div>
+            <div><strong>Người đặt:</strong> <span id="blk-rule-owner">Phụ huynh</span></div>
+            <div><strong>Mở lại:</strong> <span id="blk-reopen-at">07:00 sáng mai (hoặc khi được duyệt thêm giờ)</span></div>
+        </div>
+
+        <div class="block-pill-actions">
+            <button type="button" id="blk-btn-more-time" class="btn btn-primary btn-pill">Xin thêm giờ</button>
+            <button type="button" id="blk-btn-unblock" class="btn btn-outline-primary btn-pill">Báo chặn nhầm</button>
+            <button type="button" id="blk-btn-back" class="btn btn-outline btn-pill">Quay lại</button>
+        </div>
+
+        <!-- Form xin thêm giờ inline -->
+        <form id="blk-form-more-time" class="block-inline-panel hidden">
+            <div class="minute-chip-group">
+                <button type="button" class="minute-chip" data-blk-mins="10">+10 phút</button>
+                <button type="button" class="minute-chip active" data-blk-mins="15">+15 phút</button>
+                <button type="button" class="minute-chip" data-blk-mins="30">+30 phút</button>
+            </div>
+            <div class="form-group">
+                <label for="blk-more-minutes">Số phút em cần thêm</label>
+                <input id="blk-more-minutes" type="number" min="1" max="180" value="15" required>
+            </div>
+            <div class="form-group">
+                <label for="blk-more-reason">Lý do gửi ba mẹ</label>
+                <input id="blk-more-reason" type="text" maxlength="255" placeholder="Ví dụ: Em cần làm nốt bài tập nhóm" required>
+            </div>
+            <button type="submit" class="btn btn-primary btn-sm btn-pill">Gửi xin thêm giờ</button>
+        </form>
+
+        <!-- Form báo chặn nhầm inline -->
+        <form id="blk-form-unblock" class="block-inline-panel hidden">
+            <div class="form-group">
+                <label for="blk-unblock-subject">Tên trang web / phần mềm (chỉ tên ngắn gọn)</label>
+                <input id="blk-unblock-subject" type="text" maxlength="255" required>
+            </div>
+            <div class="form-group">
+                <label for="blk-unblock-reason">Vì sao em cần mở trang / ứng dụng này?</label>
+                <input id="blk-unblock-reason" type="text" maxlength="255" placeholder="Ví dụ: Đây là trang học trực tuyến của lớp em" required>
+            </div>
+            <button type="submit" class="btn btn-primary btn-sm btn-pill">Gửi báo chặn nhầm</button>
+        </form>
+
+        <div id="blk-status-alert" class="alert hidden" role="status"></div>
+
+        <footer class="block-card-footer">
+            <span>Khu vực an toàn luôn mở:</span>
+            <a href="https://hoctructuyen.tongdai111.vn" target="_blank" rel="noopener noreferrer">Cổng trường học</a>
+            <span aria-hidden="true">·</span>
+            <a href="https://111.vn" target="_blank" rel="noopener noreferrer">Tổng đài 111</a>
+        </footer>
+    </article>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="/dashboard/static/js/common.js"></script>
+<script>
+(function initBlockScreen() {
+    'use strict';
+
+    const {
+        toSecondLevelDomain,
+        getSavedChildId,
+        formatShortDuration,
+        apiFetch,
+        extractErrorMessage,
+        initNavigationShell
+    } = window.OGKCommon;
+
+    const params = new URLSearchParams(window.location.search);
+    const rawSubject = params.get('subject') || 'youtube.com';
+    const blockType = params.get('type') === 'app' ? 'app' : 'domain';
+    const displaySubject = blockType === 'domain'
+        ? (toSecondLevelDomain(rawSubject) || rawSubject)
+        : rawSubject;
+
+    document.getElementById('blk-title').textContent = displaySubject + ' đang tạm khóa';
+    document.getElementById('blk-unblock-subject').value = displaySubject;
+
+    if (params.get('reason')) {
+        document.getElementById('blk-reason-text').textContent = params.get('reason');
+    }
+    if (params.get('rule_by')) {
+        document.getElementById('blk-rule-owner').textContent = params.get('rule_by');
+    }
+    if (params.get('reopen_at')) {
+        document.getElementById('blk-reopen-at').textContent = params.get('reopen_at');
+    }
+    document.getElementById('blk-limit-val').textContent = params.get('limit') || '1g 30p';
+    document.getElementById('blk-used-val').textContent = params.get('used') || '1g 30p';
+
+    let activeChildId = getSavedChildId();
+
+    const moreTimeForm = document.getElementById('blk-form-more-time');
+    const unblockForm = document.getElementById('blk-form-unblock');
+    const alertBox = document.getElementById('blk-status-alert');
+
+    function showStatus(msg, isError) {
+        alertBox.textContent = msg;
+        alertBox.className = 'alert ' + (isError ? 'alert-error' : 'alert-success');
+    }
+
+    document.getElementById('blk-btn-more-time').addEventListener('click', () => {
+        unblockForm.classList.add('hidden');
+        moreTimeForm.classList.toggle('hidden');
+    });
+    document.getElementById('blk-btn-unblock').addEventListener('click', () => {
+        moreTimeForm.classList.add('hidden');
+        unblockForm.classList.toggle('hidden');
+    });
+    document.getElementById('blk-btn-back').addEventListener('click', () => {
+        if (window.history.length > 1) {
+            window.history.back();
+        } else {
+            window.location.href = '/dashboard/child-view';
+        }
+    });
+
+    document.querySelectorAll('[data-blk-mins]').forEach((chip) => {
+        chip.addEventListener('click', () => {
+            document.querySelectorAll('[data-blk-mins]').forEach((c) => c.classList.remove('active'));
+            chip.classList.add('active');
+            document.getElementById('blk-more-minutes').value = chip.getAttribute('data-blk-mins') || '15';
+        });
+    });
+
+    async function submitBlockRequest(payload) {
+        if (!activeChildId) {
+            showStatus('Chưa xác định hồ sơ trẻ (cần đăng nhập trước khi gửi yêu cầu thật tới ba mẹ).', true);
+            return;
+        }
+        const res = await apiFetch('/api/v1/requests', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+            showStatus(await extractErrorMessage(res, 'Không gửi được yêu cầu'), true);
+            return;
+        }
+        showStatus('Đã gửi lời nhắn tới ba mẹ! Khi ba mẹ đồng ý, thiết bị sẽ tự động mở lại ngay.', false);
+        moreTimeForm.classList.add('hidden');
+        unblockForm.classList.add('hidden');
+    }
+
+    moreTimeForm.addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        submitBlockRequest({
+            child_id: activeChildId,
+            request_type: 'more_time',
+            requested_minutes: Number(document.getElementById('blk-more-minutes').value || 15),
+            target_subject: '',
+            reason: document.getElementById('blk-more-reason').value.trim()
+        });
+    });
+
+    unblockForm.addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        const subj = document.getElementById('blk-unblock-subject').value.trim();
+        if (subj.includes('://') || subj.includes('/') || subj.includes('?')) {
+            showStatus('Chỉ nhập tên miền ngắn gọn hoặc tên ứng dụng (không dán URL dài).', true);
+            return;
+        }
+        submitBlockRequest({
+            child_id: activeChildId,
+            request_type: 'unblock',
+            requested_minutes: 0,
+            target_subject: subj,
+            reason: document.getElementById('blk-unblock-reason').value.trim()
+        });
+    });
+
+    async function loadLiveContextIfSignedIn() {
+        try {
+            const res = await fetch('/api/v1/auth/me', { credentials: 'include' });
+            if (!res.ok) {
+                return;
+            }
+            const me = await res.json();
+            initNavigationShell(me);
+            if (!activeChildId && me.linked_child_id) {
+                activeChildId = me.linked_child_id;
+            }
+            if (!activeChildId) {
+                const cRes = await apiFetch('/api/v1/policy/children');
+                if (cRes.ok) {
+                    const kids = await cRes.json();
+                    if (Array.isArray(kids) && kids.length > 0) {
+                        activeChildId = kids[0].id;
+                    }
+                }
+            }
+            if (activeChildId && !params.get('used')) {
+                const rRes = await apiFetch('/api/v1/reports/children/' + encodeURIComponent(activeChildId) + '?period=day');
+                if (rRes.ok) {
+                    const report = await rRes.json();
+                    const day = new Date().getDay();
+                    const limit = (day === 0 || day === 6) ? report.weekend_limit_minutes : report.daily_limit_minutes;
+                    document.getElementById('blk-limit-val').textContent = formatShortDuration(limit);
+                    document.getElementById('blk-used-val').textContent = formatShortDuration(report.total_active_minutes);
+                }
+            }
+        } catch (_err) {
+            // Giữ chế độ xem trước khi chưa đăng nhập
+        }
+    }
+
+    loadLiveContextIfSignedIn();
+})();
+</script>
+{% endblock %}

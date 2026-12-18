@@ -1,19 +1,18 @@
 {% extends "base.html" %}
+{% set hide_primary_nav = true %}
 
 {% block title %}Đăng nhập Phụ huynh — OpenGuard Kids{% endblock %}
 
 {% block header_actions %}
-<span class="pill pill-neutral">HTTPS / WSS Ready</span>
+<span class="pill pill-primary">HTTPS / WSS Ready</span>
 {% endblock %}
 
 {% block content %}
 <section class="auth-wrapper">
     <div class="card auth-card">
         <div class="auth-header">
-            <h1>Quản lý thiết bị của con mọi nơi</h1>
-            <p class="muted">
-                Đăng nhập bằng tài khoản phụ huynh (Argon2id + JWT HttpOnly) để điều khiển máy tính từ PC hoặc điện thoại qua 4G/Wi-Fi.
-            </p>
+            <h1>Đồng hành cùng con mọi nơi</h1>
+            <p class="muted small-text">Đăng nhập tài khoản phụ huynh hoặc tài khoản <code>child-view</code> của bé.</p>
         </div>
 
         <div class="tab-bar" role="tablist" aria-label="Tài khoản phụ huynh">
@@ -36,7 +35,7 @@
                 <label for="login-password">Mật khẩu</label>
                 <input id="login-password" type="password" autocomplete="current-password" required placeholder="Nhập mật khẩu">
             </div>
-            <button type="submit" id="login-submit" class="btn btn-primary btn-block">
+            <button type="submit" id="login-submit" class="btn btn-primary btn-pill btn-block">
                 Đăng nhập vào Dashboard
             </button>
         </form>
@@ -54,21 +53,20 @@
                 <label for="reg-password">Mật khẩu (tối thiểu 10 ký tự)</label>
                 <input id="reg-password" type="password" autocomplete="new-password" required minlength="10" placeholder="Tạo mật khẩu mạnh (từ 10 ký tự)">
             </div>
-            <button type="submit" id="register-submit" class="btn btn-primary btn-block">
+            <button type="submit" id="register-submit" class="btn btn-primary btn-pill btn-block">
                 Tạo tài khoản Phụ huynh
             </button>
         </form>
 
-        <div class="auth-footnote">
-            <small class="muted">
-                Bảo vệ chống brute-force: khóa tạm 15 phút nếu nhập sai quá 5 lần liên tiếp.
-            </small>
+        <div class="auth-footnote mt-1">
+            <small class="muted">Khóa tạm 15 phút nếu nhập sai quá 5 lần.</small>
         </div>
     </div>
 </section>
 {% endblock %}
 
 {% block scripts %}
+<script src="/dashboard/static/js/common.js"></script>
 <script>
 (function () {
     const TOKEN_KEY = 'ogk_access_token';
@@ -111,7 +109,10 @@
                 headers
             });
             if (res.ok) {
-                window.location.replace('/dashboard');
+                const me = await res.json();
+                window.location.replace(
+                    me && me.role === 'child-view' ? '/dashboard/child-view' : '/dashboard'
+                );
             }
         } catch (_err) {
             // Stay on login page if offline
@@ -143,7 +144,10 @@
             if (data.access_token) {
                 sessionStorage.setItem(TOKEN_KEY, data.access_token);
             }
-            window.location.replace('/dashboard');
+            const nextUrl = data.user && data.user.role === 'child-view'
+                ? '/dashboard/child-view'
+                : '/dashboard';
+            window.location.replace(nextUrl);
         } catch (_err) {
             showAlert('Không thể kết nối máy chủ. Kiểm tra mạng và thử lại.', 'error');
         } finally {
