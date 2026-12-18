@@ -553,7 +553,7 @@ class LocalCache:
         request_type: str,
         reason: str,
         *,
-        requested_minutes: int = 15,
+        requested_minutes: int | None = None,
         target_subject: str = "",
     ) -> int:
         """Lưu yêu cầu xin thêm giờ hoặc báo chặn nhầm từ trẻ (NT3)."""
@@ -564,8 +564,22 @@ class LocalCache:
         clean_reason = reason.strip()
         if not clean_reason:
             raise ValueError("reason must not be empty.")
-        if requested_minutes <= 0:
-            raise ValueError("requested_minutes must be positive.")
+        if isinstance(requested_minutes, bool):
+            raise ValueError("requested_minutes must not be a boolean.")
+        if req_type == "unblock":
+            minutes = 0 if requested_minutes is None else int(
+                requested_minutes
+            )
+            if minutes != 0:
+                raise ValueError(
+                    "requested_minutes must be 0 for unblock requests."
+                )
+        else:
+            minutes = 15 if requested_minutes is None else int(
+                requested_minutes
+            )
+            if minutes <= 0:
+                raise ValueError("requested_minutes must be positive.")
 
         clean_subject = (
             sanitize_subject_for_request(target_subject)
@@ -588,7 +602,7 @@ class LocalCache:
                 (
                     req_type,
                     clean_reason,
-                    int(requested_minutes),
+                    minutes,
                     clean_subject,
                     created_at,
                 ),
