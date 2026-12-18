@@ -1,19 +1,29 @@
 {% extends "base.html" %}
+{% block head %}<link rel="stylesheet" href="/dashboard/static/css/family.css">{% endblock %}
+{% set hide_primary_nav = true %}
 
 {% block title %}Đăng nhập Phụ huynh — OpenGuard Kids{% endblock %}
 
 {% block header_actions %}
-<span class="pill pill-neutral">HTTPS / WSS Ready</span>
+<span class="pill pill-primary">Dành cho gia đình</span>
 {% endblock %}
 
 {% block content %}
 <section class="auth-wrapper">
+    <aside class="welcome">
+        <svg viewBox="0 0 300 175" aria-hidden="true">
+          <circle cx="227" cy="61" r="42" fill="#ffda87"/>
+          <path fill="#b5e9dc" d="M0 145Q60 67 154 130T300 108V175H0Z"/>
+          <path fill="white" d="M84 128a32 32 0 1 1 8-63 51 51 0 0 1 98 8 28 28 0 1 1 6 55Z"/>
+          <g fill="#34295f"><circle cx="121" cy="86" r="5"/><circle cx="161" cy="86" r="5"/></g>
+          <path d="M132 97q9 11 18 0" fill="none" stroke="#34295f" stroke-width="4" stroke-linecap="round"/>
+        </svg>
+        <strong>Cùng con khám phá thế giới số an toàn.</strong>
+    </aside>
     <div class="card auth-card">
         <div class="auth-header">
-            <h1>Quản lý thiết bị của con mọi nơi</h1>
-            <p class="muted">
-                Đăng nhập bằng tài khoản phụ huynh (Argon2id + JWT HttpOnly) để điều khiển máy tính từ PC hoặc điện thoại qua 4G/Wi-Fi.
-            </p>
+            <h1>Đồng hành cùng con mọi nơi</h1>
+            <p class="muted small-text">Dùng tài khoản của ba mẹ hoặc của con để tiếp tục.</p>
         </div>
 
         <div class="tab-bar" role="tablist" aria-label="Tài khoản phụ huynh">
@@ -35,8 +45,9 @@
             <div class="form-group">
                 <label for="login-password">Mật khẩu</label>
                 <input id="login-password" type="password" autocomplete="current-password" required placeholder="Nhập mật khẩu">
+                <button type="button" class="reveal" aria-controls="login-password">Hiện mật khẩu</button>
             </div>
-            <button type="submit" id="login-submit" class="btn btn-primary btn-block">
+            <button type="submit" id="login-submit" class="btn btn-primary btn-pill btn-block">
                 Đăng nhập vào Dashboard
             </button>
         </form>
@@ -53,23 +64,30 @@
             <div class="form-group">
                 <label for="reg-password">Mật khẩu (tối thiểu 10 ký tự)</label>
                 <input id="reg-password" type="password" autocomplete="new-password" required minlength="10" placeholder="Tạo mật khẩu mạnh (từ 10 ký tự)">
+                <button type="button" class="reveal" aria-controls="reg-password">Hiện mật khẩu</button>
             </div>
-            <button type="submit" id="register-submit" class="btn btn-primary btn-block">
+            <button type="submit" id="register-submit" class="btn btn-primary btn-pill btn-block">
                 Tạo tài khoản Phụ huynh
             </button>
         </form>
 
-        <div class="auth-footnote">
-            <small class="muted">
-                Bảo vệ chống brute-force: khóa tạm 15 phút nếu nhập sai quá 5 lần liên tiếp.
-            </small>
+        <div class="auth-footnote mt-1">
+            <small class="muted">Khóa tạm 15 phút nếu nhập sai quá 5 lần.</small>
         </div>
     </div>
 </section>
 {% endblock %}
 
 {% block scripts %}
+<script src="/dashboard/static/js/common.js"></script>
 <script>
+document.querySelectorAll('.reveal').forEach(button => {
+    button.addEventListener('click', () => {
+        const field = document.getElementById(button.getAttribute('aria-controls'));
+        field.type = field.type === 'password' ? 'text' : 'password';
+        button.textContent = field.type === 'password' ? 'Hiện mật khẩu' : 'Ẩn mật khẩu';
+    });
+});
 (function () {
     const TOKEN_KEY = 'ogk_access_token';
     const tabLogin = document.getElementById('tab-login');
@@ -111,7 +129,10 @@
                 headers
             });
             if (res.ok) {
-                window.location.replace('/dashboard');
+                const me = await res.json();
+                window.location.replace(
+                    me && me.role === 'child-view' ? '/dashboard/child-view' : '/dashboard'
+                );
             }
         } catch (_err) {
             // Stay on login page if offline
@@ -143,7 +164,10 @@
             if (data.access_token) {
                 sessionStorage.setItem(TOKEN_KEY, data.access_token);
             }
-            window.location.replace('/dashboard');
+            const nextUrl = data.user && data.user.role === 'child-view'
+                ? '/dashboard/child-view'
+                : '/dashboard';
+            window.location.replace(nextUrl);
         } catch (_err) {
             showAlert('Không thể kết nối máy chủ. Kiểm tra mạng và thử lại.', 'error');
         } finally {

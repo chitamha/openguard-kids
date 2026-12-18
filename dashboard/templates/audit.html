@@ -1,0 +1,513 @@
+{% extends "base.html" %}
+{% block head %}<link rel="stylesheet" href="/dashboard/static/css/family.css">{% endblock %}
+{% set active_nav = 'audit' %}
+
+{% block title %}Nhật ký Minh bạch — OpenGuard Kids{% endblock %}
+
+{% block content %}
+<div class="dashboard-shell">
+    <!-- Thanh bộ lọc Audit Log -->
+    <section class="card">
+        <div class="child-bar-top">
+            <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+                <h1>Nhật ký thay đổi</h1>
+                <span id="audit-total-pill" class="pill pill-primary tabular-nums">0 bản ghi</span>
+            </div>
+            <div class="report-controls">
+                <select id="audit-child-select" class="select-input" aria-label="Lọc theo hồ sơ trẻ">
+                    <option value="">Tất cả bản ghi trong phạm vi quyền</option>
+                </select>
+                <select id="audit-action-select" class="select-input" aria-label="Lọc theo loại hành động">
+                    <option value="">Mọi hành động</option>
+                    <option value="UPDATE_POLICY">Cập nhật chính sách (UPDATE_POLICY)</option>
+                    <option value="LOCK_NOW">Khóa khẩn cấp (LOCK_NOW)</option>
+                    <option value="UNLOCK">Mở khóa (UNLOCK)</option>
+                    <option value="GRANT_TIME">Thưởng giờ (GRANT_TIME)</option>
+                    <option value="EXTEND_TIME">Gia hạn giờ (EXTEND_TIME)</option>
+                    <option value="CREATE_DOMAIN_RULE">Thêm tên miền (CREATE_DOMAIN_RULE)</option>
+                    <option value="UPDATE_DOMAIN_RULE">Sửa tên miền (UPDATE_DOMAIN_RULE)</option>
+                    <option value="DELETE_DOMAIN_RULE">Xóa tên miền (DELETE_DOMAIN_RULE)</option>
+                    <option value="SEED_DOMAIN_RULES">Nạp bộ mẫu tên miền (SEED_DOMAIN_RULES)</option>
+                    <option value="CREATE_CHILD_REQUEST">Trẻ gửi yêu cầu (CREATE_CHILD_REQUEST)</option>
+                    <option value="RESOLVE_CHILD_REQUEST_APPROVED">Duyệt yêu cầu (RESOLVE_CHILD_REQUEST_APPROVED)</option>
+                    <option value="RESOLVE_CHILD_REQUEST_REJECTED">Từ chối yêu cầu (RESOLVE_CHILD_REQUEST_REJECTED)</option>
+                    <option value="GENERATE_ENROLL_PIN">Sinh mã PIN ghép đôi (GENERATE_ENROLL_PIN)</option>
+                    <option value="PAIR_DEVICE">Ghép đôi thiết bị (PAIR_DEVICE)</option>
+                    <option value="UNPAIR_DEVICE">Hủy ghép đôi (UNPAIR_DEVICE)</option>
+                    <option value="ERASE_CHILD_DATA">Xóa dữ liệu trẻ (ERASE_CHILD_DATA)</option>
+                    <option value="EXPORT_REPORT_CSV">Xuất báo cáo CSV (EXPORT_REPORT_CSV)</option>
+                    <option value="EXPORT_REPORT_PDF">Xuất báo cáo PDF (EXPORT_REPORT_PDF)</option>
+                    <option value="LOGIN_SUCCESS">Đăng nhập (LOGIN_SUCCESS)</option>
+                    <option value="LOGOUT_PARENT">Đăng xuất (LOGOUT_PARENT)</option>
+                </select>
+                <button type="button" id="btn-refresh-audit" class="btn btn-outline btn-sm">Làm mới</button>
+            </div>
+        </div>
+    </section>
+
+    <!-- Dòng thời gian dễ đọc (mở mặc định) + Bảng kỹ thuật (thu gọn tránh lặp) -->
+    <section class="card">
+        <div class="card-header">
+            <div>
+                <h3>Lịch sử minh bạch</h3>
+                <small class="muted">Phụ huynh và bé cùng xem chung nội dung này</small>
+            </div>
+        </div>
+        <div id="audit-timeline-list" class="audit-timeline-list"></div>
+
+        <details class="mt-1">
+            <summary class="small-text" style="cursor: pointer; font-weight: 700; color: var(--primary); margin-bottom: 0.65rem;">
+                Xem bảng chi tiết kỹ thuật (IP &amp; dữ liệu gốc)
+            </summary>
+            <p class="small-text muted">NT5 · Minh bạch hai chiều — phụ huynh và con cùng xem lịch sử thay đổi quy tắc.</p>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Thời gian</th>
+                            <th>Hành động</th>
+                            <th>Người thực hiện</th>
+                            <th class="hide-mobile">Hồ sơ trẻ</th>
+                            <th class="hide-mobile">Địa chỉ IP</th>
+                            <th>Thay đổi (Cũ &rarr; Mới)</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tbody-audit-logs"></tbody>
+                </table>
+            </div>
+        </details>
+
+        <div id="audit-pagination" class="pagination-bar hidden">
+            <span id="audit-page-info" class="muted small-text tabular-nums">Hiển thị 0–0 / 0</span>
+            <div class="pagination-actions">
+                <button type="button" id="audit-prev-btn" class="btn btn-outline btn-sm">← Trước</button>
+                <button type="button" id="audit-next-btn" class="btn btn-outline btn-sm">Sau →</button>
+            </div>
+        </div>
+    </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/dashboard/static/js/common.js"></script>
+<script>
+(function initAuditPage() {
+    'use strict';
+
+    const PAGE_SIZE = 25;
+    const {
+        getSavedChildId,
+        persistSelectedChildId,
+        showToast,
+        apiFetch,
+        extractErrorMessage,
+        formatTimestamp,
+        initNavigationShell
+    } = window.OGKCommon;
+
+    const ACTION_META = {
+        REGISTER_PARENT: { label: 'Đăng ký tài khoản', tone: 'pill-info' },
+        LOGIN_SUCCESS: { label: 'Đăng nhập hệ thống', tone: 'pill-neutral' },
+        LOGOUT_PARENT: { label: 'Đăng xuất phiên', tone: 'pill-neutral' },
+        CREATE_CHILD_PROFILE: { label: 'Tạo hồ sơ trẻ', tone: 'pill-safe' },
+        UPDATE_CHILD_PROFILE: { label: 'Sửa hồ sơ trẻ', tone: 'pill-info' },
+        DELETE_CHILD_PROFILE: { label: 'Xóa hồ sơ trẻ', tone: 'pill-danger' },
+        GENERATE_ENROLL_PIN: { label: 'Tạo mã PIN ghép đôi', tone: 'pill-info' },
+        PAIR_DEVICE: { label: 'Ghép đôi thiết bị mới', tone: 'pill-safe' },
+        UNPAIR_DEVICE: { label: 'Hủy ghép đôi thiết bị', tone: 'pill-warn' },
+        UPDATE_POLICY: { label: 'Cập nhật lịch & hạn mức', tone: 'pill-primary' },
+        LOCK_NOW: { label: 'Khóa màn hình khẩn cấp', tone: 'pill-danger' },
+        UNLOCK: { label: 'Mở khóa màn hình', tone: 'pill-safe' },
+        GRANT_TIME: { label: 'Thưởng thêm giờ', tone: 'pill-safe' },
+        EXTEND_TIME: { label: 'Gia hạn thêm giờ', tone: 'pill-safe' },
+        CREATE_DOMAIN_RULE: { label: 'Thêm luật tên miền', tone: 'pill-info' },
+        UPDATE_DOMAIN_RULE: { label: 'Cập nhật luật tên miền', tone: 'pill-info' },
+        DELETE_DOMAIN_RULE: { label: 'Xóa luật tên miền', tone: 'pill-warn' },
+        SEED_DOMAIN_RULES: { label: 'Nạp danh sách tên miền mẫu', tone: 'pill-info' },
+        CREATE_CHILD_REQUEST: { label: 'Trẻ gửi yêu cầu', tone: 'pill-warn' },
+        RESOLVE_CHILD_REQUEST_APPROVED: { label: 'Phê duyệt yêu cầu của trẻ', tone: 'pill-safe' },
+        RESOLVE_CHILD_REQUEST_REJECTED: { label: 'Từ chối yêu cầu của trẻ', tone: 'pill-danger' },
+        ERASE_CHILD_DATA: { label: 'Xóa dữ liệu của trẻ', tone: 'pill-danger' },
+        ERASE_ALL_CHILDREN_DATA: { label: 'Xóa toàn bộ dữ liệu gia đình', tone: 'pill-danger' },
+        EXPORT_REPORT_CSV: { label: 'Xuất báo cáo CSV', tone: 'pill-neutral' },
+        EXPORT_REPORT_PDF: { label: 'Xuất báo cáo PDF', tone: 'pill-neutral' }
+    };
+
+    const childSelect = document.getElementById('audit-child-select');
+    const actionSelect = document.getElementById('audit-action-select');
+    const timelineList = document.getElementById('audit-timeline-list');
+    const tbody = document.getElementById('tbody-audit-logs');
+    const totalPill = document.getElementById('audit-total-pill');
+    const paginationBox = document.getElementById('audit-pagination');
+    const pageInfoEl = document.getElementById('audit-page-info');
+    const prevBtn = document.getElementById('audit-prev-btn');
+    const nextBtn = document.getElementById('audit-next-btn');
+
+    let currentUser = null;
+    let childrenMap = new Map();
+    let currentOffset = 0;
+    let currentTotal = 0;
+
+    function safeParseJson(rawText) {
+        if (!rawText || typeof rawText !== 'string') {
+            return null;
+        }
+        try {
+            return JSON.parse(rawText);
+        } catch (_err) {
+            return null;
+        }
+    }
+
+    function shortTimeOnly(isoStr) {
+        const formatted = formatTimestamp(isoStr);
+        return formatted;
+    }
+
+    function buildHumanAuditSentence(entry) {
+        const oldObj = safeParseJson(entry.old_value);
+        const newObj = safeParseJson(entry.new_value);
+        const timeStr = shortTimeOnly(entry.timestamp);
+        const who = entry.action === 'CREATE_CHILD_REQUEST' ? 'Bé' : 'Phụ huynh';
+
+        if (entry.action === 'UPDATE_POLICY' && oldObj && newObj) {
+            const diffs = [];
+            if (oldObj.daily_limit_minutes !== newObj.daily_limit_minutes) {
+                diffs.push('đổi hạn mức ' + oldObj.daily_limit_minutes + 'p → ' + newObj.daily_limit_minutes + 'p');
+            }
+            if (oldObj.weekend_limit_minutes !== newObj.weekend_limit_minutes) {
+                diffs.push('cuối tuần ' + oldObj.weekend_limit_minutes + 'p → ' + newObj.weekend_limit_minutes + 'p');
+            }
+            if (oldObj.safesearch_enforced !== newObj.safesearch_enforced) {
+                diffs.push('SafeSearch ' + (newObj.safesearch_enforced ? 'BẬT' : 'TẮT'));
+            }
+            if (oldObj.schedule_matrix !== newObj.schedule_matrix) {
+                diffs.push('cập nhật lịch tuần 7×48');
+            }
+            const desc = diffs.length ? diffs.join(', ') : 'cập nhật chính sách';
+            return who + ' ' + desc + ' · lúc ' + timeStr;
+        }
+        if ((entry.action === 'GRANT_TIME' || entry.action === 'EXTEND_TIME') && newObj) {
+            return who + ' thưởng thêm ' + (newObj.minutes || newObj.extra_minutes || 15) + ' phút · lúc ' + timeStr;
+        }
+        if (entry.action === 'LOCK_NOW') {
+            return who + ' đã tạm khóa màn hình thiết bị · lúc ' + timeStr;
+        }
+        if (entry.action === 'UNLOCK') {
+            return who + ' đã mở khóa màn hình thiết bị · lúc ' + timeStr;
+        }
+        if ((entry.action === 'CREATE_DOMAIN_RULE' || entry.action === 'UPDATE_DOMAIN_RULE') && newObj && newObj.domain) {
+            return who + ' đặt quy tắc ' + (newObj.access_mode || '') + ' cho ' + newObj.domain + ' · lúc ' + timeStr;
+        }
+        if (entry.action === 'RESOLVE_CHILD_REQUEST_APPROVED' && newObj) {
+            return newObj.granted_minutes > 0
+                ? who + ' duyệt xin thêm +' + newObj.granted_minutes + ' phút · lúc ' + timeStr
+                : who + ' duyệt mở chặn ' + (newObj.target_subject || '') + ' · lúc ' + timeStr;
+        }
+        if (entry.action === 'RESOLVE_CHILD_REQUEST_REJECTED') {
+            return who + ' chưa đồng ý yêu cầu của trẻ · lúc ' + timeStr;
+        }
+        const meta = ACTION_META[entry.action] || { label: entry.action };
+        return who + ' thực hiện: ' + meta.label + ' · lúc ' + timeStr;
+    }
+
+    function summarizeValue(rawText) {
+        if (!rawText) {
+            return '—';
+        }
+        const parsed = safeParseJson(rawText);
+        if (!parsed || typeof parsed !== 'object') {
+            return String(rawText).slice(0, 120);
+        }
+        const parts = [];
+        if (parsed.daily_limit_minutes !== undefined) {
+            parts.push('Ngày: ' + parsed.daily_limit_minutes + 'p');
+        }
+        if (parsed.weekend_limit_minutes !== undefined) {
+            parts.push('Cuối tuần: ' + parsed.weekend_limit_minutes + 'p');
+        }
+        if (parsed.safesearch_enforced !== undefined) {
+            parts.push('SafeSearch: ' + (parsed.safesearch_enforced ? 'BẬT' : 'TẮT'));
+        }
+        if (parsed.domain) {
+            parts.push(parsed.domain + (parsed.access_mode ? ' (' + parsed.access_mode + ')' : ''));
+        }
+        if (parsed.request_type) {
+            parts.push('Loại: ' + parsed.request_type);
+        }
+        if (parsed.granted_minutes !== undefined) {
+            parts.push('Thưởng: ' + parsed.granted_minutes + 'p');
+        }
+        if (parsed.requested_minutes !== undefined && parsed.requested_minutes > 0) {
+            parts.push('Xin: ' + parsed.requested_minutes + 'p');
+        }
+        if (parsed.target_subject) {
+            parts.push('Mục tiêu: ' + parsed.target_subject);
+        }
+        if (parsed.device_id) {
+            parts.push('Thiết bị: ' + parsed.device_id);
+        }
+        if (parsed.status && parts.length > 0) {
+            parts.push('TT: ' + parsed.status);
+        }
+        if (parts.length > 0) {
+            return parts.join(' • ');
+        }
+        return JSON.stringify(parsed).slice(0, 120);
+    }
+
+    function buildDiffCell(entry) {
+        const wrap = document.createElement('div');
+        wrap.className = 'audit-diff-wrap';
+
+        const summary = document.createElement('div');
+        summary.className = 'audit-diff-summary';
+        if (entry.old_value && entry.new_value) {
+            summary.textContent = summarizeValue(entry.old_value) + ' → ' + summarizeValue(entry.new_value);
+        } else if (entry.new_value) {
+            summary.textContent = summarizeValue(entry.new_value);
+        } else if (entry.old_value) {
+            summary.textContent = 'Trước: ' + summarizeValue(entry.old_value);
+        } else {
+            summary.textContent = 'Không có dữ liệu chi tiết.';
+        }
+        wrap.appendChild(summary);
+
+        if (entry.old_value || entry.new_value) {
+            const details = document.createElement('details');
+            details.className = 'audit-json-details';
+            const sumEl = document.createElement('summary');
+            sumEl.textContent = 'Xem chi tiết dữ liệu gốc';
+            details.appendChild(sumEl);
+
+            const pre = document.createElement('pre');
+            pre.className = 'audit-json-pre';
+            const sections = [];
+            if (entry.old_value) {
+                const oldParsed = safeParseJson(entry.old_value);
+                sections.push('OLD:\n' + (oldParsed ? JSON.stringify(oldParsed, null, 2) : entry.old_value));
+            }
+            if (entry.new_value) {
+                const newParsed = safeParseJson(entry.new_value);
+                sections.push('NEW:\n' + (newParsed ? JSON.stringify(newParsed, null, 2) : entry.new_value));
+            }
+            pre.textContent = sections.join('\n\n');
+            details.appendChild(pre);
+            wrap.appendChild(details);
+        }
+        return wrap;
+    }
+
+    function renderHumanTimeline(items) {
+        timelineList.textContent = '';
+        if (!items.length) {
+            const p = document.createElement('p');
+            p.className = 'muted small-text';
+            p.textContent = 'Chưa có thay đổi nào phù hợp bộ lọc.';
+            timelineList.appendChild(p);
+            return;
+        }
+        let previousDay = '';
+        items.slice(0, 10).forEach((entry) => {
+            const date = new Date(entry.timestamp);
+            const day = date.toLocaleDateString('vi-VN');
+            if (Number.isFinite(date.getTime()) && day !== previousDay) {
+                const heading = document.createElement('h4');
+                heading.textContent = day;
+                document.getElementById('audit-timeline-list').appendChild(heading);
+                previousDay = day;
+            }
+            const card = document.createElement('div');
+            card.className = 'audit-timeline-card';
+
+            const left = document.createElement('div');
+            const sentence = document.createElement('strong');
+            sentence.textContent = buildHumanAuditSentence(entry);
+            const sub = document.createElement('div');
+            sub.className = 'small-text muted';
+            const childLabel = entry.target_child_id
+                ? (childrenMap.get(entry.target_child_id) || ('Trẻ #' + entry.target_child_id))
+                : 'Tài khoản';
+            sub.textContent = (entry.actor_email || ('User #' + entry.actor_id)) + ' • Hồ sơ: ' + childLabel;
+            left.appendChild(sentence);
+            left.appendChild(sub);
+
+            const meta = ACTION_META[entry.action] || { label: entry.action, tone: 'pill-neutral' };
+            const pill = document.createElement('span');
+            pill.className = 'pill ' + meta.tone;
+            pill.textContent = meta.label;
+
+            card.appendChild(left);
+            card.appendChild(pill);
+            timelineList.appendChild(card);
+        });
+    }
+
+    function renderAuditTable(items) {
+        tbody.textContent = '';
+        if (!items.length) {
+            const tr = document.createElement('tr');
+            const td = document.createElement('td');
+            td.colSpan = 6;
+            td.className = 'muted empty-cell';
+            td.textContent = 'Chưa có bản ghi nhật ký kiểm toán phù hợp bộ lọc.';
+            tr.appendChild(td);
+            tbody.appendChild(tr);
+            return;
+        }
+
+        items.forEach((entry) => {
+            const tr = document.createElement('tr');
+
+            const tdTime = document.createElement('td');
+            tdTime.className = 'small-text';
+            tdTime.textContent = formatTimestamp(entry.timestamp);
+            tr.appendChild(tdTime);
+
+            const tdAction = document.createElement('td');
+            const meta = ACTION_META[entry.action] || { label: entry.action, tone: 'pill-neutral' };
+            const pill = document.createElement('span');
+            pill.className = 'pill ' + meta.tone;
+            pill.textContent = meta.label;
+            const rawCode = document.createElement('div');
+            rawCode.className = 'small-text muted mt-1';
+            const codeEl = document.createElement('code');
+            codeEl.textContent = entry.action;
+            rawCode.appendChild(codeEl);
+            tdAction.appendChild(pill);
+            tdAction.appendChild(rawCode);
+            tr.appendChild(tdAction);
+
+            const tdActor = document.createElement('td');
+            tdActor.textContent = entry.actor_email || ('User #' + entry.actor_id);
+            tr.appendChild(tdActor);
+
+            const tdChild = document.createElement('td');
+            tdChild.className = 'hide-mobile';
+            if (entry.target_child_id) {
+                tdChild.textContent = childrenMap.get(entry.target_child_id) || ('Trẻ #' + entry.target_child_id);
+            } else {
+                tdChild.className = 'hide-mobile muted';
+                tdChild.textContent = 'Tài khoản';
+            }
+            tr.appendChild(tdChild);
+
+            const tdIp = document.createElement('td');
+            tdIp.className = 'hide-mobile';
+            const ipCode = document.createElement('code');
+            ipCode.textContent = entry.ip_address || '—';
+            tdIp.appendChild(ipCode);
+            tr.appendChild(tdIp);
+
+            const tdDiff = document.createElement('td');
+            tdDiff.appendChild(buildDiffCell(entry));
+            tr.appendChild(tdDiff);
+
+            tbody.appendChild(tr);
+        });
+    }
+
+    async function loadAuditLogs() {
+        const params = new URLSearchParams();
+        params.set('limit', String(PAGE_SIZE));
+        params.set('offset', String(currentOffset));
+        if (childSelect.value) {
+            params.set('child_id', childSelect.value);
+        }
+        if (actionSelect.value) {
+            params.set('action', actionSelect.value);
+        }
+        const res = await apiFetch('/api/v1/audit?' + params.toString());
+        if (!res.ok) {
+            showToast(await extractErrorMessage(res, 'Không thể tải nhật ký kiểm toán'), 'error');
+            return;
+        }
+        const data = await res.json();
+        currentTotal = Number(data.total || 0);
+        const items = Array.isArray(data.items) ? data.items : [];
+        totalPill.textContent = 'Tổng: ' + currentTotal + ' bản ghi';
+        renderHumanTimeline(items);
+        renderAuditTable(items);
+
+        if (currentTotal === 0) {
+            paginationBox.classList.add('hidden');
+            return;
+        }
+        const startIdx = currentOffset + 1;
+        const endIdx = currentOffset + items.length;
+        pageInfoEl.textContent = 'Hiển thị ' + startIdx + '–' + endIdx + ' / ' + currentTotal + ' bản ghi';
+        prevBtn.disabled = currentOffset <= 0;
+        nextBtn.disabled = currentOffset + PAGE_SIZE >= currentTotal;
+        paginationBox.classList.toggle('hidden', currentTotal <= PAGE_SIZE && currentOffset === 0);
+    }
+
+    async function bootstrap() {
+        const meRes = await apiFetch('/api/v1/auth/me');
+        if (!meRes.ok) {
+            return;
+        }
+        currentUser = await meRes.json();
+        initNavigationShell(currentUser);
+
+        const childRes = await apiFetch('/api/v1/policy/children');
+        const children = childRes.ok ? await childRes.json() : [];
+        childrenMap = new Map();
+        childSelect.textContent = '';
+
+        if (currentUser.role !== 'child-view') {
+            const allOpt = document.createElement('option');
+            allOpt.value = '';
+            allOpt.textContent = 'Tất cả bản ghi trong phạm vi quyền';
+            childSelect.appendChild(allOpt);
+        } else if (!children.length) {
+            const emptyOpt = document.createElement('option');
+            emptyOpt.value = '';
+            emptyOpt.textContent = '-- Chưa liên kết hồ sơ --';
+            childSelect.appendChild(emptyOpt);
+        }
+        children.forEach((child) => {
+            childrenMap.set(child.id, child.name + ' (' + child.age + ' tuổi)');
+            const opt = document.createElement('option');
+            opt.value = String(child.id);
+            opt.textContent = child.name + ' (' + child.age + ' tuổi)';
+            childSelect.appendChild(opt);
+        });
+
+        const savedId = getSavedChildId();
+        if (currentUser.role === 'child-view' && currentUser.linked_child_id) {
+            childSelect.value = String(currentUser.linked_child_id);
+            childSelect.disabled = true;
+        } else if (savedId && childrenMap.has(savedId)) {
+            childSelect.value = String(savedId);
+        }
+
+        await loadAuditLogs();
+    }
+
+    childSelect.addEventListener('change', () => {
+        persistSelectedChildId(childSelect.value || null);
+        currentOffset = 0;
+        loadAuditLogs();
+    });
+    actionSelect.addEventListener('change', () => {
+        currentOffset = 0;
+        loadAuditLogs();
+    });
+    document.getElementById('btn-refresh-audit').addEventListener('click', loadAuditLogs);
+    prevBtn.addEventListener('click', () => {
+        if (currentOffset > 0) {
+            currentOffset = Math.max(0, currentOffset - PAGE_SIZE);
+            loadAuditLogs();
+        }
+    });
+    nextBtn.addEventListener('click', () => {
+        if (currentOffset + PAGE_SIZE < currentTotal) {
+            currentOffset += PAGE_SIZE;
+            loadAuditLogs();
+        }
+    });
+
+    bootstrap();
+})();
+</script>
+{% endblock %}
