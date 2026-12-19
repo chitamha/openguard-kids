@@ -174,7 +174,8 @@ class TransparencyWindow:
                     actor="Hệ thống OpenGuard Kids",
                     severity="info",
                     kind="grant_time",
-                )
+                ),
+                wait=False,
             )
         else:
             self._dialogs.show_content(
@@ -184,7 +185,8 @@ class TransparencyWindow:
                     actor="Hệ thống OpenGuard Kids",
                     severity="error",
                     kind="error",
-                )
+                ),
+                wait=False,
             )
         return resp
 
@@ -211,7 +213,8 @@ class TransparencyWindow:
                     actor="Hệ thống OpenGuard Kids",
                     severity="info",
                     kind="child_request_response",
-                )
+                ),
+                wait=False,
             )
         else:
             self._dialogs.show_content(
@@ -221,7 +224,8 @@ class TransparencyWindow:
                     actor="Hệ thống OpenGuard Kids",
                     severity="error",
                     kind="error",
-                )
+                ),
+                wait=False,
             )
         return resp
 

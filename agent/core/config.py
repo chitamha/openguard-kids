@@ -94,9 +94,25 @@ class DATA_BLOB(ctypes.Structure):
     ]
 
 
+class _Win32DpapiLibs:
+    """Bọc WinDLL(crypt32/kernel32, use_last_error=True) chuẩn Win64."""
+
+    _use_ctypes_last_error: bool = True
+
+    def __init__(self, crypt32: Any, kernel32: Any) -> None:
+        self.crypt32 = crypt32
+        self.kernel32 = kernel32
+
+
 def _get_windll() -> Any:
-    """Trả về ctypes.windll trên Windows hoặc None ở hệ điều hành khác."""
-    return getattr(ctypes, "windll", None)
+    """Trả về cặp WinDLL(use_last_error=True) trên Windows hoặc None."""
+    win_dll = getattr(ctypes, "WinDLL", None)
+    if win_dll is None:
+        return None
+    return _Win32DpapiLibs(
+        crypt32=win_dll("crypt32", use_last_error=True),
+        kernel32=win_dll("kernel32", use_last_error=True),
+    )
 
 
 def _configure_dpapi_prototypes(dll: Any) -> None:
@@ -142,10 +158,25 @@ def _bytes_to_blob(data: bytes) -> tuple[DATA_BLOB, Any]:
     return blob, buf
 
 
+def _clear_last_error(dll: Any) -> None:
+    """Đặt lại mã lỗi Win32 của thread trước khi gọi API DPAPI."""
+    if bool(getattr(dll, "_use_ctypes_last_error", False)):
+        set_err = getattr(ctypes, "set_last_error", None)
+        if callable(set_err):
+            set_err(0)
+
+
 def _format_dpapi_error(op_name: str, dll: Any) -> str:
-    """Đính kèm mã lỗi Win32 GetLastError khi gọi DPAPI thất bại."""
-    get_err = getattr(getattr(dll, "kernel32", None), "GetLastError", None)
-    code = int(get_err()) if callable(get_err) else 0
+    """Đính kèm mã lỗi Win32 LastError chính xác khi gọi DPAPI thất bại."""
+    code = 0
+    if bool(getattr(dll, "_use_ctypes_last_error", False)):
+        get_ctypes_err = getattr(ctypes, "get_last_error", None)
+        if callable(get_ctypes_err):
+            code = int(get_ctypes_err())
+    else:
+        get_err = getattr(getattr(dll, "kernel32", None), "GetLastError", None)
+        if callable(get_err):
+            code = int(get_err())
     if code != 0:
         return f"Win32 {op_name} failed (winerror={code})."
     return f"Win32 {op_name} failed."
@@ -169,6 +200,7 @@ def dpapi_protect(
 
     in_blob, _buf = _bytes_to_blob(plaintext)
     out_blob = DATA_BLOB()
+    _clear_last_error(dll)
     ok = int(
         dll.crypt32.CryptProtectData(
             ctypes.byref(in_blob),
@@ -204,6 +236,7 @@ def dpapi_unprotect(
 
     in_blob, _buf = _bytes_to_blob(ciphertext)
     out_blob = DATA_BLOB()
+    _clear_last_error(dll)
     ok = int(
         dll.crypt32.CryptUnprotectData(
             ctypes.byref(in_blob),
@@ -830,6 +863,74 @@ class AgentConfigManager:
             ),
         )
 
+    def read_public_disk_config(self) -> tuple[AgentConfig, bool]:
+        """Đọc an toàn các trường không mã hóa trên đĩa (bỏ qua DPAPI/ENV)."""
+        with self._lock:
+            try:
+                data = self._read_disk_dict()
+            except (OSError, ValueError, json.JSONDecodeError):
+                return AgentConfig(), True
+
+        corrupted = False
+        defaults: dict[str, Any] = {
+            "server_url": DEFAULT_SERVER_URL,
+            "device_id": None,
+            "fail_mode": "fail_open",
+            "offline_max_days": DEFAULT_OFFLINE_MAX_DAYS,
+            "policy_timezone_offset_hours": DEFAULT_POLICY_TZ_OFFSET_HOURS,
+            "server_spki_pin": None,
+            "ca_bundle_path": None,
+            "tls_pin_mode": DEFAULT_TLS_PIN_MODE,
+            "verify_tls": True,
+        }
+        resolved: dict[str, Any] = dict(defaults)
+
+        for field_name, default_val in defaults.items():
+            raw = data.get(field_name)
+            if raw is None:
+                continue
+            try:
+                if field_name == "server_url":
+                    resolved[field_name] = normalize_server_url(str(raw))
+                elif field_name == "device_id":
+                    resolved[field_name] = str(raw).strip() or None
+                elif field_name == "fail_mode":
+                    mode = str(raw).strip().lower().replace("-", "_")
+                    if mode not in VALID_FAIL_MODES:
+                        raise ValueError("invalid fail_mode")
+                    resolved[field_name] = mode
+                elif field_name == "offline_max_days":
+                    days = _coerce_int_option(raw, "offline_max_days")
+                    if days < 1:
+                        raise ValueError("invalid offline_max_days")
+                    resolved[field_name] = days
+                elif field_name == "policy_timezone_offset_hours":
+                    tz_val = _coerce_int_option(
+                        raw, "policy_timezone_offset_hours"
+                    )
+                    if not -12 <= tz_val <= 14:
+                        raise ValueError("invalid policy_tz")
+                    resolved[field_name] = tz_val
+                elif field_name == "server_spki_pin":
+                    pins = parse_spki_pins(str(raw))
+                    resolved[field_name] = ",".join(pins) if pins else None
+                elif field_name == "ca_bundle_path":
+                    resolved[field_name] = str(raw).strip() or None
+                elif field_name == "tls_pin_mode":
+                    pm = str(raw).strip().lower()
+                    if pm not in VALID_TLS_PIN_MODES:
+                        raise ValueError("invalid tls_pin_mode")
+                    resolved[field_name] = pm
+                elif field_name == "verify_tls":
+                    resolved[field_name] = _coerce_bool_option(
+                        raw, "verify_tls"
+                    )
+            except (ValueError, TypeError):
+                corrupted = True
+                resolved[field_name] = default_val
+
+        return AgentConfig(**resolved), corrupted
+
     def load(self, *, apply_env: bool = True) -> AgentConfig:
         """Đọc cấu hình từ đĩa, tùy chọn áp dụng ghi đè từ ENV."""
         with self._lock:
@@ -866,9 +967,15 @@ class AgentConfigManager:
         }
         serialized = json.dumps(payload, indent=2, ensure_ascii=False)
         with self._lock:
-            if self._acl_applier is not None:
-                self._acl_applier(self._config_path.parent)
             self._config_path.parent.mkdir(parents=True, exist_ok=True)
+            if self._acl_applier is not None:
+                acl_res = self._acl_applier(self._config_path.parent)
+                if getattr(acl_res, "applied", True) is False:
+                    logger.warning(
+                        "ACL not applied to %s: %s",
+                        self._config_path.parent,
+                        getattr(acl_res, "message", "unknown"),
+                    )
             tmp_path = self._config_path.with_suffix(".json.tmp")
             tmp_path.write_text(serialized, encoding="utf-8")
             os.chmod(tmp_path, 0o600)

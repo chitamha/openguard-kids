@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableExtensions EnableDelayedExpansion
+setlocal EnableExtensions DisableDelayedExpansion
 
 REM ============================================================================
 REM OpenGuard Kids - Quy trinh go cai dat hop phap (Xac thuc Phu huynh - F4)
@@ -23,20 +23,13 @@ if exist "%REPO_ROOT%\.venv\Scripts\python.exe" (
     set "PYTHON_EXE=%REPO_ROOT%\.venv\Scripts\python.exe"
 )
 
-set "AUTH_ARGS=--data-dir "%DATA_DIR%""
+set "OPT_EMAIL="
+set "OGK_UNINSTALL_RECOVERY_CODE="
 :parse_args
 if "%~1"=="" goto args_done
 if /i "%~1"=="--email" (
     if not "%~2"=="" (
-        set "AUTH_ARGS=!AUTH_ARGS! --email "%~2""
-        shift
-    )
-    shift
-    goto parse_args
-)
-if /i "%~1"=="--server-url" (
-    if not "%~2"=="" (
-        set "AUTH_ARGS=!AUTH_ARGS! --server-url "%~2""
+        set "OPT_EMAIL=%~2"
         shift
     )
     shift
@@ -44,7 +37,7 @@ if /i "%~1"=="--server-url" (
 )
 if /i "%~1"=="--recovery-code" (
     if not "%~2"=="" (
-        set "AUTH_ARGS=!AUTH_ARGS! --recovery-code "%~2""
+        set "OGK_UNINSTALL_RECOVERY_CODE=%~2"
         shift
     )
     shift
@@ -56,8 +49,13 @@ exit /b 1
 
 echo [1/5] Xac thuc mat khau phu huynh va ghi su kien go hop phap (F4)...
 pushd "%REPO_ROOT%"
-"%PYTHON_EXE%" -m agent.installer.uninstall_auth !AUTH_ARGS!
+if defined OPT_EMAIL (
+    "%PYTHON_EXE%" -m agent.installer.uninstall_auth --data-dir "%DATA_DIR%" --email "%OPT_EMAIL%"
+) else (
+    "%PYTHON_EXE%" -m agent.installer.uninstall_auth --data-dir "%DATA_DIR%"
+)
 set "AUTH_ERR=%errorlevel%"
+set "OGK_UNINSTALL_RECOVERY_CODE="
 popd
 if %AUTH_ERR% neq 0 (
     echo [TU CHOI] Khong xac thuc duoc quyen phu huynh. Da huy go cai dat.
@@ -76,6 +74,7 @@ if %errorlevel% neq 0 goto service_removed
 sc.exe failure "%SERVICE_NAME%" reset= 0 actions= "" >nul 2>&1
 sc.exe failureflag "%SERVICE_NAME%" 0 >nul 2>&1
 sc.exe stop "%SERVICE_NAME%" >nul 2>&1
+setlocal EnableDelayedExpansion
 set /a _WAIT_STOP=0
 set "SVC_STOPPED=0"
 :wait_stop_loop
@@ -92,6 +91,7 @@ goto wait_stop_loop
 if "!SVC_STOPPED!"=="0" (
     echo [CANH BAO] Dich vu "%SERVICE_NAME%" chua dung han sau 10 lan cho.
 )
+endlocal
 sc.exe delete "%SERVICE_NAME%" >nul 2>&1
 :service_removed
 

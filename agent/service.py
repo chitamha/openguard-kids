@@ -147,6 +147,21 @@ def wts_disconnect_active_session(*, windll: Any | None = None) -> bool:
     return ok != 0
 
 
+def _apply_acl_or_warn(
+    applier: Callable[[str | Path], Any],
+    target_dir: str | Path,
+) -> Any:
+    """Áp dụng ACL và ghi cảnh báo rõ ràng nếu AclResult.applied là False."""
+    res = applier(target_dir)
+    if getattr(res, "applied", True) is False:
+        logger.warning(
+            "ACL not applied to %s: %s",
+            target_dir,
+            getattr(res, "message", "unknown"),
+        )
+    return res
+
+
 def resolve_tls_config_for_agent(
     agent_config: AgentConfig | None = None,
     *,
@@ -279,7 +294,10 @@ class AgentServiceCoordinator:
         self._config_manager = (
             config_manager
             if config_manager is not None
-            else AgentConfigManager(self._data_dir / "config.json")
+            else AgentConfigManager(
+                self._data_dir / "config.json",
+                acl_applier=self._acl_applier,
+            )
         )
         if cache is not None:
             self._cache = cache
@@ -625,13 +643,17 @@ class AgentServiceCoordinator:
         if thread is not None and thread.is_alive():
             thread.join(timeout=timeout_sec)
 
-    def bootstrap(self) -> AgentConfig:
-        """Khởi tạo ACL, nạp config Cloud/Local và khôi phục cache offline."""
-        self._acl_applier(self._data_dir)
-        cfg = self._config_manager.load()
-        self._config = cfg
+    def _sync_tls_config_from_cfg(self, cfg: AgentConfig) -> None:
+        """Đồng bộ _tls_config từ AgentConfig nếu caller không truyền cứng."""
         if not self._explicit_tls_config:
             self._tls_config = resolve_tls_config_for_agent(cfg)
+
+    def bootstrap(self) -> AgentConfig:
+        """Khởi tạo ACL, nạp config Cloud/Local và khôi phục cache offline."""
+        _apply_acl_or_warn(self._acl_applier, self._data_dir)
+        cfg = self._config_manager.load()
+        self._config = cfg
+        self._sync_tls_config_from_cfg(cfg)
         self._clock_guard.set_policy_timezone(cfg.policy_timezone)
 
         # Miễn chặn tên miền Cloud VPS trong DNS Proxy để Agent luôn kết nối
@@ -817,6 +839,8 @@ class AgentServiceCoordinator:
 
     def _get_heartbeat_client(self) -> HeartbeatClient:
         if self._heartbeat_client is None:
+            if self._config is not None:
+                self._sync_tls_config_from_cfg(self._config)
             self._heartbeat_client = HeartbeatClient(
                 self._config_manager,
                 self._cache,
@@ -1028,6 +1052,8 @@ class AgentServiceCoordinator:
 
     def _get_ws_client(self) -> AgentWebSocketClient:
         if self._ws_client is None:
+            if self._config is not None:
+                self._sync_tls_config_from_cfg(self._config)
             self._ws_client = _ServiceWebSocketClient(
                 self._config_manager,
                 self.handle_remote_command,
@@ -1089,8 +1115,7 @@ class AgentServiceCoordinator:
             else self._config_manager.load()
         )
         self._config = cfg
-        if not self._explicit_tls_config:
-            self._tls_config = resolve_tls_config_for_agent(cfg)
+        self._sync_tls_config_from_cfg(cfg)
         self._clock_guard.set_policy_timezone(cfg.policy_timezone)
         health_url = f"{cfg.server_url}/health"
 
@@ -1218,15 +1243,16 @@ class AgentServiceCoordinator:
                 timestamp=self._effective_utc_iso(),
                 sha256=str(ev_payload["sha256"]),
             )
-            self._pipe_server.push_block_reason(
-                subject=rec.subject,
-                block_type="Ứng dụng",
-                reason=(
-                    f"Ứng dụng '{rec.subject}' nằm trong danh sách cấm của "
-                    "Phụ huynh."
-                ),
-                actor="Phụ huynh",
-            )
+            if self._should_push_block_notice("Ứng dụng", clean_subject):
+                self._pipe_server.push_block_reason(
+                    subject=rec.subject,
+                    block_type="Ứng dụng",
+                    reason=(
+                        f"Ứng dụng '{rec.subject}' nằm trong danh sách cấm "
+                        "của Phụ huynh."
+                    ),
+                    actor="Phụ huynh",
+                )
         return len(violations)
 
     def _should_push_block_notice(
@@ -1519,6 +1545,7 @@ class AgentServiceCoordinator:
             else self._config_manager.load()
         )
         self._config = cfg
+        self._sync_tls_config_from_cfg(cfg)
         self.start_dns_proxy()
         self._pipe_server.start()
         if (
@@ -1745,8 +1772,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.configure_url:
         cfg_dir = Path(args.data_dir) if args.data_dir else default_data_dir()
-        apply_directory_acl(cfg_dir)
-        url_cfg_mgr = AgentConfigManager(cfg_dir / "config.json")
+        _apply_acl_or_warn(apply_directory_acl, cfg_dir)
+        url_cfg_mgr = AgentConfigManager(
+            cfg_dir / "config.json",
+            acl_applier=apply_directory_acl,
+        )
         current = url_cfg_mgr.load(apply_env=False)
         current.server_url = normalize_server_url(args.configure_url)
         if args.spki_pin is not None:
@@ -1766,14 +1796,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.pair:
         cfg_dir = Path(args.data_dir) if args.data_dir else default_data_dir()
-        apply_directory_acl(cfg_dir)
+        _apply_acl_or_warn(apply_directory_acl, cfg_dir)
         env_override = (
             {**os.environ, "OGK_SERVER_URL": args.server_url}
             if args.server_url
             else None
         )
         pair_cfg_mgr = AgentConfigManager(
-            cfg_dir / "config.json", env=env_override
+            cfg_dir / "config.json",
+            env=env_override,
+            acl_applier=apply_directory_acl,
         )
         enroll = EnrollClient(
             pair_cfg_mgr,

@@ -508,3 +508,238 @@ def test_tls_pinning_from_agent_config_live_https_and_cli(
         finally:
             srv.should_exit = True
             thread.join(timeout=5.0)
+
+
+def test_step1b_dpapi_last_error_acl_public_disk_ws_pin_and_app_cooldown(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test [1B-1], [1B-2], read_public_disk_config & AppBlocker cooldown."""
+    import base64
+    import ctypes
+    import json
+    from agent.core import config as config_mod
+    from agent.enforcers.app_blocker import AppBlocker, ViolationRecord
+    from agent.storage.acl_manager import AclResult
+    from agent.storage.local_cache import LocalCache
+
+    # 1. _get_windll() WinDLL(use_last_error=True) & fallback None
+    win_calls: list[tuple[str, bool]] = []
+
+    class _FakeWinDLLFactory:
+        def __init__(self, name: str, *, use_last_error: bool = False) -> None:
+            win_calls.append((name, use_last_error))
+
+    monkeypatch.setattr(
+        ctypes, "WinDLL", _FakeWinDLLFactory, raising=False
+    )
+    libs = config_mod._get_windll()
+    assert libs is not None
+    assert libs._use_ctypes_last_error is True
+    assert win_calls == [
+        ("crypt32", True),
+        ("kernel32", True),
+    ]
+    monkeypatch.setattr(ctypes, "WinDLL", None, raising=False)
+    assert config_mod._get_windll() is None
+
+    # 2. _clear_last_error & _format_dpapi_error with use_ctypes_last_error
+    err_state = {"val": 87}
+    monkeypatch.setattr(
+        ctypes,
+        "set_last_error",
+        lambda code: err_state.__setitem__("val", code),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        ctypes,
+        "get_last_error",
+        lambda: err_state["val"],
+        raising=False,
+    )
+
+    class _UseCtypesErr:
+        _use_ctypes_last_error = True
+
+    assert "winerror=87" in config_mod._format_dpapi_error(
+        "CryptUnprotectData", _UseCtypesErr()
+    )
+    config_mod._clear_last_error(_UseCtypesErr())
+    assert err_state["val"] == 0
+    assert (
+        config_mod._format_dpapi_error("CryptUnprotectData", _UseCtypesErr())
+        == "Win32 CryptUnprotectData failed."
+    )
+
+    # 3. read_public_disk_config(): corrupt JSON, valid fields, invalid fields
+    disk_path = tmp_path / "pub" / "config.json"
+    disk_mgr = AgentConfigManager(
+        disk_path,
+        protect_fn=lambda d: d,
+        unprotect_fn=lambda d: d,
+        env={"OGK_FAIL_MODE": "broken_value"},
+        acl_applier=lambda p: AclResult(
+            applied=False,
+            target_dir=str(p),
+            command=("icacls",),
+            returncode=5,
+            message="denied",
+        ),
+    )
+    c_pin = "sha256/" + base64.b64encode(b"\x11" * 32).decode("ascii")
+    disk_mgr.save(
+        AgentConfig(
+            server_url="https://disk.ogk.example",
+            device_id="dev_disk_1",
+            access_token="tok_a",
+            fail_mode="fail_closed",
+            offline_max_days=5,
+            policy_timezone_offset_hours=7,
+            server_spki_pin=c_pin,
+            ca_bundle_path=str(tmp_path / "ca.pem"),
+            tls_pin_mode="strict_peer",
+            verify_tls=True,
+        )
+    )
+    pub_cfg, pub_corrupt = disk_mgr.read_public_disk_config()
+    assert pub_corrupt is False
+    assert pub_cfg.server_url == "https://disk.ogk.example"
+    assert pub_cfg.device_id == "dev_disk_1"
+    assert pub_cfg.access_token is None
+    assert pub_cfg.fail_mode == "fail_closed"
+    assert pub_cfg.offline_max_days == 5
+    assert pub_cfg.server_spki_pin == c_pin
+    assert pub_cfg.tls_pin_mode == "strict_peer"
+
+    # Bad top-level JSON
+    disk_path.write_text("{bad", encoding="utf-8")
+    _, bad_corrupt = disk_mgr.read_public_disk_config()
+    assert bad_corrupt is True
+
+    # Each public field individually invalid -> falls back safely & flags True
+    disk_path.write_text(
+        json.dumps(
+            {
+                "server_url": "ftp://bad",
+                "device_id": None,
+                "fail_mode": "unknown",
+                "offline_max_days": 0,
+                "policy_timezone_offset_hours": 99,
+                "server_spki_pin": "not-a-pin",
+                "ca_bundle_path": None,
+                "tls_pin_mode": "bad_mode",
+                "verify_tls": "maybe",
+            }
+        ),
+        encoding="utf-8",
+    )
+    fb_cfg, fb_corrupt = disk_mgr.read_public_disk_config()
+    assert fb_corrupt is True
+    assert fb_cfg.fail_mode == "fail_open"
+    assert fb_cfg.offline_max_days == 7
+    assert fb_cfg.verify_tls is True
+
+    # 4. [1B-1] _start_auxiliary_services loads config SPKI pin BEFORE WS start
+    #    & [1B-2] default config_manager receives acl_applier
+    ws_dir = tmp_path / "ws_pin_svc"
+    ws_pin = "sha256/" + base64.b64encode(b"\x22" * 32).decode("ascii")
+    ws_mgr = AgentConfigManager(
+        ws_dir / "config.json",
+        protect_fn=lambda d: d,
+        unprotect_fn=lambda d: d,
+        env={},
+    )
+    ws_mgr.save(
+        AgentConfig(
+            server_url="https://lab.ogk.local",
+            device_id="dev_ws",
+            access_token="tok_ws",
+            refresh_token="ref_ws",
+            server_spki_pin=ws_pin,
+        )
+    )
+    started_pins: list[tuple[str, ...]] = []
+
+    class _FakeWS:
+        def __init__(self, _mgr: Any, _cb: Any, **kw: Any) -> None:
+            started_pins.append(kw["tls_config"].pinned_spki_sha256)
+
+        def start(self) -> None:
+            pass
+
+        def stop(self, timeout_sec: float = 3.0) -> None:
+            pass
+
+    monkeypatch.setattr("agent.service._ServiceWebSocketClient", _FakeWS)
+    ws_coord = AgentServiceCoordinator(
+        data_dir=ws_dir,
+        config_manager=ws_mgr,
+        cache=LocalCache(ws_dir / "agent.db"),
+        acl_applier=lambda p: AclResult(
+            applied=False,
+            target_dir=str(p),
+            command=("icacls",),
+            returncode=5,
+            message="denied",
+        ),
+        manage_dns_proxy=False,
+        manage_comm=True,
+    )
+    ws_coord._start_auxiliary_services()
+    try:
+        assert started_pins == [(ws_pin,)]
+        hb = ws_coord._get_heartbeat_client()
+        assert hb._tls_config.pinned_spki_sha256 == (ws_pin,)
+    finally:
+        ws_coord._stop_auxiliary_services()
+
+    default_coord = AgentServiceCoordinator(
+        data_dir=tmp_path / "def_acl",
+        acl_applier=lambda p: AclResult(
+            applied=False,
+            target_dir=str(p),
+            command=("icacls",),
+            returncode=5,
+            message="denied",
+        ),
+        manage_dns_proxy=False,
+        manage_comm=False,
+    )
+    assert default_coord._config_manager._acl_applier is (
+        default_coord._acl_applier
+    )
+    default_coord.bootstrap()
+
+    # 5. AppBlocker violation notice cooldown deduplicates popup, keeps events
+    mono_box = {"now": 100.0}
+    viol = ViolationRecord(
+        subject="game.exe",
+        sha256="e" * 64,
+        pid=1234,
+        timestamp="2026-12-20T00:00:00Z",
+        killed=True,
+    )
+
+    class _FakeBlocker(AppBlocker):
+        def scan_once(self) -> list[ViolationRecord]:
+            return [viol]
+
+    cd_dir = tmp_path / "app_cd"
+    cd_cache = LocalCache(cd_dir / "agent.db")
+    cd_coord = AgentServiceCoordinator(
+        data_dir=cd_dir,
+        cache=cd_cache,
+        app_blocker=_FakeBlocker(),
+        acl_applier=lambda _p: None,
+        manage_dns_proxy=False,
+        manage_comm=False,
+        block_notice_cooldown_sec=30.0,
+        mono_clock=lambda: mono_box["now"],
+    )
+    assert cd_coord._collect_app_violations() == 1
+    assert cd_coord._collect_app_violations() == 1
+    assert cd_cache.count_pending_events() == 2
+    assert len(cd_coord.pipe_server._notifications) == 1
+    mono_box["now"] = 140.0
+    assert cd_coord._collect_app_violations() == 1
+    assert len(cd_coord.pipe_server._notifications) == 2

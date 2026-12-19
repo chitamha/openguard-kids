@@ -121,6 +121,9 @@ def _fake_tk_bundle(
         def title(self, _text: str) -> None:
             pass
 
+        def attributes(self, *_args: Any) -> None:
+            pass
+
         def geometry(self, _geom: str) -> None:
             pass
 
@@ -309,6 +312,32 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
     assert any(item.startswith("info:") for item in ev)
     assert any(item.startswith("warn:") for item in ev)
     assert any(item.startswith("err:") for item in ev)
+
+    # Non-modal Toplevel (wait=False) không chặn hàng đợi TkUiDispatcher
+    assert presenter.show_content(
+        DialogContent("Cảnh báo 10p", "Sắp hết giờ", "OGK", "warning", "warn"),
+        wait=False,
+    ) is True
+    shared_disp.submit(lambda *_a: None, wait=True)
+    first_alert = presenter._active_alert_win
+    assert first_alert is not None
+    # Thay thế bằng cảnh báo 5p ngay cả khi cảnh báo 10p chưa đóng
+    orig_destroy = first_alert.destroy
+    first_alert.destroy = lambda: (_ for _ in ()).throw(
+        RuntimeError("already closed")
+    )
+    assert presenter.show_content(
+        DialogContent("Cảnh báo 5p", "Lưu bài", "OGK", "warning", "warn"),
+        wait=False,
+    ) is True
+    shared_disp.submit(lambda *_a: None, wait=True)
+    second_alert = presenter._active_alert_win
+    assert second_alert is not None and second_alert is not first_alert
+    first_alert.destroy = orig_destroy
+    first_alert.close_cb()  # không xóa nhầm second_alert
+    assert presenter._active_alert_win is second_alert
+    second_alert.close_cb()
+    assert presenter._active_alert_win is None
 
     # Hủy hộp thoại trả None
     cancel_tk = DialogPresenter(
@@ -643,7 +672,7 @@ def test_tray_icon_failsafe_and_controller(
 
     # build_child_dashboard_url & configure_user_autostart
     assert build_child_dashboard_url("https://ogk.example.com/") == (
-        "https://ogk.example.com/dashboard"
+        "https://ogk.example.com/dashboard/child-view"
     )
     with pytest.raises(ValueError, match="server_url"):
         build_child_dashboard_url("ftp://bad")
@@ -769,13 +798,75 @@ def test_tray_icon_failsafe_and_controller(
         poll_interval_sec=0.05,
     )
     assert ctrl.run(max_polls=1) == 0
-    # Thông báo chặn web dùng notify không chặn, không đẩy modal show_content
+    # Trước khi _icon sẵn sàng, notify() trả False -> fallback dialog
+    assert any(m.kind == "block_reason" for m in shown_msgs)
+    # Khi _icon đang hoạt động và notify() trả True, chặn web không bật dialog
+    shown_msgs.clear()
+    srv.push_block_reason(
+        subject="youtube.com",
+        block_type="Trang web",
+        reason="Bị chặn",
+        actor="Phụ huynh",
+    )
+    ctrl.poll_once()
     assert not any(m.kind == "block_reason" for m in shown_msgs)
     assert ctrl.last_status is not None
     assert ctrl.open_transparency().title
     assert ctrl.handle_request_more_time() is not None
     assert ctrl.handle_report_false_block() is not None
-    assert ctrl.open_child_dashboard() == "https://ogk.example.com/dashboard"
+    assert ctrl.open_child_dashboard() == (
+        "https://ogk.example.com/dashboard/child-view"
+    )
+    # Thông báo chặn web vượt 63 ký tự được cắt gọn + fallback dialog khi fail
+    long_title = "Đã chặn (Trang web): " + "a" * 80 + ".example.com"
+    assert tray.notify(long_title, "m" * 300) is True
+    assert len(created_icons[0].notices[-1][0]) == 63
+    assert len(created_icons[0].notices[-1][1]) == 255
+    from agent.ui.tray import _truncate_win32_text
+
+    assert _truncate_win32_text("abc", 1) == "a"
+    monkeypatch.setattr(ctrl_tray, "notify", lambda *_a: False)
+    shown_before = len(shown_msgs)
+    ctrl._handle_notification(
+        {
+            "kind": "block_reason",
+            "title": long_title,
+            "message": "Bị chặn",
+            "actor": "Phụ huynh",
+            "metadata": {"block_type": "Trang web"},
+        }
+    )
+    assert len(shown_msgs) == shown_before + 1
+
+    # _dispatch_menu_action chạy luồng phụ & bắt lỗi an toàn
+    default_ctrl = TrayAppController(
+        pipe_client=cli,
+        dialog_presenter=dlg,
+        transparency_window=tr_win,
+    )
+    th_ok = default_ctrl._dispatch_menu_action("ok", lambda: "done")
+    th_ok.join(timeout=2.0)
+    th_err = default_ctrl._dispatch_menu_action(
+        "err", lambda: (_ for _ in ()).throw(RuntimeError("menu boom"))
+    )
+    th_err.join(timeout=2.0)
+    # Trigger lambda bindings inside default SystemTrayIcon menu
+    def_tray_pystray = SystemTrayIcon(
+        on_open_transparency=lambda: None,
+        on_request_more_time=lambda: default_ctrl._dispatch_menu_action(
+            "m", lambda: None
+        ),
+        on_report_false_block=lambda: default_ctrl._dispatch_menu_action(
+            "f", lambda: None
+        ),
+        pystray_loader=lambda: _make_pystray(),
+    )
+    def_tray_pystray.run({"remaining_seconds": 600})
+    assert default_ctrl._tray._on_request_more_time is not None
+    assert default_ctrl._tray._on_report_false_block is not None
+    default_ctrl._tray._on_request_more_time()
+    default_ctrl._tray._on_report_false_block()
+
     # Lỗi update_status & menu callbacks (ValueError/OSError) bị bắt an toàn
     monkeypatch.setattr(
         ctrl_tray,
@@ -790,12 +881,33 @@ def test_tray_icon_failsafe_and_controller(
     )
     ctrl._stop_event.clear()
     ctrl._poll_loop(max_polls=1)
-    # Watchdog F5: icon mất visible sau khi ready -> dừng an toàn
+    # Watchdog F5: icon mất visible sau khi ready -> dừng an toàn & exit 1
     ctrl._tray_ready = True
     monkeypatch.setattr(ctrl_tray, "is_visible", lambda: False)
     ctrl._stop_event.clear()
+    ctrl._visibility_failed = False
     ctrl._poll_loop(max_polls=2)
     assert ctrl._stop_event.is_set()
+    assert ctrl._visibility_failed is True
+
+    # Run() trả exit code 1 khi watchdog phát hiện mất icon lúc đang chạy
+    wd_tray = SystemTrayIcon(pystray_loader=lambda: _make_pystray())
+    wd_ctrl = TrayAppController(
+        pipe_client=cli,
+        dialog_presenter=dlg,
+        transparency_window=tr_win,
+        tray_icon=wd_tray,
+        poll_interval_sec=0.01,
+    )
+    monkeypatch.setattr(wd_tray, "is_visible", lambda: False)
+    monkeypatch.setattr(
+        wd_tray,
+        "run",
+        lambda startup_status=None, on_ready=None: (
+            on_ready() if on_ready else None
+        ),
+    )
+    assert wd_ctrl.run(max_polls=1) == 1
     err_pipe = NamedPipeClient(
         transport=lambda _b: (_ for _ in ()).throw(OSError("pipe offline"))
     )
@@ -1435,24 +1547,214 @@ def test_e2e_child_request_ws_response_and_safe_uninstall(
                 rec_ok.authorized is True and rec_ok.offline_recovery is True
             )
 
-            # config.json hỏng vẫn cho gỡ nếu xác thực online thành công
+            # config.json hỏng: đọc HKLM machine_env, chống IDOR theo hostname
             corrupt_dir = tmp_path / "corrupt_un"
             corrupt_dir.mkdir(parents=True, exist_ok=True)
             (corrupt_dir / "config.json").write_text(
                 "{broken json", encoding="utf-8"
             )
+            # Phụ huynh lạ (IDOR) bị chặn khi mất device_id
+            idor_corrupt = verify_parent_and_record_uninstall(
+                p2_email,
+                p_pwd,
+                data_dir=corrupt_dir,
+                machine_env={"OGK_SERVER_URL": "https://testserver"},
+                hostname="Na-PC",
+                http_post=_post_adapter,
+                http_delete=_del_adapter,
+                http_get=_get_adapter,
+            )
+            assert idor_corrupt.authorized is False
+
+            # Phụ huynh sở hữu đã unpair trước -> khớp hostname trên /audit
             corrupt_res = verify_parent_and_record_uninstall(
                 p_email,
                 p_pwd,
                 data_dir=corrupt_dir,
-                server_url_override="https://testserver",
+                machine_env={"OGK_SERVER_URL": "https://testserver"},
+                hostname="Na-PC",
                 http_post=_post_adapter,
                 http_delete=_del_adapter,
+                http_get=_get_adapter,
             )
             assert (
                 corrupt_res.authorized is True
                 and corrupt_res.config_corrupted is True
             )
+
+            # Env poison OGK_FAIL_MODE=broken_value KHÔNG làm corrupt config
+            env_dir = tmp_path / "env_poison_un"
+            env_mgr = AgentConfigManager(
+                env_dir / "config.json",
+                protect_fn=lambda d: d,
+                unprotect_fn=lambda d: d,
+                env={"OGK_FAIL_MODE": "broken_value"},
+            )
+            env_mgr.save(
+                AgentConfig(
+                    server_url="https://testserver",
+                    device_id="dev_poison",
+                )
+            )
+            poison_res = verify_parent_and_record_uninstall(
+                p2_email,
+                p_pwd,
+                data_dir=env_dir,
+                config_manager=env_mgr,
+                http_post=_post_adapter,
+                http_delete=_del_adapter,
+                http_get=_get_adapter,
+            )
+            assert (
+                poison_res.authorized is False
+                and poison_res.config_corrupted is False
+                and poison_res.device_id == "dev_poison"
+            )
+
+            # DPAPI token hỏng -> vẫn cứu hộ device_id & server_url trên đĩa
+            salvage_dir = tmp_path / "salvage_un"
+            salvage_dir.mkdir(parents=True, exist_ok=True)
+            (salvage_dir / "config.json").write_text(
+                json.dumps(
+                    {
+                        "server_url": "https://testserver",
+                        "device_id": "dev_salvage",
+                        "access_token": "aesgcm_dpapi:not-valid!!!",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            salvage_res = verify_parent_and_record_uninstall(
+                p2_email,
+                p_pwd,
+                data_dir=salvage_dir,
+                http_post=_post_adapter,
+                http_delete=_del_adapter,
+                http_get=_get_adapter,
+            )
+            assert (
+                salvage_res.authorized is False
+                and salvage_res.config_corrupted is True
+                and salvage_res.device_id == "dev_salvage"
+            )
+
+            # _read_machine_env & _verify_corrupted_device_ownership branches
+            class _FakeRegKey:
+                def __enter__(self) -> "_FakeRegKey":
+                    return self
+
+                def __exit__(self, *_a: Any) -> None:
+                    pass
+
+            class _FakeUninstallWinreg:
+                HKEY_LOCAL_MACHINE = "HKLM"
+
+                @staticmethod
+                def OpenKey(_h: Any, _p: str) -> _FakeRegKey:
+                    return _FakeRegKey()
+
+                @staticmethod
+                def QueryValueEx(_k: Any, name: str) -> tuple[str, int]:
+                    if name == "OGK_SERVER_URL":
+                        return ("https://reg.ogk.example", 1)
+                    if name == "OGK_CA_BUNDLE":
+                        return ("   ", 1)
+                    raise FileNotFoundError(name)
+
+            assert uninstall_mod._read_machine_env(
+                lambda: _FakeUninstallWinreg
+            ) == {"OGK_SERVER_URL": "https://reg.ogk.example"}
+            assert (
+                uninstall_mod._read_machine_env(
+                    lambda: (_ for _ in ()).throw(ImportError("linux"))
+                )
+                == {}
+            )
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setattr(
+                    uninstall_mod.importlib,
+                    "import_module",
+                    lambda _n: _FakeUninstallWinreg,
+                )
+                assert uninstall_mod._default_winreg_loader() is (
+                    _FakeUninstallWinreg
+                )
+
+            # Active device matched by hostname -> DELETE 200 vs DELETE 500
+            assert uninstall_mod._verify_corrupted_device_ownership(
+                "https://x",
+                "tok",
+                "my-pc",
+                tls_config=TlsPinningConfig(verify_tls=False),
+                timeout_sec=1.0,
+                http_post=None,
+                http_delete=lambda *_a, **_kw: _mk_resp(200),
+                http_get=lambda *_a, **_kw: _mk_resp(
+                    200,
+                    [
+                        "bad",
+                        {"hostname": "other-pc", "device_id": "d0"},
+                        {"hostname": "MY-PC", "device_id": "d_hit"},
+                    ],
+                ),
+            ) == (True, "d_hit", True, False)
+            assert uninstall_mod._verify_corrupted_device_ownership(
+                "https://x",
+                "tok",
+                "my-pc",
+                tls_config=TlsPinningConfig(verify_tls=False),
+                timeout_sec=1.0,
+                http_post=None,
+                http_delete=lambda *_a, **_kw: _mk_resp(500),
+                http_get=lambda *_a, **_kw: _mk_resp(
+                    200, [{"hostname": "my-pc", "device_id": "d_hit"}]
+                ),
+            ) == (False, "d_hit", False, False)
+            assert uninstall_mod._verify_corrupted_device_ownership(
+                "https://x",
+                "tok",
+                "my-pc",
+                tls_config=TlsPinningConfig(verify_tls=False),
+                timeout_sec=1.0,
+                http_post=None,
+                http_delete=None,
+                http_get=lambda url, **_kw: (
+                    _mk_resp(200, [])
+                    if "/enroll/devices" in url
+                    else _mk_resp(
+                        200,
+                        {
+                            "items": [
+                                "not-dict",
+                                {"action": "OTHER"},
+                                {"action": "UNPAIR_DEVICE", "old_value": "{"},
+                                {"action": "UNPAIR_DEVICE", "old_value": "[]"},
+                                {
+                                    "action": "UNPAIR_DEVICE",
+                                    "old_value": json.dumps(
+                                        {
+                                            "hostname": "other",
+                                            "device_id": "d1",
+                                        }
+                                    ),
+                                },
+                            ]
+                        },
+                    )
+                ),
+            ) == (False, None, False, False)
+            assert uninstall_mod._verify_corrupted_device_ownership(
+                "https://x",
+                "tok",
+                "my-pc",
+                tls_config=TlsPinningConfig(verify_tls=False),
+                timeout_sec=1.0,
+                http_post=None,
+                http_delete=None,
+                http_get=lambda *_a, **_kw: (_ for _ in ()).throw(
+                    requests.ConnectionError("net down")
+                ),
+            ) == (False, None, False, False)
 
             # Kiểm tra các nhánh phụ của _is_device_not_found_403 & audit
             assert uninstall_mod._is_device_not_found_403(_mk_resp(500)) is (
@@ -1639,6 +1941,28 @@ def test_e2e_child_request_ws_response_and_safe_uninstall(
                 )(),
             )
             assert uninstall_mod.main(["--email", p_email]) == 1
+            # Reject removed --server-url flag & forward env recovery code
+            with pytest.raises(SystemExit) as exc_info:
+                uninstall_mod.main(
+                    ["--server-url", "http://127.0.0.1:9999"]
+                )
+            assert exc_info.value.code == 2
+            captured_rec: dict[str, Any] = {}
+
+            def _cap_un(*_a: Any, **kw: Any) -> Any:
+                captured_rec["code"] = kw.get("recovery_code")
+                return type("_R", (), {"authorized": True, "reason": "ok"})()
+
+            monkeypatch.setattr(
+                "agent.installer.uninstall_auth."
+                "verify_parent_and_record_uninstall",
+                _cap_un,
+            )
+            monkeypatch.setenv(
+                uninstall_mod.ENV_UNINSTALL_RECOVERY_CODE, "My!Secret!99"
+            )
+            assert uninstall_mod.main(["--email", p_email]) == 0
+            assert captured_rec["code"] == "My!Secret!99"
 
             # Verify install_service.bat & uninstall_service.bat hardened
             inst_dir = (
@@ -1649,11 +1973,19 @@ def test_e2e_child_request_ws_response_and_safe_uninstall(
             install_text = (inst_dir / "install_service.bat").read_text(
                 encoding="utf-8"
             )
+            assert "DisableDelayedExpansion" in install_text
+            assert "--spki-pin" in install_text
+            assert "--ca-bundle" in install_text
+            assert "--recovery-code" in install_text
+            assert "USERPROFILE" in install_text
             assert "--install-autostart --scope machine" in install_text
             bat_text = (inst_dir / "uninstall_service.bat").read_text(
                 encoding="utf-8"
             )
             assert "%*" not in bat_text
+            assert "DisableDelayedExpansion" in bat_text
+            assert "--server-url" not in bat_text
+            assert "OGK_UNINSTALL_RECOVERY_CODE" in bat_text
             for token in (
                 "net session",
                 "agent.installer.uninstall_auth",
