@@ -14,6 +14,8 @@ class OpenGuardWebSocketClient {
      * @param {Function} [options.onStatusChange] - Status change callback (CONNECTED, DISCONNECTED, etc.)
      * @param {Function} [options.onDispatchResult] - Callback when server dispatches command
      * @param {Function} [options.onAgentAck] - Callback when Agent confirms execution (< 5s)
+     * @param {Function} [options.onChildRequestCreated] - Callback when a child submits NT3 request
+     * @param {Function} [options.onChildRequestResponse] - Callback when a request is resolved
      */
     constructor(options = {}) {
         this.deviceId = options.deviceId || 'default_device';
@@ -34,6 +36,8 @@ class OpenGuardWebSocketClient {
         this.onStatusChange = options.onStatusChange || this._defaultStatusHandler.bind(this);
         this.onDispatchResult = options.onDispatchResult || this._defaultDispatchHandler.bind(this);
         this.onAgentAck = options.onAgentAck || this._defaultAckHandler.bind(this);
+        this.onChildRequestCreated = typeof options.onChildRequestCreated === 'function' ? options.onChildRequestCreated : null;
+        this.onChildRequestResponse = typeof options.onChildRequestResponse === 'function' ? options.onChildRequestResponse : null;
         this.onAuthExpired = options.onAuthExpired || null;
         this.onError = options.onError || console.error;
     }
@@ -143,6 +147,9 @@ class OpenGuardWebSocketClient {
     }
 
     async _refreshAuthSession() {
+        if (this.refreshUrl === '/api/v1/auth/refresh' && typeof window !== 'undefined' && window.OGKCommon?.refreshSession) {
+            return window.OGKCommon.refreshSession();
+        }
         if (typeof fetch !== 'function') {
             return 'error';
         }
@@ -275,6 +282,16 @@ class OpenGuardWebSocketClient {
                 case 'ERROR':
                     this.onError(message);
                     this.onStatusChange('ERROR', message);
+                    break;
+                case 'CHILD_REQUEST_CREATED':
+                    if (this.onChildRequestCreated) {
+                        this.onChildRequestCreated(message);
+                    }
+                    break;
+                case 'CHILD_REQUEST_RESPONSE':
+                    if (this.onChildRequestResponse) {
+                        this.onChildRequestResponse(message);
+                    }
                     break;
                 default:
                     console.log('[OGK-WS] Unknown frame type:', message);

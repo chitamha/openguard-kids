@@ -222,18 +222,25 @@ def read_root():
     }
 
 
-@app.get("/dashboard", response_class=HTMLResponse, include_in_schema=False)
-@app.get("/dashboard/", response_class=HTMLResponse, include_in_schema=False)
-def render_dashboard_page(request: Request) -> HTMLResponse:
-    """Render Web Dashboard điều khiển thiết bị và ma trận 7x48."""
+def _render_dashboard_template(
+    request: Request, template_name: str
+) -> HTMLResponse:
+    """Render một trang Jinja2 trong Web Dashboard kèm cấu hình chung."""
     return templates.TemplateResponse(
         request,
-        "dashboard.html",
+        template_name,
         {
             "app_name": settings.PROJECT_NAME,
             "retention_days": settings.EVENT_RETENTION_DAYS,
         },
     )
+
+
+@app.get("/dashboard", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/dashboard/", response_class=HTMLResponse, include_in_schema=False)
+def render_dashboard_page(request: Request) -> HTMLResponse:
+    """Render Web Dashboard điều khiển thiết bị và ma trận 7x48."""
+    return _render_dashboard_template(request, "dashboard.html")
 
 
 @app.get(
@@ -241,14 +248,7 @@ def render_dashboard_page(request: Request) -> HTMLResponse:
 )
 def render_reports_page(request: Request) -> HTMLResponse:
     """Render trang Báo cáo & Biểu đồ thống kê hoạt động (F3)."""
-    return templates.TemplateResponse(
-        request,
-        "reports.html",
-        {
-            "app_name": settings.PROJECT_NAME,
-            "retention_days": settings.EVENT_RETENTION_DAYS,
-        },
-    )
+    return _render_dashboard_template(request, "reports.html")
 
 
 @app.get(
@@ -256,14 +256,54 @@ def render_reports_page(request: Request) -> HTMLResponse:
 )
 def render_domains_page(request: Request) -> HTMLResponse:
     """Render trang Quản lý 6 nhóm Tên miền, SafeSearch & Whitelist NT6."""
-    return templates.TemplateResponse(
-        request,
-        "domains.html",
-        {
-            "app_name": settings.PROJECT_NAME,
-            "retention_days": settings.EVENT_RETENTION_DAYS,
-        },
-    )
+    return _render_dashboard_template(request, "domains.html")
+
+
+@app.get(
+    "/dashboard/requests", response_class=HTMLResponse, include_in_schema=False
+)
+def render_requests_page(request: Request) -> HTMLResponse:
+    """Render trang Phê duyệt Yêu cầu 'Xin thêm giờ' & 'Báo chặn nhầm'."""
+    return _render_dashboard_template(request, "requests.html")
+
+
+@app.get(
+    "/dashboard/audit", response_class=HTMLResponse, include_in_schema=False
+)
+def render_audit_page(request: Request) -> HTMLResponse:
+    """Render trang Nhật ký Minh bạch & Kiểm toán cấu hình (NT5, F4)."""
+    return _render_dashboard_template(request, "audit.html")
+
+
+@app.get(
+    "/dashboard/child-view",
+    response_class=HTMLResponse,
+    include_in_schema=False,
+)
+@app.get(
+    "/dashboard/child_view",
+    response_class=HTMLResponse,
+    include_in_schema=False,
+)
+def render_child_view_page(request: Request) -> HTMLResponse:
+    """Render Màn hình minh bạch cho trẻ em 'Hôm nay em đã dùng gì'."""
+    return _render_dashboard_template(request, "child_view.html")
+
+
+@app.get(
+    "/dashboard/timeline", response_class=HTMLResponse, include_in_schema=False
+)
+def render_timeline_page(request: Request) -> HTMLResponse:
+    """Render trang Dòng thời gian (Swimlanes) theo chuẩn NT2."""
+    return _render_dashboard_template(request, "timeline.html")
+
+
+@app.get(
+    "/dashboard/block", response_class=HTMLResponse, include_in_schema=False
+)
+def render_block_page(request: Request) -> HTMLResponse:
+    """Render màn hình thông báo tạm khóa thân thiện & minh bạch."""
+    return _render_dashboard_template(request, "block.html")
 
 
 @app.get(
@@ -271,11 +311,7 @@ def render_domains_page(request: Request) -> HTMLResponse:
 )
 def render_login_page(request: Request) -> HTMLResponse:
     """Render trang đăng nhập / đăng ký tài khoản phụ huynh."""
-    return templates.TemplateResponse(
-        request,
-        "login.html",
-        {"app_name": settings.PROJECT_NAME},
-    )
+    return _render_dashboard_template(request, "login.html")
 
 
 @app.get("/login", include_in_schema=False)

@@ -1,24 +1,35 @@
 /**
- * OpenGuard Kids — Biểu đồ Thống kê Hoạt động (Chart.js responsive + offline fallback).
- * Phân hệ: dashboard/static/js/charts.js (TV2 - Phú, F3).
- *
+ * OpenGuard Kids — Biểu đồ Thống kê & Phân tích (ActivityWatch + StayFree + Offline Fallback).
  * Bảo mật: Không sử dụng innerHTML với dữ liệu động để chống XSS.
  */
 (function initOpenGuardCharts(global) {
     'use strict';
 
     const PALETTE = {
-        primary: '#2563eb',
-        primarySoft: 'rgba(37, 99, 235, 0.22)',
-        teal: '#0f766e',
-        tealSoft: 'rgba(15, 118, 110, 0.82)',
-        emerald: '#059669',
-        crimson: '#dc2626',
-        crimsonSoft: 'rgba(220, 38, 38, 0.78)',
-        amber: '#d97706',
+        primary: '#6D4AFF',
+        primarySoft: 'rgba(109, 74, 255, 0.18)',
+        secondary: '#3B82F6',
+        secondarySoft: 'rgba(59, 130, 246, 0.16)',
+        education: '#14B8A6',
+        entertainment: '#F59E0B',
+        social: '#EC4899',
+        games: '#8B5CF6',
+        harmful: '#EF4444',
+        harmfulSoft: 'rgba(239, 68, 68, 0.72)',
+        uncategorized: '#94A3B8',
+        activeGreen: '#4ADE80',
         slate: '#475569',
-        grid: 'rgba(148, 163, 184, 0.28)'
+        grid: 'rgba(148, 163, 184, 0.22)'
     };
+
+    const CATEGORY_CHART_SERIES = [
+        { key: 'education', label: 'Giáo dục', color: PALETTE.education },
+        { key: 'kids_entertainment', label: 'Giải trí', color: PALETTE.entertainment },
+        { key: 'social_media', label: 'Mạng xã hội', color: PALETTE.social },
+        { key: 'online_games', label: 'Trò chơi', color: PALETTE.games },
+        { key: 'harmful_content', label: 'Không phù hợp', color: PALETTE.harmful },
+        { key: 'uncategorized', label: 'Chưa phân loại', color: PALETTE.uncategorized }
+    ];
 
     const instances = new Map();
 
@@ -92,7 +103,7 @@
             const fillEl = document.createElement('div');
             fillEl.className = 'fb-bar-fill';
             const val = Math.max(0, Number(item.value) || 0);
-            fillEl.style.width = Math.max(2, (val / maxVal) * 100).toFixed(1) + '%';
+            fillEl.style.width = Math.max(3, (val / maxVal) * 100).toFixed(1) + '%';
             fillEl.style.backgroundColor = item.color || colorHex || PALETTE.primary;
             trackEl.appendChild(fillEl);
 
@@ -111,14 +122,350 @@
 
     function commonTooltip() {
         return {
-            backgroundColor: '#0f172a',
-            titleColor: '#f8fafc',
-            bodyColor: '#e2e8f0',
+            backgroundColor: '#0F172A',
+            titleColor: '#F8FAFC',
+            bodyColor: '#E2E8F0',
             padding: 10,
-            cornerRadius: 8
+            cornerRadius: 10,
+            displayColors: true,
+            boxPadding: 4
         };
     }
 
+    function makeLinearGradient(ctx, topColor, bottomColor) {
+        const grad = ctx.createLinearGradient(0, 0, 0, 220);
+        grad.addColorStop(0, topColor);
+        grad.addColorStop(1, bottomColor);
+        return grad;
+    }
+
+    /**
+     * StayFree smooth spline comparison chart (Ứng dụng vs Website) for 7/30 days.
+     */
+    function renderTrendComparisonChart(canvas, points) {
+        if (!canvas) {
+            return null;
+        }
+        destroyChart('overviewTrend');
+        const list = Array.isArray(points) ? points : [];
+        const hasValues = list.some((p) => (Number(p.appMinutes) || 0) > 0 || (Number(p.webMinutes) || 0) > 0);
+
+        if (!hasChartJs() || !hasValues) {
+            renderFallbackBars(
+                canvas,
+                hasValues
+                    ? list.map((p) => ({
+                        label: p.label || shortDateLabel(p.date),
+                        value: (Number(p.appMinutes) || 0) + (Number(p.webMinutes) || 0),
+                        color: PALETTE.primary
+                    }))
+                    : [],
+                'Chưa ghi nhận thời lượng Ứng dụng / Website trong khoảng này.',
+                'phút',
+                PALETTE.primary
+            );
+            return null;
+        }
+
+        clearFallback(canvas);
+        const ctx = canvas.getContext('2d');
+        const appGrad = makeLinearGradient(ctx, 'rgba(109, 74, 255, 0.24)', 'rgba(109, 74, 255, 0.01)');
+        const webGrad = makeLinearGradient(ctx, 'rgba(59, 130, 246, 0.18)', 'rgba(59, 130, 246, 0.01)');
+
+        const chart = new global.Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: list.map((p) => p.label || shortDateLabel(p.date)),
+                datasets: [
+                    {
+                        label: 'Ứng dụng',
+                        data: list.map((p) => Number(p.appMinutes) || 0),
+                        borderColor: PALETTE.primary,
+                        backgroundColor: appGrad,
+                        borderWidth: 2.5,
+                        tension: 0.4,
+                        fill: true,
+                        pointRadius: 3.5,
+                        pointHoverRadius: 5,
+                        pointBackgroundColor: PALETTE.primary,
+                        pointBorderColor: '#FFFFFF',
+                        pointBorderWidth: 1.5
+                    },
+                    {
+                        label: 'Website',
+                        data: list.map((p) => Number(p.webMinutes) || 0),
+                        borderColor: PALETTE.secondary,
+                        backgroundColor: webGrad,
+                        borderWidth: 2.2,
+                        tension: 0.4,
+                        fill: true,
+                        pointRadius: 3.5,
+                        pointHoverRadius: 5,
+                        pointBackgroundColor: PALETTE.secondary,
+                        pointBorderColor: '#FFFFFF',
+                        pointBorderWidth: 1.5
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                interaction: { mode: 'index', intersect: false },
+                plugins: {
+                    legend: {
+                        position: 'bottom',
+                        labels: { boxWidth: 10, usePointStyle: true, padding: 14 }
+                    },
+                    tooltip: commonTooltip()
+                },
+                scales: {
+                    x: { grid: { display: false } },
+                    y: {
+                        beginAtZero: true,
+                        grid: { color: PALETTE.grid },
+                        ticks: { callback: (v) => v + 'p' }
+                    }
+                }
+            }
+        });
+        instances.set('overviewTrend', chart);
+        return chart;
+    }
+
+    /**
+     * StayFree hourly area chart (1 ngày: 8:00 - 22:00) with blue dots and soft tint.
+     */
+    function renderHourlyAreaChart(canvas, hourlyPoints) {
+        if (!canvas) {
+            return null;
+        }
+        destroyChart('overviewTrend');
+        const list = Array.isArray(hourlyPoints) ? hourlyPoints : [];
+        const hasValues = list.some((p) => (Number(p.minutes) || 0) > 0);
+
+        if (!hasChartJs() || !hasValues) {
+            renderFallbackBars(
+                canvas,
+                hasValues
+                    ? list.filter((p) => p.minutes > 0).map((p) => ({
+                        label: p.label,
+                        value: p.minutes,
+                        color: PALETTE.secondary
+                    }))
+                    : [],
+                'Chưa có hoạt động theo giờ trong ngày này.',
+                'phút',
+                PALETTE.secondary
+            );
+            return null;
+        }
+
+        clearFallback(canvas);
+        const ctx = canvas.getContext('2d');
+        const blueGrad = makeLinearGradient(ctx, 'rgba(59, 130, 246, 0.22)', 'rgba(59, 130, 246, 0.02)');
+
+        const chart = new global.Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: list.map((p) => p.label),
+                datasets: [
+                    {
+                        label: 'Thời lượng theo giờ (phút)',
+                        data: list.map((p) => Number(p.minutes) || 0),
+                        borderColor: PALETTE.secondary,
+                        backgroundColor: blueGrad,
+                        borderWidth: 2.5,
+                        tension: 0.35,
+                        fill: true,
+                        pointRadius: 4,
+                        pointHoverRadius: 6,
+                        pointBackgroundColor: PALETTE.secondary,
+                        pointBorderColor: '#FFFFFF',
+                        pointBorderWidth: 1.5
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { display: false },
+                    tooltip: commonTooltip()
+                },
+                scales: {
+                    x: { grid: { color: 'rgba(148, 163, 184, 0.14)' } },
+                    y: {
+                        beginAtZero: true,
+                        suggestedMax: 60,
+                        grid: { color: PALETTE.grid },
+                        ticks: { callback: (v) => v + 'p' }
+                    }
+                }
+            }
+        });
+        instances.set('overviewTrend', chart);
+        return chart;
+    }
+
+    /**
+     * ActivityWatch stacked hourly bar chart (0-60p) colored by 6 content categories.
+     */
+    function renderHourlyStackedChart(canvas, hourlyMatrix) {
+        if (!canvas) {
+            return null;
+        }
+        destroyChart('hourlyStacked');
+        const rows = Array.isArray(hourlyMatrix) ? hourlyMatrix : [];
+        const hasValues = rows.some((r) =>
+            CATEGORY_CHART_SERIES.some((cat) => (Number(r[cat.key]) || 0) > 0)
+        );
+
+        if (!hasChartJs() || !hasValues) {
+            renderFallbackBars(
+                canvas,
+                [],
+                'Chưa có phân bổ theo giờ cho 6 nhóm nội dung.',
+                'phút',
+                PALETTE.education
+            );
+            return null;
+        }
+
+        clearFallback(canvas);
+        const datasets = CATEGORY_CHART_SERIES.map((cat) => ({
+            label: cat.label,
+            data: rows.map((r) => Math.round((Number(r[cat.key]) || 0) * 10) / 10),
+            backgroundColor: cat.color,
+            borderRadius: 3,
+            maxBarThickness: 18
+        }));
+
+        const chart = new global.Chart(canvas.getContext('2d'), {
+            type: 'bar',
+            data: {
+                labels: rows.map((r) => r.label),
+                datasets
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                interaction: { mode: 'index', intersect: false },
+                plugins: {
+                    legend: {
+                        position: 'bottom',
+                        labels: { boxWidth: 10, usePointStyle: true, padding: 10, font: { size: 11 } }
+                    },
+                    tooltip: commonTooltip()
+                },
+                scales: {
+                    x: { stacked: true, grid: { display: false } },
+                    y: {
+                        stacked: true,
+                        beginAtZero: true,
+                        suggestedMax: 60,
+                        grid: { color: PALETTE.grid },
+                        ticks: { callback: (v) => v + 'p' }
+                    }
+                }
+            }
+        });
+        instances.set('hourlyStacked', chart);
+        return chart;
+    }
+
+    /**
+     * ActivityWatch 6-Category Sunburst / Concentric Donut chart.
+     */
+    function renderCategorySunburstChart(canvas, categoryMinutesMap) {
+        if (!canvas) {
+            return null;
+        }
+        destroyChart('categorySunburst');
+        const map = categoryMinutesMap || {};
+        const outerEntries = CATEGORY_CHART_SERIES
+            .map((cat) => ({
+                key: cat.key,
+                label: cat.label,
+                color: cat.color,
+                value: Math.max(0, Number(map[cat.key]) || 0)
+            }))
+            .filter((item) => item.value > 0);
+
+        const total = outerEntries.reduce((acc, item) => acc + item.value, 0);
+
+        if (!hasChartJs() || total <= 0) {
+            renderFallbackBars(
+                canvas,
+                outerEntries.map((it) => ({ label: it.label, value: it.value, color: it.color })),
+                'Chưa có thời lượng theo 6 nhóm để hiển thị vòng phân bổ.',
+                'phút',
+                PALETTE.primary
+            );
+            return null;
+        }
+
+        clearFallback(canvas);
+        const safeFocus = (Number(map.education) || 0) + (Number(map.kids_entertainment) || 0);
+        const socialGames = (Number(map.social_media) || 0) + (Number(map.online_games) || 0);
+        const otherRisk = (Number(map.harmful_content) || 0) + (Number(map.uncategorized) || 0);
+
+        const innerLabels = ['Học & Giải trí', 'Mạng XH & Game', 'Khác / Bị chặn'];
+        const innerData = [safeFocus, socialGames, otherRisk];
+        const innerColors = ['#0D9488', '#7C3AED', '#64748B'];
+
+        const chart = new global.Chart(canvas.getContext('2d'), {
+            type: 'doughnut',
+            data: {
+                labels: outerEntries.map((e) => e.label),
+                datasets: [
+                    {
+                        label: '6 nhóm nội dung',
+                        data: outerEntries.map((e) => Math.round(e.value * 10) / 10),
+                        backgroundColor: outerEntries.map((e) => e.color),
+                        borderWidth: 2,
+                        borderColor: '#FFFFFF'
+                    },
+                    {
+                        label: 'Tổng quan nhóm',
+                        data: innerData,
+                        backgroundColor: innerColors,
+                        borderWidth: 2,
+                        borderColor: '#FFFFFF'
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                cutout: '42%',
+                plugins: {
+                    legend: {
+                        position: 'bottom',
+                        labels: { boxWidth: 10, usePointStyle: true, padding: 10, font: { size: 11 } }
+                    },
+                    tooltip: {
+                        ...commonTooltip(),
+                        callbacks: {
+                            label: (ctx) => {
+                                const val = Number(ctx.raw) || 0;
+                                const label = ctx.datasetIndex === 1
+                                    ? innerLabels[ctx.dataIndex]
+                                    : ctx.label;
+                                const pct = total > 0 ? Math.round((val / total) * 100) : 0;
+                                return `${label}: ${val.toFixed(1)} phút (${pct}%)`;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        instances.set('categorySunburst', chart);
+        return chart;
+    }
+
+    /**
+     * Existing Reports Page charts (Preserved API + Updated Design Tokens).
+     */
     function renderDailyUsageChart(canvas, dailyUsage, dailyLimitMinutes) {
         if (!canvas) {
             return null;
@@ -158,19 +505,19 @@
                 label: 'Thời lượng (phút)',
                 data: activeData,
                 backgroundColor: PALETTE.primary,
-                borderRadius: 6,
-                maxBarThickness: 38,
+                borderRadius: 7,
+                maxBarThickness: 36,
                 yAxisID: 'yMinutes'
             },
             {
                 type: 'line',
                 label: 'Lượt bị chặn',
                 data: blockedData,
-                borderColor: PALETTE.crimson,
-                backgroundColor: PALETTE.crimsonSoft,
+                borderColor: PALETTE.harmful,
+                backgroundColor: PALETTE.harmfulSoft,
                 borderWidth: 2.2,
                 pointRadius: 3.5,
-                tension: 0.25,
+                tension: 0.3,
                 yAxisID: 'yBlocked'
             }
         ];
@@ -180,7 +527,7 @@
                 type: 'line',
                 label: 'Hạn mức ngày (' + limitVal + 'p)',
                 data: labels.map(() => limitVal),
-                borderColor: PALETTE.amber,
+                borderColor: PALETTE.entertainment,
                 borderDash: [6, 5],
                 borderWidth: 1.8,
                 pointRadius: 0,
@@ -239,7 +586,7 @@
             renderFallbackBars(
                 canvas,
                 list.map((item) => ({
-                    label: item.subject,
+                    label: opts.labelGetter ? opts.labelGetter(item) : item.subject,
                     value: valueGetter(item),
                     color: opts.color
                 })),
@@ -254,14 +601,14 @@
         const chart = new global.Chart(canvas.getContext('2d'), {
             type: 'bar',
             data: {
-                labels: list.map((item) => item.subject),
+                labels: list.map((item) => (opts.labelGetter ? opts.labelGetter(item) : item.subject)),
                 datasets: [
                     {
                         label: opts.datasetLabel,
                         data: list.map(valueGetter),
                         backgroundColor: opts.color,
-                        borderRadius: 5,
-                        maxBarThickness: 26
+                        borderRadius: 6,
+                        maxBarThickness: 22
                     }
                 ]
             },
@@ -294,7 +641,7 @@
         return renderHorizontalBarChart('topApps', canvas, topApps, {
             datasetLabel: 'Thời lượng (phút)',
             unitLabel: 'phút',
-            color: PALETTE.tealSoft,
+            color: PALETTE.primary,
             emptyText: 'Chưa ghi nhận dữ liệu ứng dụng (NT2).',
             valueGetter: (item) => Number(item.total_minutes) || 0
         });
@@ -303,12 +650,16 @@
     function renderTopDomainsChart(canvas, topDomains) {
         const list = Array.isArray(topDomains) ? topDomains : [];
         const hasMinutes = list.some((i) => (Number(i.total_minutes) || 0) > 0);
+        const toSld = global.OGKCommon && global.OGKCommon.toSecondLevelDomain
+            ? global.OGKCommon.toSecondLevelDomain
+            : (s) => s;
         return renderHorizontalBarChart('topDomains', canvas, list, {
             datasetLabel: hasMinutes ? 'Thời lượng (phút)' : 'Số sự kiện',
             unitLabel: hasMinutes ? 'phút' : 'lượt',
-            color: PALETTE.primary,
+            color: PALETTE.secondary,
             integerAxis: !hasMinutes,
-            emptyText: 'Chưa ghi nhận dữ liệu tên miền (FQDN).',
+            emptyText: 'Chưa ghi nhận dữ liệu tên miền cấp hai (NT2).',
+            labelGetter: (item) => toSld(item.subject) || item.subject,
             valueGetter: (item) => (
                 hasMinutes
                     ? Number(item.total_minutes) || 0
@@ -331,13 +682,13 @@
                 canvas,
                 total > 0
                     ? [
-                        { label: 'Chặn Web (DNS Sinkhole)', value: webVal, color: PALETTE.crimson },
-                        { label: 'Chặn Ứng dụng (SHA-256)', value: appVal, color: PALETTE.amber }
+                        { label: 'Chặn Web (DNS Sinkhole)', value: webVal, color: PALETTE.harmful },
+                        { label: 'Chặn Ứng dụng (SHA-256)', value: appVal, color: PALETTE.entertainment }
                     ]
                     : [],
                 'Không có lượt bị chặn trong khoảng thời gian này.',
                 'lượt',
-                PALETTE.crimson
+                PALETTE.harmful
             );
             return null;
         }
@@ -350,16 +701,16 @@
                 datasets: [
                     {
                         data: [webVal, appVal],
-                        backgroundColor: [PALETTE.crimson, PALETTE.amber],
+                        backgroundColor: [PALETTE.harmful, PALETTE.entertainment],
                         borderWidth: 2,
-                        borderColor: '#ffffff'
+                        borderColor: '#FFFFFF'
                     }
                 ]
             },
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
-                cutout: '62%',
+                cutout: '64%',
                 plugins: {
                     legend: {
                         position: 'bottom',
@@ -394,7 +745,13 @@
     }
 
     global.OpenGuardCharts = {
+        PALETTE,
+        CATEGORY_CHART_SERIES,
         renderAll,
+        renderTrendComparisonChart,
+        renderHourlyAreaChart,
+        renderHourlyStackedChart,
+        renderCategorySunburstChart,
         renderDailyUsageChart,
         renderTopAppsChart,
         renderTopDomainsChart,

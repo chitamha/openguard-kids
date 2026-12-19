@@ -1,0 +1,696 @@
+{% extends "base.html" %}
+{% block head %}<link rel="stylesheet" href="/dashboard/static/css/family.css">{% endblock %}
+{% set active_nav = 'child_view' %}
+
+{% block body_class %}child-view-theme{% endblock %}
+{% block title %}Hôm nay em đã dùng gì — OpenGuard Kids{% endblock %}
+
+{% block content %}
+<div class="dashboard-shell">
+    <!-- Thẻ chào mừng & Thanh tiến độ giờ dùng máy -->
+    <section class="card child-hero-card">
+        <div class="child-hero-top">
+            <div class="child-hero-identity">
+                {% include 'may.html' %}
+                <div>
+                    <h1 id="cv-greeting-title">Chào em! Hôm nay em đã dùng gì?</h1>
+                    <p class="subtle-text">Em và ba mẹ cùng xem chung một bộ số liệu trung thực.</p>
+                </div>
+            </div>
+            <div class="report-controls">
+                <select id="cv-child-select" class="select-input" aria-label="Chọn hồ sơ học sinh">
+                    <option value="">-- Đang tải hồ sơ --</option>
+                </select>
+                <div class="segmented-group" role="group" aria-label="Chọn khoảng thời gian xem">
+                    <button type="button" class="seg-btn active" data-period="day">Hôm nay</button>
+                    <button type="button" class="seg-btn" data-period="week">7 ngày qua</button>
+                </div>
+                <button type="button" id="cv-refresh-btn" class="btn btn-outline btn-sm">Làm mới</button>
+            </div>
+        </div>
+
+        <div id="cv-quota-box" class="child-quota-box hidden">
+            <strong id="remaining"></strong>
+            <div class="child-quota-header">
+                <span id="cv-quota-summary">Thời gian em đã dùng: 0 phút / 120 phút</span>
+                <span id="cv-safesearch-pill" class="pill pill-safe">Tìm kiếm an toàn: Đang bật</span>
+            </div>
+            <div class="quota-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="cv-progress-bar">
+                <div id="cv-progress-fill" class="quota-progress-fill" style="width: 0%;"></div>
+            </div>
+            <div class="small-text subtle-text mt-1" id="cv-quota-hint">
+                <a class="btn btn-primary" href="#cv-tab-more-time">Nhắn cho ba mẹ</a> hoặc <a href="/dashboard/block">xem màn hình tạm khóa</a>.
+            </div>
+        </div>
+    </section>
+
+    <div id="cv-empty-state" class="card empty-state hidden">
+        <h3>Chưa có hồ sơ trẻ em được liên kết</h3>
+        <p class="muted">
+            Hãy nhờ ba mẹ tạo hồ sơ hoặc liên kết tài khoản của em trước khi xem báo cáo nhé!
+        </p>
+    </div>
+
+    <div id="cv-workspace" class="reports-workspace hidden">
+        <!-- 4 ô số liệu dễ hiểu (NT5 - cùng số liệu báo cáo phụ huynh) -->
+        <section class="child-kpi-grid" aria-label="Số liệu sử dụng của em">
+            <article class="child-kpi-card">
+                <span class="child-kpi-icon" aria-hidden="true">⏱️</span>
+                <span class="kpi-label">Thời gian em đã dùng</span>
+                <strong id="cv-kpi-used" class="kpi-value">0 phút</strong>
+                <small id="cv-kpi-used-note" class="muted">Trong hôm nay</small>
+            </article>
+            <article class="child-kpi-card">
+                <span class="child-kpi-icon" aria-hidden="true">💻</span>
+                <span class="kpi-label">Phần mềm mở nhiều nhất</span>
+                <strong id="cv-kpi-top-app" class="kpi-value">Chưa có</strong>
+                <small id="cv-kpi-top-app-sub" class="muted">0 phút</small>
+            </article>
+            <article class="child-kpi-card">
+                <span class="child-kpi-icon" aria-hidden="true">🌐</span>
+                <span class="kpi-label">Trang web em hay vào</span>
+                <strong id="cv-kpi-top-domain" class="kpi-value">Chưa có</strong>
+                <small id="cv-kpi-top-domain-sub" class="muted">Chỉ ghi tên miền chính</small>
+            </article>
+            <article class="child-kpi-card">
+                <span class="child-kpi-icon" aria-hidden="true">🛡️</span>
+                <span class="kpi-label">Trang/App đã tạm giữ lại</span>
+                <strong id="cv-kpi-blocked" class="kpi-value">0 lượt</strong>
+                <small id="cv-kpi-blocked-sub" class="muted">Web: 0 • Ứng dụng: 0</small>
+            </article>
+        </section>
+
+        <!-- Phần mềm & Trang web em đã dùng -->
+        <section class="child-two-col">
+            <article class="card">
+                <div class="card-header">
+                    <h3>Ứng dụng em đã dùng</h3>
+                </div>
+                <div id="cv-top-apps-list" class="friendly-bar-list"></div>
+            </article>
+
+            <article class="card">
+                <div class="card-header">
+                    <h3>Trang web em đã ghé thăm</h3>
+                </div>
+                <div id="cv-top-domains-list" class="friendly-bar-list"></div>
+            </article>
+        </section>
+
+        <section id="transparency-section" class="card">
+            <div class="card-header">
+                <h2>Ứng dụng này ghi nhận gì về em?</h2>
+                <span class="pill pill-safe">Công khai &amp; An toàn</span>
+            </div>
+            <div class="transparency-split">
+                <div class="transparency-box transparency-box-yes">
+                    <strong>✅ Có ghi lại:</strong>
+                    <ul>
+                        <li>Tổng số phút em dùng máy mỗi ngày.</li>
+                        <li>Tên phần mềm (<code>word.exe</code>, <code>scratch.exe</code>).</li>
+                        <li>Tên trang web chính (<code>khanacademy.org</code>).</li>
+                    </ul>
+                </div>
+                <div class="transparency-box transparency-box-no">
+                    <strong>🚫 Không bao giờ xem:</strong>
+                    <ul>
+                        <li>Tin nhắn, tiêu đề cửa sổ hay chữ em gõ.</li>
+                        <li>Từ khóa tìm kiếm hoặc đường dẫn URL chi tiết.</li>
+                        <li>Ảnh chụp màn hình, camera hay micro.</li>
+                    </ul>
+                </div>
+            </div>
+            <div class="eye-break-banner">
+                <span aria-hidden="true">👀</span>
+                <span><strong>Nghỉ mắt 20-20-20:</strong> Cứ 20 phút hãy nhìn xa 6 mét trong 20 giây nhé!</span>
+            </div>
+        </section>
+
+        <!-- NT3: Em muốn nhắn cho ba mẹ & Hoạt động gần đây -->
+        <section class="child-two-col">
+            <article class="card">
+                <div class="card-header">
+                    <h3>Nhắn cho ba mẹ</h3>
+                </div>
+
+                <div class="tab-bar" role="tablist" aria-label="Chọn loại yêu cầu của em">
+                    <button type="button" id="cv-tab-more-time" class="tab-btn active" role="tab" aria-selected="true">
+                        ⏰ Xin thêm giờ
+                    </button>
+                    <button type="button" id="cv-tab-unblock" class="tab-btn" role="tab" aria-selected="false">
+                        🔓 Báo chặn nhầm
+                    </button>
+                </div>
+
+                <form id="cv-request-form" class="stack-form">
+                    <div id="cv-more-time-fields">
+                        <div class="minute-chip-group" aria-label="Chọn nhanh số phút">
+                            <button type="button" class="minute-chip" data-mins="10">+10 phút</button>
+                            <button type="button" class="minute-chip active" data-mins="15">+15 phút</button>
+                            <button type="button" class="minute-chip" data-mins="30">+30 phút</button>
+                        </div>
+                        <div class="form-group">
+                            <label for="cv-req-minutes">Em cần thêm bao nhiêu phút? (1–180)</label>
+                            <input id="cv-req-minutes" type="number" min="1" max="180" value="15" required>
+                        </div>
+                    </div>
+
+                    <div id="cv-unblock-fields" class="hidden">
+                        <div class="form-group">
+                            <label for="cv-req-subject">Tên trang web hoặc phần mềm bị chặn nhầm</label>
+                            <input id="cv-req-subject" type="text" maxlength="255" placeholder="vd: khanacademy.org hoặc scratch.exe">
+                            <small class="muted">Chỉ ghi tên trang web ngắn gọn (không dán cả đường dẫn <code>https://...</code> nhé).</small>
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="cv-req-reason">Lời nhắn gửi ba mẹ</label>
+                        <input id="cv-req-reason" type="text" maxlength="255" placeholder="Ví dụ: Em đang làm nốt bài tập Toán trực tuyến">
+                    </div>
+                    <button type="submit" id="cv-req-submit" class="btn btn-primary btn-pill btn-block">Gửi lời nhắn cho ba mẹ</button>
+                </form>
+
+                <div class="mt-1">
+                    <h4>Yêu cầu em đã gửi gần đây</h4>
+                    <ul id="cv-my-requests-list" class="kid-timeline-list mt-1"></ul>
+                </div>
+            </article>
+
+            <div class="stack-col">
+                <article class="card">
+                    <div class="card-header">
+                        <h3>Nhật ký thay đổi của ba mẹ</h3>
+                        <a href="/dashboard/audit" class="section-head-link">Xem đầy đủ &rarr;</a>
+                    </div>
+                    <ul id="cv-audit-list" class="kid-timeline-list"></ul>
+                </article>
+
+                <article class="card">
+                    <div class="card-header">
+                        <h3>Hoạt động gần đây</h3>
+                    </div>
+                    <ul id="cv-recent-events-list" class="kid-timeline-list"></ul>
+                </article>
+            </div>
+        </section>
+
+        <section id="nt6-section" class="card nt6-shield-card">
+            <div class="nt6-header">
+                <div>
+                    <h3>Kênh an toàn luôn mở</h3>
+                    <p class="subtle-text">Tổng đài <strong>111</strong> miễn phí 24/7 và các trang dưới đây luôn truy cập được kể cả khi hết giờ.</p>
+                </div>
+                <a href="https://111.vn" target="_blank" rel="noopener noreferrer" class="btn btn-soft-safe btn-sm btn-pill">Tổng đài 111</a>
+            </div>
+            <div id="cv-nt6-chips" class="nt6-chip-list"></div>
+        </section>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/dashboard/static/js/common.js"></script>
+<script>
+(function initChildViewPage() {
+    'use strict';
+
+    const {
+        toSecondLevelDomain,
+        getSavedChildId,
+        persistSelectedChildId,
+        showToast,
+        apiFetch,
+        extractErrorMessage,
+        formatTimestamp,
+        formatMinutes,
+        initNavigationShell
+    } = window.OGKCommon;
+
+    const childSelect = document.getElementById('cv-child-select');
+    const emptyState = document.getElementById('cv-empty-state');
+    const workspace = document.getElementById('cv-workspace');
+    const may = document.getElementById('may');
+    let quotaMood = 'hello';
+    let sentTimer;
+    function showMood(mood) {
+        clearTimeout(sentTimer);
+        may.dataset.mood = mood;
+    }
+
+    const quotaBox = document.getElementById('cv-quota-box');
+    const tabMoreTime = document.getElementById('cv-tab-more-time');
+    const tabUnblock = document.getElementById('cv-tab-unblock');
+    const moreTimeFields = document.getElementById('cv-more-time-fields');
+    const unblockFields = document.getElementById('cv-unblock-fields');
+    const reqMinutesInput = document.getElementById('cv-req-minutes');
+    const reqSubjectInput = document.getElementById('cv-req-subject');
+
+    const AUDIT_KID_TEXT = {
+        CREATE_CHILD_PROFILE: 'Ba/mẹ đã tạo hồ sơ học tập cho em',
+        UPDATE_CHILD_PROFILE: 'Ba/mẹ đã cập nhật thông tin hồ sơ của em',
+        PAIR_DEVICE: 'Một máy tính mới đã được ghép đôi vào hồ sơ của em',
+        UNPAIR_DEVICE: 'Một máy tính đã được hủy liên kết khỏi hồ sơ',
+        UPDATE_POLICY: 'Ba/mẹ đã thay đổi lịch dùng máy hoặc thời gian cho phép mỗi ngày',
+        LOCK_NOW: 'Ba/mẹ đã tạm khóa màn hình máy tính',
+        UNLOCK: 'Ba/mẹ đã mở khóa máy tính cho em tiếp tục sử dụng',
+        GRANT_TIME: 'Ba/mẹ đã thưởng thêm thời gian sử dụng máy cho em',
+        EXTEND_TIME: 'Ba/mẹ đã gia hạn thêm giờ sử dụng máy cho em',
+        CREATE_DOMAIN_RULE: 'Ba/mẹ đã thêm quy tắc cho một trang web',
+        UPDATE_DOMAIN_RULE: 'Ba/mẹ đã thay đổi quy tắc cho một trang web',
+        DELETE_DOMAIN_RULE: 'Ba/mẹ đã xóa quy tắc của một trang web',
+        SEED_DOMAIN_RULES: 'Hệ thống đã nạp danh sách trang web phù hợp lứa tuổi',
+        CREATE_CHILD_REQUEST: 'Em đã gửi một yêu cầu tới ba/mẹ',
+        RESOLVE_CHILD_REQUEST_APPROVED: 'Ba/mẹ đã ĐỒNG Ý yêu cầu của em',
+        RESOLVE_CHILD_REQUEST_REJECTED: 'Ba/mẹ đã trả lời yêu cầu của em',
+        ERASE_CHILD_DATA: 'Ba/mẹ đã xóa toàn bộ dữ liệu nhật ký cũ theo quyền riêng tư'
+    };
+
+    const EVENT_KID_TEXT = {
+        app_usage: 'Em đã dùng phần mềm',
+        app_active: 'Em đang mở phần mềm',
+        app_start: 'Em bắt đầu mở phần mềm',
+        app_stop: 'Em đã đóng phần mềm',
+        app_blocked: 'Phần mềm đang được ba/mẹ tạm khóa',
+        blocked_app: 'Phần mềm đang được ba/mẹ tạm khóa',
+        web_usage: 'Em đã vào trang web',
+        domain_query: 'Máy tính đã mở trang web',
+        web_blocked: 'Trang web đang được ba/mẹ tạm khóa',
+        blocked_domain: 'Trang web đang được ba/mẹ tạm khóa',
+        quota_warning: 'Thông báo sắp hết thời gian sử dụng',
+        screen_locked: 'Màn hình đã khóa',
+        locked: 'Màn hình đã khóa',
+        unlock_request: 'Yêu cầu mở khóa',
+        override_granted: 'Được ba/mẹ thưởng thêm giờ',
+        clock_tampered: 'Đồng hồ máy tính có thay đổi bất thường',
+        dns_tampered: 'Cài đặt mạng DNS có thay đổi'
+    };
+
+    let currentUser = null;
+    let currentChildId = null;
+    let currentPeriod = 'day';
+    let currentReqMode = 'more_time';
+
+    function renderBarList(container, items, emptyMessage, fillClass, isDomain) {
+        container.textContent = '';
+        const list = Array.isArray(items) ? items : [];
+        if (list.length === 0) {
+            const p = document.createElement('p');
+            p.className = 'muted small-text';
+            p.textContent = emptyMessage;
+            container.appendChild(p);
+            return;
+        }
+        const useMinutes = list.some((it) => (Number(it.total_minutes) || 0) > 0);
+        const maxVal = Math.max(
+            1,
+            ...list.map((it) => (useMinutes ? Number(it.total_minutes) || 0 : Number(it.event_count) || 0))
+        );
+        list.slice(0, 8).forEach((item) => {
+            const row = document.createElement('div');
+            row.className = 'friendly-bar-item';
+
+            const meta = document.createElement('div');
+            meta.className = 'friendly-bar-meta';
+            const nameEl = document.createElement('code');
+            nameEl.textContent = isDomain ? (toSecondLevelDomain(item.subject) || item.subject) : item.subject;
+            const val = useMinutes ? (Number(item.total_minutes) || 0) : (Number(item.event_count) || 0);
+            const valText = document.createElement('span');
+            valText.className = 'muted tabular-nums';
+            valText.textContent = useMinutes
+                ? formatMinutes(val) + (item.blocked_count > 0 ? ' (khóa ' + item.blocked_count + ')' : '')
+                : item.event_count + ' lượt';
+            meta.appendChild(nameEl);
+            meta.appendChild(valText);
+
+            const track = document.createElement('div');
+            track.className = 'friendly-bar-track';
+            const fill = document.createElement('div');
+            fill.className = 'friendly-bar-fill' + (fillClass ? ' ' + fillClass : '');
+            fill.style.width = Math.max(5, Math.min(100, (val / maxVal) * 100)).toFixed(1) + '%';
+            track.appendChild(fill);
+
+            row.appendChild(meta);
+            row.appendChild(track);
+            container.appendChild(row);
+        });
+    }
+
+    function renderMyRequests(items) {
+        const listEl = document.getElementById('cv-my-requests-list');
+        listEl.textContent = '';
+        if (!Array.isArray(items) || items.length === 0) {
+            const li = document.createElement('li');
+            li.className = 'kid-timeline-item muted small-text';
+            li.textContent = 'Em chưa gửi lời nhắn nào cho ba mẹ.';
+            listEl.appendChild(li);
+            return;
+        }
+        items.slice(0, 8).forEach((reqItem) => {
+            const li = document.createElement('li');
+            li.className = 'kid-timeline-item';
+
+            const left = document.createElement('div');
+            const title = document.createElement('strong');
+            title.textContent = reqItem.request_type === 'more_time'
+                ? 'Xin thêm ' + reqItem.requested_minutes + ' phút'
+                : 'Mở chặn: ' + (toSecondLevelDomain(reqItem.target_subject) || reqItem.target_subject);
+            const desc = document.createElement('div');
+            desc.className = 'small-text muted';
+            desc.textContent = (reqItem.reason || 'Không có lời nhắn') +
+                (reqItem.parent_response ? ' • Ba/mẹ nhắn: "' + reqItem.parent_response + '"' : '');
+            left.appendChild(title);
+            left.appendChild(desc);
+
+            const right = document.createElement('span');
+            if (reqItem.status === 'pending') {
+                right.className = 'pill pill-warn';
+                right.textContent = 'Đang chờ';
+            } else if (reqItem.status === 'approved') {
+                right.className = 'pill pill-safe';
+                right.textContent = reqItem.granted_minutes ? 'Đồng ý +' + reqItem.granted_minutes + 'p' : 'Đã đồng ý';
+            } else {
+                right.className = 'pill pill-danger';
+                right.textContent = 'Chưa đồng ý';
+            }
+
+            li.appendChild(left);
+            li.appendChild(right);
+            listEl.appendChild(li);
+        });
+    }
+
+    function renderKidAudit(items) {
+        const listEl = document.getElementById('cv-audit-list');
+        listEl.textContent = '';
+        if (!Array.isArray(items) || items.length === 0) {
+            const li = document.createElement('li');
+            li.className = 'kid-timeline-item muted small-text';
+            li.textContent = 'Chưa có thay đổi nào được ghi nhận.';
+            listEl.appendChild(li);
+            return;
+        }
+        items.slice(0, 8).forEach((entry) => {
+            const li = document.createElement('li');
+            li.className = 'kid-timeline-item';
+
+            const left = document.createElement('div');
+            const title = document.createElement('strong');
+            title.textContent = AUDIT_KID_TEXT[entry.action] || entry.action;
+            const meta = document.createElement('div');
+            meta.className = 'small-text muted';
+            meta.textContent = 'Bởi: ' + entry.actor_email + ' • ' + formatTimestamp(entry.timestamp);
+            left.appendChild(title);
+            left.appendChild(meta);
+
+            const codePill = document.createElement('span');
+            codePill.className = 'pill pill-neutral';
+            codePill.textContent = entry.action;
+
+            li.appendChild(left);
+            li.appendChild(codePill);
+            listEl.appendChild(li);
+        });
+    }
+
+    function renderRecentEvents(events) {
+        const listEl = document.getElementById('cv-recent-events-list');
+        listEl.textContent = '';
+        if (!Array.isArray(events) || events.length === 0) {
+            const li = document.createElement('li');
+            li.className = 'kid-timeline-item muted small-text';
+            li.textContent = 'Hôm nay chưa có hoạt động nào được gửi về.';
+            listEl.appendChild(li);
+            return;
+        }
+        events.slice(0, 8).forEach((ev) => {
+            const li = document.createElement('li');
+            li.className = 'kid-timeline-item';
+
+            const left = document.createElement('div');
+            const title = document.createElement('div');
+            const prefix = EVENT_KID_TEXT[ev.event_type] || ev.event_type;
+            title.textContent = prefix + ': ';
+            const codeEl = document.createElement('code');
+            const isWeb = ['web_usage', 'domain_query', 'web_blocked', 'blocked_domain'].includes(ev.event_type);
+            codeEl.textContent = isWeb ? (toSecondLevelDomain(ev.subject) || ev.subject) : ev.subject;
+            title.appendChild(codeEl);
+
+            const meta = document.createElement('div');
+            meta.className = 'small-text muted';
+            meta.textContent = (ev.duration_sec > 0 ? Math.round(ev.duration_sec / 60) + ' phút • ' : '') +
+                formatTimestamp(ev.timestamp);
+            left.appendChild(title);
+            left.appendChild(meta);
+
+            li.appendChild(left);
+            listEl.appendChild(li);
+        });
+    }
+
+    function updateQuotaProgress(report, policy) {
+        const usedMin = Number(report.total_active_minutes || 0);
+        const dayOfWeek = new Date().getDay();
+        const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
+        const activeLimit = isWeekend
+            ? Number(report.weekend_limit_minutes || 180)
+            : Number(report.daily_limit_minutes || 120);
+
+        const quotaBasis = currentPeriod === 'day'
+            ? usedMin
+            : Number(report.avg_daily_active_minutes || 0);
+        const pct = activeLimit > 0
+            ? Math.min(100, Math.round((quotaBasis / activeLimit) * 100))
+            : 0;
+        const fill = document.getElementById('cv-progress-fill');
+        const bar = document.getElementById('cv-progress-bar');
+
+        document.getElementById('cv-quota-summary').textContent = currentPeriod === 'day'
+            ? 'Hôm nay em đã dùng: ' + formatMinutes(usedMin) + ' / Hạn mức ' + formatMinutes(activeLimit)
+            : '7 ngày qua em đã dùng: ' + formatMinutes(usedMin) + ' (Trung bình ' + formatMinutes(report.avg_daily_active_minutes) + '/ngày)';
+
+        const remaining = Math.max(0, activeLimit - usedMin);
+        quotaMood = currentPeriod !== 'day' || usedMin === 0 ? 'hello'
+            : remaining === 0 ? 'rest' : remaining <= 15 ? 'soon' : 'happy';
+        showMood(quotaMood);
+        document.getElementById('remaining').textContent = currentPeriod !== 'day' ? ''
+            : remaining === 0 ? 'Đã đến giờ nghỉ rồi!'
+            : 'Em còn ' + formatMinutes(remaining) + (remaining <= 15 ? ' · Nhớ lưu bài nhé!' : '');
+        fill.style.width = pct + '%';
+        fill.className = 'quota-progress-fill' + (pct >= 95 ? ' level-limit' : (pct >= 75 ? ' level-warn' : ''));
+        bar.setAttribute('aria-valuenow', String(pct));
+
+        const ssPill = document.getElementById('cv-safesearch-pill');
+        const ssOn = policy ? Boolean(policy.safesearch_enforced) : true;
+        ssPill.className = 'pill ' + (ssOn ? 'pill-safe' : 'pill-neutral');
+        ssPill.textContent = ssOn ? 'Tìm kiếm an toàn: Đang bật' : 'Tìm kiếm an toàn: Đang tắt';
+        quotaBox.classList.remove('hidden');
+    }
+
+    async function loadChildViewData() {
+        if (!currentChildId) {
+            return;
+        }
+        const [repRes, polRes, evRes, reqRes, audRes, catRes] = await Promise.all([
+            apiFetch('/api/v1/reports/children/' + encodeURIComponent(currentChildId) + '?period=' + currentPeriod),
+            apiFetch('/api/v1/policy/' + encodeURIComponent(currentChildId)),
+            apiFetch('/api/v1/events/children/' + encodeURIComponent(currentChildId) + '?limit=15'),
+            apiFetch('/api/v1/requests?child_id=' + encodeURIComponent(currentChildId) + '&limit=10'),
+            apiFetch('/api/v1/audit?child_id=' + encodeURIComponent(currentChildId) + '&limit=10'),
+            apiFetch('/api/v1/domains/categories?child_id=' + encodeURIComponent(currentChildId))
+        ]);
+
+        if (!repRes.ok) {
+            showToast(await extractErrorMessage(repRes, 'Không thể tải báo cáo của em'), 'error');
+            return;
+        }
+        const report = await repRes.json();
+        const policy = polRes.ok ? await polRes.json() : null;
+        const eventsSummary = evRes.ok ? await evRes.json() : { events: [] };
+        const reqData = reqRes.ok ? await reqRes.json() : { items: [] };
+        const audData = audRes.ok ? await audRes.json() : { items: [] };
+        const catData = catRes.ok ? await catRes.json() : { permanent_nt6_whitelist: [] };
+
+        document.getElementById('cv-greeting-title').textContent =
+            'Chào ' + (report.child_name || 'em') + '! Hôm nay em đã dùng gì?';
+
+        updateQuotaProgress(report, policy);
+
+        document.getElementById('cv-kpi-used').textContent = formatMinutes(report.total_active_minutes);
+        document.getElementById('cv-kpi-used-note').textContent =
+            currentPeriod === 'day' ? 'Hôm nay (' + report.end_date + ')' : '7 ngày qua';
+
+        const topApp = (report.top_apps || [])[0];
+        document.getElementById('cv-kpi-top-app').textContent = topApp ? topApp.subject : 'Chưa có';
+        document.getElementById('cv-kpi-top-app-sub').textContent =
+            topApp ? formatMinutes(topApp.total_minutes) : 'Chưa có dữ liệu';
+
+        const topDom = (report.top_domains || [])[0];
+        document.getElementById('cv-kpi-top-domain').textContent = topDom ? (toSecondLevelDomain(topDom.subject) || topDom.subject) : 'Chưa có';
+        document.getElementById('cv-kpi-top-domain-sub').textContent =
+            topDom ? (topDom.event_count + ' lượt truy cập') : 'Chỉ lưu tên miền cấp hai';
+
+        document.getElementById('cv-kpi-blocked').textContent = String(report.total_blocked || 0) + ' lượt';
+        document.getElementById('cv-kpi-blocked-sub').textContent =
+            'Web: ' + (report.web_blocked_count || 0) + ' • Ứng dụng: ' + (report.app_blocked_count || 0);
+
+        renderBarList(
+            document.getElementById('cv-top-apps-list'),
+            report.top_apps,
+            'Chưa có phần mềm nào được ghi nhận trong khoảng thời gian này.',
+            'teal',
+            false
+        );
+        renderBarList(
+            document.getElementById('cv-top-domains-list'),
+            report.top_domains,
+            'Chưa có trang web nào được ghi nhận trong khoảng thời gian này.',
+            '',
+            true
+        );
+        renderMyRequests(reqData.items);
+        renderKidAudit(audData.items);
+        renderRecentEvents(eventsSummary.events);
+
+        const nt6List = document.getElementById('cv-nt6-chips');
+        nt6List.textContent = '';
+        (catData.permanent_nt6_whitelist || []).forEach((dom) => {
+            const chip = document.createElement('span');
+            chip.className = 'nt6-chip';
+            chip.textContent = '🛡️ ' + dom;
+            nt6List.appendChild(chip);
+        });
+    }
+
+    function switchRequestTab(mode) {
+        currentReqMode = mode;
+        const isMoreTime = mode === 'more_time';
+        tabMoreTime.classList.toggle('active', isMoreTime);
+        tabUnblock.classList.toggle('active', !isMoreTime);
+        tabMoreTime.setAttribute('aria-selected', String(isMoreTime));
+        tabUnblock.setAttribute('aria-selected', String(!isMoreTime));
+        moreTimeFields.classList.toggle('hidden', !isMoreTime);
+        unblockFields.classList.toggle('hidden', isMoreTime);
+        reqMinutesInput.required = isMoreTime;
+        reqSubjectInput.required = !isMoreTime;
+    }
+
+    async function bootstrap() {
+        const meRes = await apiFetch('/api/v1/auth/me');
+        if (!meRes.ok) {
+            return;
+        }
+        currentUser = await meRes.json();
+        initNavigationShell(currentUser);
+
+        const childRes = await apiFetch('/api/v1/policy/children');
+        const children = childRes.ok ? await childRes.json() : [];
+        childSelect.textContent = '';
+
+        if (!Array.isArray(children) || children.length === 0) {
+            emptyState.classList.remove('hidden');
+            workspace.classList.add('hidden');
+            quotaBox.classList.add('hidden');
+            return;
+        }
+
+        const savedId = getSavedChildId();
+        let selectedId = children[0].id;
+        children.forEach((child) => {
+            const opt = document.createElement('option');
+            opt.value = String(child.id);
+            opt.textContent = child.name + ' (' + child.age + ' tuổi)';
+            if (savedId && Number(savedId) === child.id) {
+                selectedId = child.id;
+            }
+            childSelect.appendChild(opt);
+        });
+
+        if (currentUser.role === 'child-view' && currentUser.linked_child_id) {
+            selectedId = currentUser.linked_child_id;
+            childSelect.disabled = true;
+        }
+        currentChildId = Number(selectedId);
+        childSelect.value = String(currentChildId);
+        persistSelectedChildId(currentChildId);
+        emptyState.classList.add('hidden');
+        workspace.classList.remove('hidden');
+        await loadChildViewData();
+    }
+
+    tabMoreTime.addEventListener('click', () => switchRequestTab('more_time'));
+    tabUnblock.addEventListener('click', () => switchRequestTab('unblock'));
+
+    document.querySelectorAll('.minute-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+            document.querySelectorAll('.minute-chip').forEach((c) => c.classList.remove('active'));
+            chip.classList.add('active');
+            reqMinutesInput.value = chip.getAttribute('data-mins') || '15';
+        });
+    });
+
+    document.querySelectorAll('[data-period]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('[data-period]').forEach((b) => b.classList.remove('active'));
+            btn.classList.add('active');
+            currentPeriod = btn.getAttribute('data-period') || 'day';
+            loadChildViewData();
+        });
+    });
+
+    childSelect.addEventListener('change', () => {
+        if (childSelect.value) {
+            currentChildId = Number(childSelect.value);
+            persistSelectedChildId(currentChildId);
+            loadChildViewData();
+        }
+    });
+    document.getElementById('cv-refresh-btn').addEventListener('click', loadChildViewData);
+
+    document.getElementById('cv-request-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (!currentChildId) {
+            return;
+        }
+        const isMoreTime = currentReqMode === 'more_time';
+        const subjectRaw = reqSubjectInput.value.trim();
+        if (!isMoreTime && (subjectRaw.includes('://') || subjectRaw.includes('/') || subjectRaw.includes('?'))) {
+            showToast('Em chỉ nhập tên trang web ngắn gọn (ví dụ: vio.edu.vn), không dán đường dẫn dài nhé!', 'error');
+            return;
+        }
+        const payload = {
+            child_id: currentChildId,
+            request_type: currentReqMode,
+            requested_minutes: isMoreTime ? Number(reqMinutesInput.value || 15) : 0,
+            target_subject: isMoreTime ? '' : subjectRaw,
+            reason: document.getElementById('cv-req-reason').value.trim()
+        };
+        const submitBtn = document.getElementById('cv-req-submit');
+        submitBtn.disabled = true;
+        try {
+            const res = await apiFetch('/api/v1/requests', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            if (!res.ok) {
+                showToast(await extractErrorMessage(res, 'Không thể gửi lời nhắn'), 'error');
+                return;
+            }
+            reqSubjectInput.value = '';
+            document.getElementById('cv-req-reason').value = '';
+            showToast('Đã gửi lời nhắn tới ba mẹ thành công!', 'success');
+            const recipient = payload.child_id;
+            await loadChildViewData();
+            if (recipient === currentChildId) {
+                showMood('sent');
+                sentTimer = setTimeout(() => showMood(quotaMood), 4500);
+            }
+        } finally {
+            submitBtn.disabled = false;
+        }
+    });
+
+    bootstrap();
+})();
+</script>
+{% endblock %}
