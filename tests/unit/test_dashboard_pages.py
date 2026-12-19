@@ -8,13 +8,14 @@ Kiểm thử Giao diện Web Dashboard còn lại [Bước 2c]:
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
-import uuid
 
-from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import create_engine, event as sa_event
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy import event as sa_event
 from sqlalchemy.orm import Session, sessionmaker
 
 from server.app.api.v1.auth import login_rate_limiter
@@ -99,6 +100,17 @@ def test_all_seven_dashboard_pages_routes_and_navigation(
 ) -> None:
     """Xác minh đủ 7 trang Web Dashboard, static JS/CSS và thanh điều hướng."""
     client, _ = dash_env
+
+    login = client.get("/dashboard/login")
+    assert login.status_code == 200
+    block = client.get("/dashboard/block")
+    for element in (
+        "mobile-menu-toggle",
+        "mobile-drawer",
+        "mobile-logout-btn",
+    ):
+        assert f'id="{element}"' not in login.text
+        assert f'id="{element}"' in block.text
 
     nav_routes = (
         "/dashboard",

@@ -84,6 +84,7 @@
                         <button type="button" class="seg-btn" data-range="30">30 ngày</button>
                     </div>
                     <div class="date-stepper">
+                        <span class="small-text muted">Ngày UTC</span>
                         <button type="button" id="btn-prev-date" class="btn-step" aria-label="Ngày trước">&lsaquo;</button>
                         <input id="overview-date-input" type="date" aria-label="Chọn ngày">
                         <button type="button" id="btn-next-date" class="btn-step" aria-label="Ngày sau">&rsaquo;</button>
@@ -161,7 +162,7 @@
 
                 <article class="card analytics-card">
                     <div class="analytics-card-head">
-                        <h3>Theo giờ (0–60p)</h3>
+                        <h3>Theo giờ UTC (0–60p)</h3>
                         <a href="/dashboard/timeline" class="section-head-link">Dòng thời gian &rarr;</a>
                     </div>
                     <div class="chart-box-compact">
@@ -221,7 +222,7 @@
         </div>
 
         <details class="card compact-disclosure">
-            <summary>Hoạt động và thay đổi gần đây</summary>
+            <summary>Hoạt động và thay đổi gần đây (UTC)</summary>
                     <div class="stats-row" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; margin-bottom: 0.75rem;">
                         <div class="stat-tile" style="background: var(--bg-soft); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 0.5rem;">
                             <span class="small-text muted">Sự kiện</span>
@@ -356,7 +357,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.js" integrity="sha384-tgbB5AKnszdcfwcZtTfuhR3Ko1XZdlDfsLtkxiiAZiVkkXCkFmp+FQFh+V/UTo54" crossorigin="anonymous"></script>
 <script src="/dashboard/static/js/common.js"></script>
 <script src="/dashboard/static/js/charts.js"></script>
 <script src="/dashboard/static/js/websocket.js"></script>
@@ -378,6 +379,7 @@
         showToast,
         apiFetch,
         extractErrorMessage,
+        parseUtcDate,
         formatShortDuration,
         initNavigationShell,
         updateNavbarPendingBadge
@@ -965,8 +967,10 @@
         });
 
         events.forEach((ev) => {
-            const ts = String(ev.timestamp || '');
-            const evDate = ts.slice(0, 10);
+            // The reports API groups days by UTC.
+            const parsed = parseUtcDate(ev.timestamp);
+            if (Number.isNaN(parsed.getTime())) return;
+            const evDate = parsed.toISOString().slice(0, 10);
             if (evDate < startDate || evDate > endDate) {
                 return;
             }
@@ -991,15 +995,12 @@
                 const cMap = catItems[catKey];
                 cMap.set(displaySubj, (cMap.get(displaySubj) || 0) + durMin);
 
-                const parsed = new Date((/(?:Z|[+-]\d{2}:?\d{2})$/i.test(ts) ? ts : ts + 'Z'));
-                if (!Number.isNaN(parsed.getTime())) {
-                    const hour = parsed.getUTCHours();
-                    if (currentRangeDays === 1 && evDate === targetDate) {
-                        hourlyTotals[hour].minutes += durMin;
-                    }
-                    const bucketIdx = Math.min(11, Math.floor(hour / 2));
-                    hourlyStacked[bucketIdx][catKey] += durMin;
+                const hour = parsed.getUTCHours();
+                if (currentRangeDays === 1 && evDate === targetDate) {
+                    hourlyTotals[hour].minutes += durMin;
                 }
+                const bucketIdx = Math.min(11, Math.floor(hour / 2));
+                hourlyStacked[bucketIdx][catKey] += durMin;
             }
         });
 
@@ -1158,7 +1159,7 @@
         const dayTotalEl = document.getElementById('overview-day-total');
 
         if (currentRangeDays === 1) {
-            trendTitle.textContent = 'Thời lượng theo giờ';
+            trendTitle.textContent = 'Thời lượng theo giờ UTC';
             rangePill.textContent = dateInput.value || todayIsoUtc();
             dayTotalEl.textContent = formatShortDuration(report.total_active_minutes);
             dayTotalEl.classList.remove('hidden');
@@ -1244,11 +1245,16 @@
 
             const timeSpan = document.createElement('span');
             timeSpan.className = 'muted small-text tabular-nums';
-            timeSpan.textContent = String(ev.timestamp || '').slice(11, 19);
+            timeSpan.textContent = utcClock(ev.timestamp);
             li.appendChild(left);
             li.appendChild(timeSpan);
             listEl.appendChild(li);
         });
+    }
+
+    function utcClock(timestamp) {
+        const date = parseUtcDate(timestamp);
+        return Number.isNaN(date.getTime()) ? '—' : date.toISOString().slice(11, 19);
     }
 
     function renderAuditLogs(logs) {
@@ -1268,7 +1274,7 @@
 
             const timeSpan = document.createElement('span');
             timeSpan.className = 'muted small-text tabular-nums';
-            timeSpan.textContent = String(entry.timestamp || '').slice(11, 19);
+            timeSpan.textContent = utcClock(entry.timestamp);
             li.appendChild(left);
             li.appendChild(timeSpan);
             listEl.appendChild(li);

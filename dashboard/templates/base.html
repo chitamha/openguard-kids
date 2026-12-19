@@ -26,8 +26,8 @@
                     <a href="/dashboard/timeline" class="nav-link {% if active_nav == 'timeline' %}active{% endif %}" {% if active_nav == 'timeline' %}aria-current="page"{% endif %} data-nav-role="parent">Dòng thời gian</a>
                     <a href="/dashboard#schedule-section" class="nav-link" data-nav-role="parent">Lịch tuần</a>
                 </nav>
-                {% endif %}
                 <button type="button" id="mobile-menu-toggle" class="mobile-menu-btn" aria-label="Mở menu điều hướng" aria-expanded="false">☰</button>
+                {% endif %}
             </div>
 
             <!-- Cụm Giữa: Logo + Tên + Vai trò -->
@@ -82,6 +82,7 @@
         </div>
 
         <!-- Mobile Drawer -->
+        {% if not hide_primary_nav | default(false) %}
         <div id="mobile-drawer" class="mobile-drawer" aria-label="Menu di động">
             <div class="mobile-drawer-links">
                 <a href="/dashboard{% if active_nav == 'overview' %}#overview-section{% endif %}" class="nav-link {% if active_nav == 'overview' %}active{% endif %}" data-nav-role="parent">Tổng quan</a>
@@ -99,6 +100,7 @@
                 <button type="button" id="mobile-logout-btn" class="btn btn-outline btn-xs">Đăng xuất</button>
             </div>
         </div>
+        {% endif %}
     </header>
 
     {% if family_nav %}{% include 'family_nav.html' %}{% endif %}

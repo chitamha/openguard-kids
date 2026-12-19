@@ -147,6 +147,9 @@ class OpenGuardWebSocketClient {
     }
 
     async _refreshAuthSession() {
+        if (this.refreshUrl === '/api/v1/auth/refresh' && typeof window !== 'undefined' && window.OGKCommon?.refreshSession) {
+            return window.OGKCommon.refreshSession();
+        }
         if (typeof fetch !== 'function') {
             return 'error';
         }

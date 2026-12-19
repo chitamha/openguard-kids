@@ -298,8 +298,8 @@
         }
         const policy = await res.json();
         ssToggle.checked = Boolean(policy.safesearch_enforced);
-        ssToggle.disabled = false;
-        ssSaveBtn.disabled = false;
+        ssToggle.disabled = currentUser.role === 'child-view';
+        ssSaveBtn.disabled = ssToggle.disabled;
         updateSafeSearchLabel();
         ssMeta.textContent = 'Policy v' + policy.policy_version + ' | Ký HMAC-SHA256 hợp lệ';
         currentAppHashes = Array.isArray(policy.blocked_app_hashes) ? policy.blocked_app_hashes : [];
@@ -495,7 +495,7 @@
                 locked.className = 'lock-label';
                 locked.textContent = 'Khóa bảo vệ 111';
                 tdActions.appendChild(locked);
-            } else {
+            } else if (currentUser.role !== 'child-view') {
                 const toggleBtn = document.createElement('button');
                 toggleBtn.type = 'button';
                 toggleBtn.className = rule.is_blocked ? 'btn btn-soft-safe btn-xs' : 'btn btn-outline btn-xs';
@@ -623,6 +623,7 @@
 
     document.getElementById('app-hash-form').addEventListener('submit', async (ev) => {
         ev.preventDefault();
+        if (!currentUser || currentUser.role === 'child-view') return;
         const hashVal = document.getElementById('input-app-hash').value.trim().toLowerCase();
         const noteVal = document.getElementById('input-app-hash-note').value.trim();
         if (!/^[0-9a-f]{64}$/.test(hashVal)) {
@@ -687,7 +688,7 @@
         if (currentUser.role === 'child-view') {
             document.getElementById('btn-seed-domains').classList.add('hidden');
             document.getElementById('btn-toggle-add-domain').classList.add('hidden');
-            document.getElementById('btn-add-app-hash').classList.add('hidden');
+            document.getElementById('app-hash-form').classList.add('hidden');
             ssSaveBtn.classList.add('hidden');
         }
 

@@ -170,7 +170,21 @@
         return match ? decodeURIComponent(match[1]) : '';
     }
 
+    let pendingRefresh = null;
+
+    // HTTP requests and WebSocket reconnects share one refresh per page.
+    function refreshSession() {
+        if (!pendingRefresh) {
+            pendingRefresh = requestRefresh().finally(() => { pendingRefresh = null; });
+        }
+        return pendingRefresh;
+    }
+
     async function refreshSessionToken() {
+        return (await refreshSession()) === 'refreshed';
+    }
+
+    async function requestRefresh() {
         try {
             const headers = {};
             const csrf = getCsrfToken();
@@ -183,19 +197,19 @@
                 headers
             });
             if (!res.ok) {
-                return false;
+                return res.status === 401 || res.status === 403 ? 'expired' : 'error';
             }
             const data = await res.json();
             if (data && data.access_token) {
                 global.sessionStorage.setItem(TOKEN_KEY, data.access_token);
             }
-            return true;
+            return 'refreshed';
         } catch (_err) {
-            return false;
+            return 'error';
         }
     }
 
-    async function apiFetch(url, options, retried) {
+    async function apiFetch(url, options, { redirectOnUnauthorized = true, retried = false } = {}) {
         const opts = Object.assign({ credentials: 'include' }, options || {});
         const headers = Object.assign({}, opts.headers || {});
         const method = String(opts.method || 'GET').toUpperCase();
@@ -213,10 +227,14 @@
 
         const res = await fetch(url, opts);
         if (res.status === 401 && !retried) {
-            const refreshed = await refreshSessionToken();
+            // A late 401 may belong to the token replaced by another request.
+            const current = global.sessionStorage.getItem(TOKEN_KEY);
+            const refreshed = (current && current !== token) || await refreshSessionToken();
             if (refreshed) {
-                return apiFetch(url, options, true);
+                return apiFetch(url, options, { redirectOnUnauthorized, retried: true });
             }
+        }
+        if (res.status === 401 && redirectOnUnauthorized) {
             global.sessionStorage.removeItem(TOKEN_KEY);
             global.location.replace('/dashboard/login');
         }
@@ -243,13 +261,17 @@
         return fallback + ' (HTTP ' + res.status + ')';
     }
 
+    function parseUtcDate(isoString) {
+        const raw = String(isoString || '');
+        return new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw) ? raw : raw + 'Z');
+    }
+
     function formatTimestamp(isoString) {
         if (!isoString) {
             return '—';
         }
         const raw = String(isoString);
-        const normalized = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw) ? raw : raw + 'Z';
-        const parsed = new Date(normalized);
+        const parsed = parseUtcDate(raw);
         if (Number.isNaN(parsed.getTime())) {
             return raw.slice(0, 19).replace('T', ' ');
         }
@@ -372,6 +394,7 @@
                 return;
             }
             global.sessionStorage.removeItem(TOKEN_KEY);
+            global.localStorage.removeItem(CHILD_STORAGE_KEY);
             if (typeof wsClientGetter === 'function') {
                 const ws = wsClientGetter();
                 if (ws && typeof ws.disconnect === 'function') {
@@ -444,9 +467,11 @@
         persistSelectedChildId,
         showToast,
         getCsrfToken,
+        refreshSession,
         refreshSessionToken,
         apiFetch,
         extractErrorMessage,
+        parseUtcDate,
         formatTimestamp,
         formatMinutes,
         formatShortDuration,

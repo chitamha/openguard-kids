@@ -10,6 +10,7 @@
         <div class="child-bar-top">
             <div>
                 <h1>Dòng thời gian</h1>
+                <small class="muted">Theo giờ địa phương của trình duyệt</small>
             </div>
             <div class="report-controls">
                 <select id="tl-child-select" class="select-input" aria-label="Chọn hồ sơ trẻ">
@@ -156,6 +157,7 @@
         persistSelectedChildId,
         showToast,
         apiFetch,
+        parseUtcDate,
         formatTimestamp,
         formatShortDuration,
         initNavigationShell
@@ -191,20 +193,17 @@
     const APP_EVENT_TYPES = new Set(['app_usage', 'app_active', 'app_start', 'app_stop']);
     const ACTIVE_EVENT_TYPES = new Set(['app_usage', 'app_active', 'app_stop', 'web_usage', 'domain_query']);
 
-    function todayIsoUtc() {
-        return new Date().toISOString().slice(0, 10);
+    function localDay(date = new Date()) {
+        if (Number.isNaN(date.getTime())) return '';
+        const month = String(date.getMonth() + 1).padStart(2, '0');
+        const day = String(date.getDate()).padStart(2, '0');
+        return date.getFullYear() + '-' + month + '-' + day;
     }
 
     function shiftIso(isoDate, delta) {
-        const d = new Date((isoDate || todayIsoUtc()) + 'T00:00:00Z');
+        const d = new Date((isoDate || localDay()) + 'T00:00:00Z');
         d.setUTCDate(d.getUTCDate() + delta);
         return d.toISOString().slice(0, 10);
-    }
-
-    function parseUtcDate(isoString) {
-        const raw = String(isoString || '');
-        const normalized = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw) ? raw : raw + 'Z';
-        return new Date(normalized);
     }
 
     function updateLastUpdatedCounter() {
@@ -249,7 +248,7 @@
         dates.forEach((d) => {
             const opt = document.createElement('option');
             opt.value = d;
-            const cnt = eventsInSpan.filter((e) => String(e.timestamp || '').slice(0, 10) === d).length;
+            const cnt = eventsInSpan.filter((e) => localDay(parseUtcDate(e.timestamp)) === d).length;
             opt.textContent = d + ' (' + cnt + ' sự kiện)';
             daySelect.appendChild(opt);
         });
@@ -257,7 +256,7 @@
             daySelect.value = prev;
         } else {
             const withEvents = dates.find((d) =>
-                eventsInSpan.some((e) => String(e.timestamp || '').slice(0, 10) === d)
+                eventsInSpan.some((e) => localDay(parseUtcDate(e.timestamp)) === d)
             );
             daySelect.value = withEvents || endDate;
         }
@@ -280,13 +279,13 @@
             }
         });
 
-        const activeDay = daySelect.value || endInput.value || todayIsoUtc();
+        const activeDay = daySelect.value || endInput.value || localDay();
         document.getElementById('tl-axis-date').textContent = activeDay;
         document.getElementById('tl-date-banner').textContent =
             startInput.value + ' → ' + endInput.value + ' (Xem ngày ' + activeDay + ')';
 
-        const dayEvents = cachedEvents.filter((ev) => String(ev.timestamp || '').slice(0, 10) === activeDay);
-        const dayRequests = cachedRequests.filter((req) => String(req.created_at || '').slice(0, 10) === activeDay);
+        const dayEvents = cachedEvents.filter((ev) => localDay(parseUtcDate(ev.timestamp)) === activeDay);
+        const dayRequests = cachedRequests.filter((req) => localDay(parseUtcDate(req.created_at)) === activeDay);
 
         const totalShown = dayEvents.length + dayRequests.length;
         document.getElementById('tl-events-count').textContent = totalShown + ' sự kiện được hiển thị';
@@ -305,7 +304,7 @@
             if (Number.isNaN(dt.getTime())) {
                 return;
             }
-            const startSec = dt.getUTCHours() * 3600 + dt.getUTCMinutes() * 60 + dt.getUTCSeconds();
+            const startSec = dt.getHours() * 3600 + dt.getMinutes() * 60 + dt.getSeconds();
             const durSec = Math.max(60, Number(ev.duration_sec) || 120);
             const leftPct = (startSec / SECONDS_PER_DAY) * 100;
             const widthPct = (durSec / SECONDS_PER_DAY) * 100;
@@ -364,7 +363,7 @@
             if (Number.isNaN(dt.getTime())) {
                 return;
             }
-            const startSec = dt.getUTCHours() * 3600 + dt.getUTCMinutes() * 60 + dt.getUTCSeconds();
+            const startSec = dt.getHours() * 3600 + dt.getMinutes() * 60 + dt.getSeconds();
             const leftPct = (startSec / SECONDS_PER_DAY) * 100;
             const title = reqItem.request_type === 'more_time'
                 ? 'unlock_request (+' + reqItem.requested_minutes + 'p)'
@@ -451,10 +450,10 @@
             });
         }
 
-        const startD = startInput.value || shiftIso(todayIsoUtc(), -6);
-        const endD = endInput.value || todayIsoUtc();
+        const startD = startInput.value || shiftIso(localDay(), -6);
+        const endD = endInput.value || localDay();
         const inSpan = cachedEvents.filter((ev) => {
-            const d = String(ev.timestamp || '').slice(0, 10);
+            const d = localDay(parseUtcDate(ev.timestamp));
             return d >= startD && d <= endD;
         });
         populateDayOptions(startD, endD, inSpan);
@@ -464,7 +463,7 @@
     }
 
     async function bootstrap() {
-        const today = todayIsoUtc();
+        const today = localDay();
         startInput.value = shiftIso(today, -6);
         endInput.value = today;
 
@@ -515,7 +514,7 @@
             currentMode = btn.getAttribute('data-tl-mode') || 'recent';
             rangeControls.classList.toggle('hidden', currentMode !== 'range');
             if (currentMode === 'recent') {
-                const today = todayIsoUtc();
+                const today = localDay();
                 startInput.value = shiftIso(today, -6);
                 endInput.value = today;
                 loadTimelineData();

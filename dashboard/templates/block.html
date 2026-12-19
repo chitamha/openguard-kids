@@ -107,7 +107,7 @@
     document.getElementById('blk-limit-val').textContent = params.get('limit') || '1g 30p';
     document.getElementById('blk-used-val').textContent = params.get('used') || '1g 30p';
 
-    let activeChildId = getSavedChildId();
+    let activeChildId = null;
 
     const moreTimeForm = document.getElementById('blk-form-more-time');
     const unblockForm = document.getElementById('blk-form-unblock');
@@ -190,22 +190,20 @@
 
     async function loadLiveContextIfSignedIn() {
         try {
-            const res = await fetch('/api/v1/auth/me', { credentials: 'include' });
+            const res = await apiFetch('/api/v1/auth/me', {}, { redirectOnUnauthorized: false });
             if (!res.ok) {
                 return;
             }
             const me = await res.json();
             initNavigationShell(me);
-            if (!activeChildId && me.linked_child_id) {
-                activeChildId = me.linked_child_id;
-            }
-            if (!activeChildId) {
+            if (me.role === 'child-view') {
+                activeChildId = me.linked_child_id || null;
+            } else {
                 const cRes = await apiFetch('/api/v1/policy/children');
-                if (cRes.ok) {
-                    const kids = await cRes.json();
-                    if (Array.isArray(kids) && kids.length > 0) {
-                        activeChildId = kids[0].id;
-                    }
+                const kids = cRes.ok ? await cRes.json() : [];
+                if (Array.isArray(kids) && kids.length) {
+                    const savedId = getSavedChildId();
+                    activeChildId = (kids.find((kid) => kid.id === savedId) || kids[0]).id;
                 }
             }
             if (activeChildId && !params.get('used')) {

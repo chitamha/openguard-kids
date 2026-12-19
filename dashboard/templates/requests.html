@@ -456,17 +456,19 @@
             wsNote.textContent = '';
             return;
         }
-        const qs = childSelect.value ? '?child_id=' + encodeURIComponent(childSelect.value) : '';
+        const selectedChild = childSelect.value;
+        wsNote.textContent = '';
+        if (wsClient) wsClient.disconnect();
+        const qs = selectedChild ? '?child_id=' + encodeURIComponent(selectedChild) : '';
         const devRes = await apiFetch('/api/v1/enroll/devices' + qs);
+        if (selectedChild !== childSelect.value) return;
         if (!devRes.ok) {
             wsNote.textContent = 'Làm mới thủ công';
             return;
         }
         const devices = await devRes.json();
+        if (selectedChild !== childSelect.value) return;
         if (!Array.isArray(devices) || devices.length === 0) {
-            if (wsClient) {
-                wsClient.disconnect();
-            }
             if (wsBadge) {
                 wsBadge.className = 'pill pill-neutral';
                 wsBadge.textContent = 'Chưa ghép thiết bị';
@@ -478,13 +480,13 @@
         if (!wsClient) {
             wsClient = new window.OpenGuardWebSocketClient({
                 deviceId: activeDeviceId,
-                onStatusChange: (status) => {
+                onStatusChange: (status, info) => {
                     if (wsBadge) {
                         wsBadge.className = 'badge badge-' + String(status).toLowerCase();
                         wsBadge.textContent = status === 'CONNECTED' ? 'Trực tuyến' : status;
                     }
                     if (status === 'CONNECTED') {
-                        wsNote.textContent = activeDeviceId;
+                        wsNote.textContent = info?.deviceId || '';
                     }
                 },
                 onChildRequestCreated: (msg) => {

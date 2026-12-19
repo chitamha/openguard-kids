@@ -101,6 +101,7 @@
         showToast,
         apiFetch,
         extractErrorMessage,
+        parseUtcDate,
         formatTimestamp,
         initNavigationShell
     } = window.OGKCommon;
@@ -308,8 +309,8 @@
             return;
         }
         let previousDay = '';
-        items.slice(0, 10).forEach((entry) => {
-            const date = new Date(entry.timestamp);
+        items.forEach((entry) => {
+            const date = parseUtcDate(entry.timestamp);
             const day = date.toLocaleDateString('vi-VN');
             if (Number.isFinite(date.getTime()) && day !== previousDay) {
                 const heading = document.createElement('h4');
