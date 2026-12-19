@@ -16,7 +16,10 @@ from typing import Any, Callable, Mapping
 
 from PIL import Image, ImageDraw
 
-from agent.ui.dialogs import format_remaining_text
+from agent.ui.dialogs import (
+    compute_effective_remaining,
+    format_remaining_text,
+)
 
 logger = logging.getLogger("OGK-Tray")
 
@@ -42,12 +45,11 @@ def select_tray_status_color(status: Mapping[str, Any] | None) -> str:
         return COLOR_LOCKED
     if status.get("manual_locked") or status.get("is_curfew_now"):
         return COLOR_LOCKED
-    remaining = status.get("remaining_seconds")
+    remaining, _curfew_dominant = compute_effective_remaining(status)
     if remaining is not None:
-        rem_sec = float(remaining)
-        if rem_sec <= 0.0:
+        if remaining <= 0.0:
             return COLOR_LOCKED
-        if rem_sec <= LOW_TIME_WARN_SECONDS:
+        if remaining <= LOW_TIME_WARN_SECONDS:
             return COLOR_WARN
     return COLOR_OK
 
@@ -60,9 +62,11 @@ def format_remaining_tooltip(status: Mapping[str, Any] | None) -> str:
         return "OpenGuard Kids - Máy đang tạm khóa bởi Phụ huynh"
     if status.get("is_curfew_now"):
         return "OpenGuard Kids - Đang ngoài khung giờ cho phép"
-    rem_text = format_remaining_text(status.get("remaining_seconds"))
+    remaining, curfew_dominant = compute_effective_remaining(status)
+    rem_text = format_remaining_text(remaining)
+    curfew_tag = " (đến giờ nghỉ)" if curfew_dominant else ""
     suffix = " (Offline)" if not status.get("server_online") else ""
-    text = f"OpenGuard Kids - Còn lại: {rem_text}{suffix}"
+    text = f"OpenGuard Kids - Còn lại: {rem_text}{curfew_tag}{suffix}"
     return text[:MAX_TOOLTIP_LENGTH]
 
 
@@ -129,6 +133,22 @@ class SystemTrayIcon:
         self._image_factory = image_factory
         self._icon: Any = None
         self._current_status: dict[str, Any] | None = None
+        self._image_cache: dict[str, Any] = {}
+        self._last_color: str | None = None
+        self._last_tooltip: str | None = None
+
+    def _get_cached_image(self, color: str) -> Any:
+        img = self._image_cache.get(color)
+        if img is None:
+            img = self._image_factory(color)
+            self._image_cache[color] = img
+        return img
+
+    def is_visible(self) -> bool:
+        """Kiểm tra biểu tượng khay hiện còn hiển thị trên thanh tác vụ."""
+        return self._icon is not None and bool(
+            getattr(self._icon, "visible", False)
+        )
 
     @property
     def current_tooltip(self) -> str:
@@ -169,16 +189,20 @@ class SystemTrayIcon:
         )
 
     def update_status(self, status: Mapping[str, Any] | None) -> None:
-        """Cập nhật tooltip, màu biểu tượng & menu theo thời gian còn lại."""
+        """Chỉ cập nhật tooltip, icon (cache) & menu khi có thay đổi."""
         self._current_status = dict(status) if status is not None else None
         if self._icon is None:
             return
-        self._icon.title = format_remaining_tooltip(self._current_status)
-        self._icon.icon = self._image_factory(
-            select_tray_status_color(self._current_status)
-        )
-        if hasattr(self._icon, "update_menu"):
-            self._icon.update_menu()
+        new_tooltip = format_remaining_tooltip(self._current_status)
+        new_color = select_tray_status_color(self._current_status)
+        if new_color != self._last_color:
+            self._icon.icon = self._get_cached_image(new_color)
+            self._last_color = new_color
+        if new_tooltip != self._last_tooltip:
+            self._icon.title = new_tooltip
+            self._last_tooltip = new_tooltip
+            if hasattr(self._icon, "update_menu"):
+                self._icon.update_menu()
 
     def notify(self, title: str, message: str) -> bool:
         """Gửi thông báo bóng (balloon/toast) trên khay hệ thống an toàn."""
@@ -196,7 +220,12 @@ class SystemTrayIcon:
         if self._icon is not None:
             self._icon.stop()
 
-    def run(self, startup_status: Mapping[str, Any] | None = None) -> None:
+    def run(
+        self,
+        startup_status: Mapping[str, Any] | None = None,
+        *,
+        on_ready: Callable[[], None] | None = None,
+    ) -> None:
         """Khởi chạy khay hệ thống; tự dừng nếu không hiện được icon (F5)."""
         self._current_status = (
             dict(startup_status) if startup_status is not None else None
@@ -212,14 +241,16 @@ class SystemTrayIcon:
 
         try:
             pystray_mod = self._pystray_loader()
-            icon_img = self._image_factory(
-                select_tray_status_color(self._current_status)
-            )
+            init_color = select_tray_status_color(self._current_status)
+            init_tooltip = self.current_tooltip
+            icon_img = self._get_cached_image(init_color)
+            self._last_color = init_color
+            self._last_tooltip = init_tooltip
             menu = self._build_menu(pystray_mod)
             self._icon = pystray_mod.Icon(
                 "OpenGuardKids",
                 icon_img,
-                self.current_tooltip,
+                init_tooltip,
                 menu,
             )
 
@@ -233,6 +264,8 @@ class SystemTrayIcon:
                     )
                     return
                 self.notify(STARTUP_NOTICE_TITLE, STARTUP_NOTICE_MESSAGE)
+                if on_ready is not None:
+                    on_ready()
 
             self._icon.run(setup=_setup)
         except TrayVisibilityError as exc:

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 import getpass
 import json
+import os
 from pathlib import Path
 import sys
 from typing import Any, Callable, Sequence
@@ -32,7 +33,13 @@ from agent.comm.tls_pinning import (  # noqa: E402
     build_pinned_requests_session,
     resolve_default_tls_config,
 )
-from agent.core.config import AgentConfigManager  # noqa: E402
+from agent.core.config import (  # noqa: E402
+    DEFAULT_SERVER_URL,
+    ENV_SERVER_URL,
+    AgentConfig,
+    AgentConfigManager,
+    verify_uninstall_recovery_code,
+)
 from agent.storage.local_cache import default_data_dir  # noqa: E402
 
 UNINSTALL_AUDIT_FILENAME: str = "uninstall_audit.log"
@@ -50,6 +57,7 @@ class UninstallAuthResult:
     device_id: str | None
     server_unpaired: bool
     offline_recovery: bool = False
+    config_corrupted: bool = False
 
 
 def append_local_uninstall_audit(
@@ -59,6 +67,8 @@ def append_local_uninstall_audit(
     device_id: str | None,
     server_unpaired: bool,
     offline_recovery: bool,
+    config_corrupted: bool = False,
+    already_unpaired: bool = False,
 ) -> Path:
     """Ghi sự kiện gỡ cài đặt hợp pháp (không lưu mật khẩu/token)."""
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -75,6 +85,8 @@ def append_local_uninstall_audit(
         "device_id": device_id,
         "server_unpaired": bool(server_unpaired),
         "offline_recovery": bool(offline_recovery),
+        "config_corrupted": bool(config_corrupted),
+        "already_unpaired": bool(already_unpaired),
     }
     with log_path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
@@ -89,22 +101,26 @@ def _send_http(
     timeout_sec: float,
     http_post: Callable[..., Any] | None,
     http_delete: Callable[..., Any] | None,
+    http_get: Callable[..., Any] | None = None,
     headers: dict[str, str] | None = None,
     json_body: dict[str, Any] | None = None,
 ) -> Any:
-    """Gửi POST/DELETE qua TLS pinning thật hoặc mock được inject."""
-    custom_fn = http_post if method == "POST" else http_delete
-    if custom_fn is not None:
-        if method == "POST":
-            return custom_fn(
-                url,
-                headers=headers,
-                json=json_body,
-                timeout=timeout_sec,
-            )
-        return custom_fn(url, headers=headers, timeout=timeout_sec)
+    """Gửi GET/POST/DELETE qua TLS pinning thật hoặc mock được inject."""
+    if method == "GET" and http_get is not None:
+        return http_get(url, headers=headers, timeout=timeout_sec)
+    if method == "POST" and http_post is not None:
+        return http_post(
+            url,
+            headers=headers,
+            json=json_body,
+            timeout=timeout_sec,
+        )
+    if method == "DELETE" and http_delete is not None:
+        return http_delete(url, headers=headers, timeout=timeout_sec)
 
     with build_pinned_requests_session(tls_config) as sess:
+        if method == "GET":
+            return sess.get(url, headers=headers, timeout=timeout_sec)
         if method == "POST":
             return sess.post(
                 url,
@@ -113,6 +129,69 @@ def _send_http(
                 timeout=timeout_sec,
             )
         return sess.delete(url, headers=headers, timeout=timeout_sec)
+
+
+def _is_device_not_found_403(resp: Any) -> bool:
+    """Kiểm tra phản hồi DELETE 403 có đúng mã DEVICE_NOT_FOUND không."""
+    if int(resp.status_code) != 403:
+        return False
+    try:
+        payload = resp.json()
+    except ValueError:
+        return False
+    detail = payload.get("detail") if isinstance(payload, dict) else None
+    return (
+        isinstance(detail, dict)
+        and detail.get("error_code") == "DEVICE_NOT_FOUND"
+    )
+
+
+def _verify_already_unpaired_via_audit(
+    api_base_url: str,
+    access_token: str,
+    device_id: str,
+    *,
+    tls_config: TlsPinningConfig,
+    timeout_sec: float,
+    http_get: Callable[..., Any] | None,
+) -> bool:
+    """Xác minh chống IDOR qua GET /audit?action=UNPAIR_DEVICE."""
+    audit_url = f"{api_base_url}/audit?action=UNPAIR_DEVICE&limit=200"
+    try:
+        resp = _send_http(
+            "GET",
+            audit_url,
+            tls_config=tls_config,
+            timeout_sec=timeout_sec,
+            http_post=None,
+            http_delete=None,
+            http_get=http_get,
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        if int(resp.status_code) != 200:
+            return False
+        payload = resp.json()
+    except (requests.RequestException, OSError, ValueError):
+        return False
+
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(items, list):
+        return False
+    for row in items:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("action") or "").upper() != "UNPAIR_DEVICE":
+            continue
+        try:
+            old_data = json.loads(str(row.get("old_value") or "{}"))
+        except ValueError:
+            continue
+        if (
+            isinstance(old_data, dict)
+            and str(old_data.get("device_id") or "") == device_id
+        ):
+            return True
+    return False
 
 
 def _safe_logout(
@@ -145,12 +224,14 @@ def verify_parent_and_record_uninstall(
     data_dir: str | Path | None = None,
     config_manager: AgentConfigManager | None = None,
     tls_config: TlsPinningConfig | None = None,
-    allow_offline_recovery: bool = False,
+    recovery_code: str | None = None,
+    server_url_override: str | None = None,
     http_post: Callable[..., Any] | None = None,
     http_delete: Callable[..., Any] | None = None,
+    http_get: Callable[..., Any] | None = None,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
 ) -> UninstallAuthResult:
-    """Xác thực mật khẩu phụ huynh, hủy ghép đôi & ghi audit gỡ hợp pháp."""
+    """Xác thực mật khẩu phụ huynh (hoặc mã khôi phục PBKDF2) & ghi audit."""
     clean_email = email.strip().lower()
     if not clean_email or not password:
         return UninstallAuthResult(
@@ -167,7 +248,18 @@ def verify_parent_and_record_uninstall(
         if config_manager is None
         else config_manager
     )
-    cfg = mgr.load()
+    config_corrupted = False
+    try:
+        cfg = mgr.load()
+    except (OSError, ValueError, json.JSONDecodeError):
+        config_corrupted = True
+        fallback_url = (
+            (server_url_override or "").strip()
+            or os.environ.get(ENV_SERVER_URL, "").strip()
+            or DEFAULT_SERVER_URL
+        )
+        cfg = AgentConfig(server_url=fallback_url)
+
     tls_env = (
         cfg.to_tls_env_overrides() if cfg.has_tls_pinning_settings else None
     )
@@ -185,21 +277,28 @@ def verify_parent_and_record_uninstall(
             json_body={"email": clean_email, "password": password},
         )
     except (requests.RequestException, OSError) as exc:
-        if allow_offline_recovery:
+        if (
+            recovery_code is not None
+            and verify_uninstall_recovery_code(
+                recovery_code, cfg.uninstall_recovery_hash
+            )
+        ):
             append_local_uninstall_audit(
                 eff_dir,
                 parent_email=clean_email,
                 device_id=cfg.device_id,
                 server_unpaired=False,
                 offline_recovery=True,
+                config_corrupted=config_corrupted,
             )
             return UninstallAuthResult(
                 authorized=True,
-                reason="Cho phép gỡ ở chế độ khôi phục ngoại tuyến.",
+                reason="Đã xác thực mã khôi phục ngoại tuyến hợp lệ.",
                 parent_email=clean_email,
                 device_id=cfg.device_id,
                 server_unpaired=False,
                 offline_recovery=True,
+                config_corrupted=config_corrupted,
             )
         return UninstallAuthResult(
             authorized=False,
@@ -207,6 +306,7 @@ def verify_parent_and_record_uninstall(
             parent_email=clean_email,
             device_id=cfg.device_id,
             server_unpaired=False,
+            config_corrupted=config_corrupted,
         )
 
     if int(login_resp.status_code) != 200:
@@ -219,6 +319,7 @@ def verify_parent_and_record_uninstall(
             parent_email=clean_email,
             device_id=cfg.device_id,
             server_unpaired=False,
+            config_corrupted=config_corrupted,
         )
 
     payload = login_resp.json()
@@ -240,9 +341,11 @@ def verify_parent_and_record_uninstall(
             parent_email=clean_email,
             device_id=cfg.device_id,
             server_unpaired=False,
+            config_corrupted=config_corrupted,
         )
 
     server_unpaired = False
+    already_unpaired = False
     if cfg.device_id:
         del_url = f"{cfg.api_base_url}/enroll/devices/{cfg.device_id}"
         try:
@@ -269,10 +372,30 @@ def verify_parent_and_record_uninstall(
                 parent_email=clean_email,
                 device_id=cfg.device_id,
                 server_unpaired=False,
+                config_corrupted=config_corrupted,
             )
 
         del_code = int(del_resp.status_code)
-        if del_code != 200:
+        if del_code == 200:
+            server_unpaired = True
+        elif (
+            _is_device_not_found_403(del_resp)
+            and (
+                http_get is not None
+                or (http_post is None and http_delete is None)
+            )
+            and _verify_already_unpaired_via_audit(
+                cfg.api_base_url,
+                access_token,
+                cfg.device_id,
+                tls_config=eff_tls,
+                timeout_sec=timeout_sec,
+                http_get=http_get,
+            )
+        ):
+            server_unpaired = True
+            already_unpaired = True
+        else:
             _safe_logout(
                 cfg.api_base_url,
                 access_token,
@@ -289,8 +412,8 @@ def verify_parent_and_record_uninstall(
                 parent_email=clean_email,
                 device_id=cfg.device_id,
                 server_unpaired=False,
+                config_corrupted=config_corrupted,
             )
-        server_unpaired = True
 
     _safe_logout(
         cfg.api_base_url,
@@ -305,6 +428,8 @@ def verify_parent_and_record_uninstall(
         device_id=cfg.device_id,
         server_unpaired=server_unpaired,
         offline_recovery=False,
+        config_corrupted=config_corrupted,
+        already_unpaired=already_unpaired,
     )
     return UninstallAuthResult(
         authorized=True,
@@ -312,6 +437,7 @@ def verify_parent_and_record_uninstall(
         parent_email=clean_email,
         device_id=cfg.device_id,
         server_unpaired=server_unpaired,
+        config_corrupted=config_corrupted,
     )
 
 
@@ -331,9 +457,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Email tài khoản phụ huynh (nếu bỏ trống sẽ hỏi trực tiếp)",
     )
     parser.add_argument(
-        "--allow-offline-recovery",
-        action="store_true",
-        help="Cho phép gỡ khôi phục khi mất kết nối máy chủ",
+        "--server-url",
+        default=None,
+        help="URL máy chủ dự phòng khi config.json bị hỏng",
+    )
+    parser.add_argument(
+        "--recovery-code",
+        default=None,
+        help="Mã khôi phục gỡ cài đặt ngoại tuyến (PBKDF2)",
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
@@ -345,7 +476,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parent_email,
         parent_password,
         data_dir=args.data_dir,
-        allow_offline_recovery=bool(args.allow_offline_recovery),
+        recovery_code=args.recovery_code,
+        server_url_override=args.server_url,
     )
     if result.authorized:
         print(f"[OK] {result.reason}")

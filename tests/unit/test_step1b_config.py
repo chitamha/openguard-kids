@@ -144,9 +144,37 @@ def test_spki_pin_normalization_bool_coercion_and_fail_mode_policy() -> None:
     )
     assert closed_cfg.is_offline_policy_expired(5000.0, 1000.0) is False
 
-    blank_cfg = AgentConfig(server_spki_pin="   ", ca_bundle_path="   ")
+    blank_cfg = AgentConfig(
+        server_spki_pin="   ",
+        ca_bundle_path="   ",
+        fail_mode="fail-closed",
+        uninstall_recovery_hash="   ",
+    )
     assert blank_cfg.server_spki_pin is None
     assert blank_cfg.ca_bundle_path is None
+    assert blank_cfg.fail_mode == "fail_closed"
+    assert blank_cfg.uninstall_recovery_hash is None
+    assert AgentConfig(fail_mode="fail-open").fail_mode == "fail_open"
+
+    # Đảm bảo agent.core re-export đầy đủ biểu tượng Bước 1b
+    import agent.core as core_pkg
+
+    for sym in (
+        "DEFAULT_TLS_PIN_MODE",
+        "ENV_CA_BUNDLE",
+        "ENV_SERVER_SPKI_PIN",
+        "ENV_TLS_PIN_MODE",
+        "ENV_TLS_SPKI_PINS",
+        "ENV_VERIFY_TLS",
+        "FAIL_MODE_RATIONALE",
+        "RECOVERY_HASH_PREFIX",
+        "VALID_TLS_PIN_MODES",
+        "hash_uninstall_recovery_code",
+        "normalize_spki_pin_value",
+        "parse_spki_pins",
+        "verify_uninstall_recovery_code",
+    ):
+        assert hasattr(core_pkg, sym)
 
 
 def test_config_manager_persists_tls_pin_and_env_precedence(
@@ -305,8 +333,14 @@ def test_tls_pinning_from_agent_config_live_https_and_cli(
                 ) as raw_tcp:
                     bad_ctx.wrap_socket(raw_tcp, server_hostname="localhost")
 
-            # CLI --configure-url lưu kèm --spki-pin & --ca-bundle
+            # CLI --configure-url lưu kèm --spki-pin, --ca-bundle,
+            # --recovery-code và luôn gọi apply_directory_acl
             data_dir = tmp_path / "agent_data"
+            acl_hits: list[Path] = []
+            monkeypatch.setattr(
+                "agent.service.apply_directory_acl",
+                lambda p: acl_hits.append(Path(p)),
+            )
             monkeypatch.setenv(ENV_MASTER_KEY, os.urandom(32).hex())
             rc = service_main(
                 [
@@ -316,11 +350,57 @@ def test_tls_pinning_from_agent_config_live_https_and_cli(
                     ca_pin,
                     "--ca-bundle",
                     ca_path,
+                    "--recovery-code",
+                    "SafeRecover#2026",
                     "--data-dir",
                     str(data_dir),
                 ]
             )
             assert rc == 0
+            assert acl_hits and acl_hits[-1] == data_dir
+
+            # sync_cloud_health() trước bootstrap() vẫn nạp đúng TLS từ config
+            coord_pre = AgentServiceCoordinator(
+                data_dir=data_dir,
+                acl_applier=lambda _p: None,
+                manage_dns_proxy=False,
+                manage_comm=False,
+            )
+            assert coord_pre.sync_cloud_health() is True
+            assert coord_pre._tls_config.pinned_spki_sha256 == (ca_pin,)
+
+            # Nhánh fallback verify_tls=False truyền verify=False
+            captured_verify: list[Any] = []
+
+            def _fake_def_get(_u: str, **kw: Any) -> Any:
+                captured_verify.append(kw.get("verify"))
+                return type("_R", (), {"status_code": 200})()
+
+            def _fake_def_post(_u: str, **kw: Any) -> Any:
+                captured_verify.append(kw.get("verify"))
+                return type("_R", (), {"status_code": 201})()
+
+            monkeypatch.setattr(
+                "agent.service._DEFAULT_REQUESTS_GET", _fake_def_get
+            )
+            monkeypatch.setattr(
+                "agent.service._DEFAULT_REQUESTS_POST", _fake_def_post
+            )
+            coord_nv = AgentServiceCoordinator(
+                data_dir=tmp_path / "nv",
+                tls_config=TlsPinningConfig(verify_tls=False),
+                acl_applier=lambda _p: None,
+                manage_dns_proxy=False,
+                manage_comm=False,
+            )
+            nv_cfg = AgentConfig(
+                server_url="https://example.com", verify_tls=False
+            )
+            coord_nv._probe_health_response(nv_cfg, "https://example.com/h")
+            coord_nv._post_child_request_http(
+                nv_cfg, "https://example.com/r", {}, {}
+            )
+            assert captured_verify == [False, False]
 
             # Coordinator bootstrap tự nạp TLS pinning từ config.json
             coord = AgentServiceCoordinator(
@@ -335,7 +415,62 @@ def test_tls_pinning_from_agent_config_live_https_and_cli(
             assert coord._tls_config.ca_bundle_path == ca_path
             assert coord.sync_cloud_health() is True
 
-            # CLI --pair sử dụng resolve_tls_config_for_agent
+            # fail_closed khóa bám dính: 1 event, 1 popup NT4, re-lock cooldown
+            mono_box = {"now": 10.0}
+            fc_locks: list[int] = []
+            fc_dir = tmp_path / "fc_sticky"
+            fc_mgr = AgentConfigManager(
+                fc_dir / "config.json",
+                protect_fn=lambda d: d,
+                unprotect_fn=lambda d: d,
+                env={},
+            )
+            fc_mgr.save(
+                AgentConfig(
+                    server_url="https://offline.local",
+                    fail_mode="fail-closed",
+                    offline_max_days=1,
+                )
+            )
+            from agent.enforcers.lock import ScreenLocker
+            from agent.service import STATE_KEY_LAST_ONLINE_UTC
+            from agent.storage.local_cache import LocalCache
+
+            fc_cache = LocalCache(fc_dir / "agent.db")
+            fc_cache.save_policy({"policy_version": 1})
+            fc_cache.set_float_state(
+                STATE_KEY_LAST_ONLINE_UTC, 1.0
+            )
+
+            def _fc_lock() -> bool:
+                fc_locks.append(1)
+                return True
+
+            fc_coord = AgentServiceCoordinator(
+                data_dir=fc_dir,
+                config_manager=fc_mgr,
+                cache=fc_cache,
+                screen_locker=ScreenLocker(lock_fn=_fc_lock),
+                http_get=lambda *_a, **_kw: (_ for _ in ()).throw(
+                    OSError("down")
+                ),
+                acl_applier=lambda _p: None,
+                manage_dns_proxy=False,
+                tamper_relock_cooldown_sec=5.0,
+                mono_clock=lambda: mono_box["now"],
+            )
+            fc_coord.bootstrap()
+            assert fc_coord.sync_cloud_health() is False
+            assert fc_coord.sync_cloud_health() is False
+            assert len(fc_locks) == 2
+            assert fc_cache.count_pending_events() == 1
+            assert len(fc_coord.pipe_server._notifications) == 1
+            mono_box["now"] = 20.0
+            assert fc_coord.run_once()["locked"] is True
+            assert len(fc_locks) == 3
+            assert fc_cache.count_pending_events() == 1
+
+            # CLI --pair giữ nguyên OGK_MASTER_KEY khi truyền --server-url
             captured_pair: dict[str, Any] = {}
 
             class _FakeEnroll:
@@ -358,7 +493,14 @@ def test_tls_pinning_from_agent_config_live_https_and_cli(
             monkeypatch.setattr("agent.service.EnrollClient", _FakeEnroll)
             assert (
                 service_main(
-                    ["--pair", "12345678", "--data-dir", str(data_dir)]
+                    [
+                        "--pair",
+                        "12345678",
+                        "--server-url",
+                        f"https://localhost:{port}",
+                        "--data-dir",
+                        str(data_dir),
+                    ]
                 )
                 == 0
             )

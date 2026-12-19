@@ -19,6 +19,8 @@ from agent.ipc.pipe_client import NamedPipeClient
 from agent.ui.dialogs import (
     DialogContent,
     DialogPresenter,
+    TkUiDispatcher,
+    compute_effective_remaining,
     format_remaining_text,
     validate_false_block_input,
     validate_more_time_input,
@@ -77,7 +79,10 @@ def build_transparency_content(
     if not status:
         summary = "Đang chờ kết nối với dịch vụ OpenGuard Kids trên máy tính."
     else:
-        rem_text = format_remaining_text(status.get("remaining_seconds"))
+        eff_sec, curfew_dominant = compute_effective_remaining(status)
+        rem_text = format_remaining_text(eff_sec)
+        if curfew_dominant:
+            rem_text = f"{rem_text} (đến giờ nghỉ)"
         online_text = (
             "Đang kết nối máy chủ"
             if status.get("server_online")
@@ -122,6 +127,7 @@ class TransparencyWindow:
         ]
         | None = None,
         tk_loader: Callable[[], Any] | None = None,
+        ui_dispatcher: TkUiDispatcher | None = None,
     ) -> None:
         """Khởi tạo cửa sổ minh bạch với NamedPipeClient và DialogPresenter."""
         self._pipe_client = pipe_client
@@ -131,6 +137,20 @@ class TransparencyWindow:
         self._tk_loader = _default_tk_module if tk_loader is None else (
             tk_loader
         )
+        self._owns_dispatcher = ui_dispatcher is None
+        self._ui_dispatcher = (
+            TkUiDispatcher(
+                tk_loader=lambda: (self._tk_loader(), None, None)
+            )
+            if ui_dispatcher is None
+            else ui_dispatcher
+        )
+        self._active_win: Any = None
+
+    def close(self) -> None:
+        """Dừng luồng Tkinter nội bộ nếu cửa sổ tự khởi tạo."""
+        if self._owns_dispatcher:
+            self._ui_dispatcher.stop()
 
     def submit_more_time(
         self,
@@ -237,69 +257,93 @@ class TransparencyWindow:
                 )
             )
 
-    def _render_tk_window(self, content: TransparencyContent) -> None:
-        tk_mod = self._tk_loader()
-        win = tk_mod.Tk()
-        win.title(content.title)
-        win.geometry("620x520")
+    def _render_tk_window(
+        self,
+        content: TransparencyContent,
+        *,
+        wait: bool = False,
+    ) -> None:
+        def _open_toplevel(
+            tk_mod: Any,
+            _msg_mod: Any,
+            _dlg_mod: Any,
+            root: Any,
+        ) -> None:
+            if self._active_win is not None:
+                self._active_win.lift()
+                self._active_win.focus_force()
+                return
+            win = tk_mod.Toplevel(root)
+            self._active_win = win
+            win.title(content.title)
+            win.geometry("620x520")
 
-        tk_mod.Label(
-            win,
-            text=content.greeting,
-            wraplength=580,
-            justify="left",
-        ).pack(padx=16, pady=(14, 6), anchor="w")
-        tk_mod.Label(
-            win,
-            text=content.status_summary,
-            wraplength=580,
-            justify="left",
-        ).pack(padx=16, pady=(0, 10), anchor="w")
+            def _on_close() -> None:
+                self._active_win = None
+                win.destroy()
 
-        sections = (
-            ("Những gì ứng dụng ghi nhận:", content.what_we_record),
-            (
-                "Những gì ứng dụng KHÔNG ghi nhận:",
-                content.what_we_never_record,
-            ),
-            ("Quyền lợi của em:", content.child_rights),
-            (
-                "Địa chỉ an toàn luôn mở (NT6):",
-                (", ".join(content.emergency_sites),),
-            ),
-        )
-        for heading, items in sections:
-            tk_mod.Label(win, text=heading, anchor="w").pack(
-                padx=16, pady=(6, 2), anchor="w"
+            win.protocol("WM_DELETE_WINDOW", _on_close)
+
+            tk_mod.Label(
+                win,
+                text=content.greeting,
+                wraplength=580,
+                justify="left",
+            ).pack(padx=16, pady=(14, 6), anchor="w")
+            tk_mod.Label(
+                win,
+                text=content.status_summary,
+                wraplength=580,
+                justify="left",
+            ).pack(padx=16, pady=(0, 10), anchor="w")
+
+            sections = (
+                ("Những gì ứng dụng ghi nhận:", content.what_we_record),
+                (
+                    "Những gì ứng dụng KHÔNG ghi nhận:",
+                    content.what_we_never_record,
+                ),
+                ("Quyền lợi của em:", content.child_rights),
+                (
+                    "Địa chỉ an toàn luôn mở (NT6):",
+                    (", ".join(content.emergency_sites),),
+                ),
             )
-            for line in items:
-                tk_mod.Label(
-                    win,
-                    text=f"• {line}",
-                    wraplength=570,
-                    justify="left",
-                    anchor="w",
-                ).pack(padx=24, pady=1, anchor="w")
+            for heading, items in sections:
+                tk_mod.Label(win, text=heading, anchor="w").pack(
+                    padx=16, pady=(6, 2), anchor="w"
+                )
+                for line in items:
+                    tk_mod.Label(
+                        win,
+                        text=f"• {line}",
+                        wraplength=570,
+                        justify="left",
+                        anchor="w",
+                    ).pack(padx=24, pady=1, anchor="w")
 
-        btn_frame = tk_mod.Frame(win)
-        btn_frame.pack(pady=14)
-        tk_mod.Button(
-            btn_frame,
-            text="Xin thêm giờ",
-            command=self._prompt_and_send_more_time,
-        ).pack(side="left", padx=8)
-        tk_mod.Button(
-            btn_frame,
-            text="Em nghĩ trang này bị chặn nhầm",
-            command=self._prompt_and_send_false_block,
-        ).pack(side="left", padx=8)
-        win.mainloop()
+            btn_frame = tk_mod.Frame(win)
+            btn_frame.pack(pady=14)
+            tk_mod.Button(
+                btn_frame,
+                text="Xin thêm giờ",
+                command=self._prompt_and_send_more_time,
+            ).pack(side="left", padx=8)
+            tk_mod.Button(
+                btn_frame,
+                text="Em nghĩ trang này bị chặn nhầm",
+                command=self._prompt_and_send_false_block,
+            ).pack(side="left", padx=8)
+
+        self._ui_dispatcher.submit(_open_toplevel, wait=wait)
 
     def open(
         self,
         status: Mapping[str, Any] | None = None,
+        *,
+        wait: bool = False,
     ) -> TransparencyContent:
-        """Mở cửa sổ minh bạch với dữ liệu mới nhất."""
+        """Mở cửa sổ minh bạch với dữ liệu mới nhất (không chặn Tray)."""
         eff_status = (
             status
             if status is not None
@@ -317,5 +361,5 @@ class TransparencyWindow:
                 self._prompt_and_send_false_block,
             )
         else:
-            self._render_tk_window(content)
+            self._render_tk_window(content, wait=wait)
         return content

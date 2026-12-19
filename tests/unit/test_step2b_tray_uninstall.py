@@ -33,6 +33,7 @@ from agent.core.config import (
     ENV_MASTER_KEY,
     AgentConfig,
     AgentConfigManager,
+    hash_uninstall_recovery_code,
 )
 from agent.installer import uninstall_auth as uninstall_mod
 from agent.installer.uninstall_auth import (
@@ -49,6 +50,7 @@ from agent.tray_app import (
     build_child_dashboard_url,
     configure_user_autostart,
     main as tray_main,
+    resolve_tray_python_executable,
 )
 from agent.ui import (
     COLOR_LOCKED,
@@ -59,9 +61,11 @@ from agent.ui import (
     DialogContent,
     DialogPresenter,
     SystemTrayIcon,
+    TkUiDispatcher,
     TransparencyWindow,
     TrayVisibilityError,
     build_transparency_content,
+    compute_effective_remaining,
     create_tray_icon_image,
     format_notification_dialog,
     format_remaining_text,
@@ -104,16 +108,15 @@ def _fake_tk_bundle(
     class _FakeWidget:
         def __init__(self, *_args: Any, **_kwargs: Any) -> None:
             events.append("widget")
+            self.command = _kwargs.get("command")
 
         def pack(self, *_args: Any, **_kwargs: Any) -> None:
             pass
 
-    class _FakeRoot:
-        def withdraw(self) -> None:
-            pass
-
-        def attributes(self, *_args: Any) -> None:
-            pass
+    class _FakeToplevel:
+        def __init__(self, _parent: Any = None) -> None:
+            events.append("toplevel")
+            self.close_cb: Any = None
 
         def title(self, _text: str) -> None:
             pass
@@ -121,17 +124,58 @@ def _fake_tk_bundle(
         def geometry(self, _geom: str) -> None:
             pass
 
+        def protocol(self, _name: str, cb: Any) -> None:
+            self.close_cb = cb
+
+        def lift(self) -> None:
+            events.append("lift")
+
+        def focus_force(self) -> None:
+            events.append("focus")
+
         def destroy(self) -> None:
+            events.append("toplevel_destroy")
+
+    class _FakeRoot:
+        def __init__(self) -> None:
+            events.append("tk_root")
+            self._after_cbs: list[Any] = []
+            self._alive = True
+
+        def withdraw(self) -> None:
+            pass
+
+        def attributes(self, *_args: Any) -> None:
+            pass
+
+        def after(self, _ms: int, cb: Any) -> None:
+            self._after_cbs.append(cb)
+
+        def destroy(self) -> None:
+            self._alive = False
             events.append("destroy")
 
         def mainloop(self) -> None:
             events.append("mainloop")
+            wait_evt = threading.Event()
+            while self._alive:
+                batch = list(self._after_cbs)
+                self._after_cbs.clear()
+                for cb in batch:
+                    cb()
+                if self._alive:
+                    wait_evt.wait(timeout=0.005)
 
     tk_mod = type(
         "_Tk",
         (),
-        {"Tk": _FakeRoot, "Label": _FakeWidget, "Frame": _FakeWidget,
-         "Button": _FakeWidget},
+        {
+            "Tk": _FakeRoot,
+            "Toplevel": _FakeToplevel,
+            "Label": _FakeWidget,
+            "Frame": _FakeWidget,
+            "Button": _FakeWidget,
+        },
     )()
     msg_mod = type(
         "_Msg",
@@ -182,7 +226,19 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
             "metadata": {"grace_remaining_sec": 60},
         }
     )
-    assert "60 giây" in grace_dlg.message
+    assert grace_dlg.message.count("60 giây") == 1
+    grace_dedup = format_notification_dialog(
+        {
+            "kind": "grace_started",
+            "message": "Đã hết hạn mức ngày! Còn 60 giây ân hạn để lưu bài.",
+            "metadata": {"grace_remaining_sec": 60},
+        }
+    )
+    assert grace_dedup.message.count("giây") == 1
+    assert compute_effective_remaining(None) == (None, False)
+    assert compute_effective_remaining(
+        {"remaining_seconds": 7200, "curfew_remaining_seconds": 180}
+    ) == (180.0, True)
     block_dlg = format_notification_dialog(
         {
             "kind": "block_reason",
@@ -217,11 +273,14 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="255"):
         validate_false_block_input("khanacademy.org", "a" * 256)
 
-    # DialogPresenter qua fake Tkinter và fallback headless
+    # DialogPresenter qua single-thread TkUiDispatcher (1 tk.Tk() duy nhất)
     tk_mod, msg_mod, dlg_mod, ev = _fake_tk_bundle(
         ask_int=15, ask_strs=["Làm bài", "docs.python.org", "Học Python"]
     )
-    presenter = DialogPresenter(tk_loader=lambda: (tk_mod, msg_mod, dlg_mod))
+    shared_disp = TkUiDispatcher(
+        tk_loader=lambda: (tk_mod, msg_mod, dlg_mod), poll_ms=10
+    )
+    presenter = DialogPresenter(ui_dispatcher=shared_disp)
     assert presenter.show_notification({"kind": "info", "title": "Hi"}).kind
     assert presenter.show_notification({"kind": "warning"}).severity == (
         "warning"
@@ -231,6 +290,22 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
     )
     assert presenter.prompt_more_time() == (15, "Làm bài")
     assert presenter.prompt_false_block() == ("docs.python.org", "Học Python")
+    # Re-entrant submit ngay trên luồng OGK-TkUI không deadlock
+    nested_res = shared_disp.submit(
+        lambda *_a: shared_disp.submit(lambda *_b: "reentrant", wait=True),
+        wait=True,
+    )
+    assert nested_res == "reentrant"
+    # Non-blocking submit (wait=False) & exception propagation (wait=True)
+    nb_done = threading.Event()
+    assert shared_disp.submit(lambda *_a: nb_done.set(), wait=False) is None
+    assert nb_done.wait(timeout=2.0) is True
+    with pytest.raises(RuntimeError, match="ui boom"):
+        shared_disp.submit(
+            lambda *_a: (_ for _ in ()).throw(RuntimeError("ui boom")),
+            wait=True,
+        )
+    assert ev.count("tk_root") == 1
     assert any(item.startswith("info:") for item in ev)
     assert any(item.startswith("warn:") for item in ev)
     assert any(item.startswith("err:") for item in ev)
@@ -240,18 +315,22 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
         tk_loader=lambda: _fake_tk_bundle(ask_int=None)[:3]
     )
     assert cancel_tk.prompt_more_time() is None
+    cancel_tk.close()
     cancel_reason_tk = DialogPresenter(
         tk_loader=lambda: _fake_tk_bundle(ask_int=10, ask_strs=[None])[:3]
     )
     assert cancel_reason_tk.prompt_more_time() is None
+    cancel_reason_tk.close()
     cancel_fb = DialogPresenter(
         tk_loader=lambda: _fake_tk_bundle(ask_strs=[None])[:3]
     )
     assert cancel_fb.prompt_false_block() is None
+    cancel_fb.close()
     cancel_fb_r = DialogPresenter(
         tk_loader=lambda: _fake_tk_bundle(ask_strs=["a.org", None])[:3]
     )
     assert cancel_fb_r.prompt_false_block() is None
+    cancel_fb_r.close()
 
     def _boom_tk() -> tuple[Any, Any, Any]:
         raise RuntimeError("no DISPLAY")
@@ -260,6 +339,25 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
     assert headless.show_content(
         DialogContent("T", "M", "Phụ huynh", "info", "info")
     ) is False
+    headless.close()
+
+    # TransparencyContent (kèm giờ giới nghiêm) & TransparencyWindow
+    empty_content = build_transparency_content(None)
+    assert len(empty_content.emergency_sites) == len(EMERGENCY_SAFE_SITES)
+    assert "111.vn" in empty_content.emergency_sites
+    full_content = build_transparency_content(
+        {"remaining_seconds": 900, "policy_version": 3, "server_online": True}
+    )
+    assert "15 phút" in full_content.status_summary
+    assert "v3" in full_content.status_summary
+    curfew_content = build_transparency_content(
+        {
+            "remaining_seconds": 7200,
+            "curfew_remaining_seconds": 180,
+            "server_online": True,
+        }
+    )
+    assert "3 phút (đến giờ nghỉ)" in curfew_content.status_summary
 
     # Nhánh mặc định _default_tk_loader / _default_tk_module (an toàn cả Linux)
     from agent.ui import dialogs as dlg_internal
@@ -280,18 +378,16 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
         )
         assert tr_internal._default_tk_module() is tk_mod
 
-    # TransparencyContent & TransparencyWindow (kèm lỗi pipe & validation)
-    empty_content = build_transparency_content(None)
-    assert len(empty_content.emergency_sites) == len(EMERGENCY_SAFE_SITES)
-    assert "111.vn" in empty_content.emergency_sites
-    full_content = build_transparency_content(
-        {"remaining_seconds": 900, "policy_version": 3, "server_online": True}
-    )
-    assert "15 phút" in full_content.status_summary
-    assert "v3" in full_content.status_summary
-
     cache = LocalCache(tmp_path / "tr.db")
     pipe_srv = NamedPipeServer(cache=cache)
+    # Kiểm tra pipe_server từ chối reason > 255 ký tự (NT3)
+    assert pipe_srv._handle_more_time_request(
+        {"requested_minutes": 10, "reason": "r" * 256}
+    )["ok"] is False
+    assert pipe_srv._handle_false_block_request(
+        {"target_subject": "edu.vn", "reason": "r" * 256}
+    )["ok"] is False
+
     pipe_cli = NamedPipeClient(transport=pipe_srv.handle_raw_message)
     shown: list[DialogContent] = []
     dlg_mock = DialogPresenter(
@@ -306,10 +402,20 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
             "remaining_seconds": 600,
             "policy_version": 2,
         },
-        tk_loader=lambda: tk_mod,
+        ui_dispatcher=shared_disp,
     )
-    win.open()
-    assert "mainloop" in ev
+    win.open(wait=True)
+    # Mở lần 2 khi cửa sổ đang mở sẽ lift/focus chứ không tạo Toplevel mới
+    win.open(wait=True)
+    assert "toplevel" in ev and "lift" in ev and "focus" in ev
+    assert ev.count("tk_root") == 1
+    win._active_win.close_cb()
+    assert win._active_win is None
+    shared_disp.stop()
+    # Kiểm tra TransparencyWindow tự tạo & đóng dispatcher riêng
+    own_win = TransparencyWindow(pipe_cli, dlg_mock, tk_loader=lambda: tk_mod)
+    own_win.open(wait=True)
+    own_win.close()
     assert win.submit_more_time(15, "Cần làm bài")["ok"] is True
     assert win.submit_false_block("https://edu.vn/bai1", "Học")["ok"] is True
     assert cache.list_pending_requests()[1]["requested_minutes"] == 0
@@ -356,6 +462,13 @@ def test_tray_icon_failsafe_and_controller(
     assert select_tray_status_color({"remaining_seconds": 0}) == COLOR_LOCKED
     assert select_tray_status_color({"remaining_seconds": 300}) == COLOR_WARN
     assert select_tray_status_color({"remaining_seconds": 1200}) == COLOR_OK
+    curfew_status = {
+        "remaining_seconds": 7200,
+        "curfew_remaining_seconds": 180,
+        "server_online": True,
+    }
+    assert select_tray_status_color(curfew_status) == COLOR_WARN
+    assert "3 phút (đến giờ nghỉ)" in format_remaining_tooltip(curfew_status)
 
     assert "kết nối" in format_remaining_tooltip(None)
     assert "tạm khóa" in format_remaining_tooltip({"manual_locked": True})
@@ -453,26 +566,39 @@ def test_tray_icon_failsafe_and_controller(
             },
         )()
 
-    # Normal run + menu callbacks + update_status + notify + stop
+    # Normal run + menu callbacks + cached update_status + notify + stop
     cb_hits: list[str] = []
+    factory_calls: list[str] = []
+
+    def _make_img(color: str) -> Any:
+        factory_calls.append(color)
+        return create_tray_icon_image(color, size=16)
+
     tray = SystemTrayIcon(
         on_open_transparency=lambda: cb_hits.append("tr"),
         on_request_more_time=lambda: cb_hits.append("mt"),
         on_report_false_block=lambda: cb_hits.append("fb"),
         on_open_child_dashboard=lambda: cb_hits.append("db"),
         pystray_loader=lambda: _make_pystray(notify_fail=False),
+        image_factory=_make_img,
     )
+    assert tray.is_visible() is False
     tray.update_status({"remaining_seconds": 1800, "server_online": True})
     assert tray.notify("T", "M") is False
     tray.run({"remaining_seconds": 1800, "server_online": True})
     ic = created_icons[-1]
+    assert tray.is_visible() is True
     assert ic.notices[0][0] == STARTUP_NOTICE_TITLE
     assert "30 phút" in ic.menu[0].text(ic.menu[0])
     for idx in (1, 2, 3, 4):
         ic.menu[idx].action()
     assert cb_hits == ["tr", "mt", "fb", "db"]
+    # Cập nhật lặp lại không đổi trạng thái sẽ không vẽ lại icon
+    tray.update_status({"remaining_seconds": 1800, "server_online": True})
+    assert factory_calls == [COLOR_OK]
     tray.update_status({"remaining_seconds": 300, "server_online": True})
     assert "5 phút" in ic.title
+    assert factory_calls == [COLOR_OK, COLOR_WARN]
     tray.stop()
     assert ic.stopped is True
 
@@ -522,7 +648,18 @@ def test_tray_icon_failsafe_and_controller(
     with pytest.raises(ValueError, match="server_url"):
         build_child_dashboard_url("ftp://bad")
 
-    reg_store: dict[str, str] = {}
+    # resolve_tray_python_executable & configure_user_autostart (HKLM/HKCU)
+    fake_bin = tmp_path / "pybin"
+    fake_bin.mkdir()
+    py_exe = fake_bin / "python.exe"
+    pyw_exe = fake_bin / "pythonw.exe"
+    py_exe.write_text("", encoding="utf-8")
+    assert resolve_tray_python_executable(str(py_exe)) == str(py_exe)
+    pyw_exe.write_text("", encoding="utf-8")
+    assert resolve_tray_python_executable(str(py_exe)) == str(pyw_exe)
+
+    reg_store: dict[tuple[str, str], str] = {}
+    active_hive = {"name": ""}
 
     class _FakeKey:
         def __enter__(self) -> "_FakeKey":
@@ -532,26 +669,39 @@ def test_tray_icon_failsafe_and_controller(
             pass
 
     class _FakeWinreg:
+        HKEY_LOCAL_MACHINE = "HKLM"
         HKEY_CURRENT_USER = "HKCU"
         REG_SZ = 1
 
         @staticmethod
-        def CreateKey(_root: Any, _path: str) -> _FakeKey:
+        def CreateKey(root: Any, _path: str) -> _FakeKey:
+            active_hive["name"] = str(root)
             return _FakeKey()
 
         @staticmethod
         def SetValueEx(_k: Any, name: str, _r: int, _t: int, val: str) -> None:
-            reg_store[name] = val
+            reg_store[(active_hive["name"], name)] = val
 
         @staticmethod
         def DeleteValue(_k: Any, name: str) -> None:
-            if name not in reg_store:
+            key = (active_hive["name"], name)
+            if key not in reg_store:
                 raise FileNotFoundError(name)
-            del reg_store[name]
+            del reg_store[key]
 
-    assert configure_user_autostart(True, winreg_loader=lambda: _FakeWinreg)
-    assert AUTOSTART_VALUE_NAME in reg_store
+    with pytest.raises(ValueError, match="scope"):
+        configure_user_autostart(True, scope="invalid")
+    assert configure_user_autostart(
+        True, python_exe=str(py_exe), winreg_loader=lambda: _FakeWinreg
+    )
+    assert ("HKLM", AUTOSTART_VALUE_NAME) in reg_store
+    assert "pythonw.exe" in reg_store[("HKLM", AUTOSTART_VALUE_NAME)]
+    assert configure_user_autostart(
+        True, scope="user", winreg_loader=lambda: _FakeWinreg
+    )
+    assert ("HKCU", AUTOSTART_VALUE_NAME) in reg_store
     assert configure_user_autostart(False, winreg_loader=lambda: _FakeWinreg)
+    assert reg_store == {}
     assert configure_user_autostart(False, winreg_loader=lambda: _FakeWinreg)
     assert (
         configure_user_autostart(
@@ -588,6 +738,12 @@ def test_tray_icon_failsafe_and_controller(
             kind="warning", title="Còn 10p", message="Lưu bài nhé"
         )
     )
+    srv.push_block_reason(
+        subject="tiktok.com",
+        block_type="Trang web",
+        reason="Bị chặn",
+        actor="Phụ huynh",
+    )
     cli = NamedPipeClient(transport=srv.handle_raw_message)
     shown_msgs: list[DialogContent] = []
     opened_urls: list[str] = []
@@ -613,13 +769,47 @@ def test_tray_icon_failsafe_and_controller(
         poll_interval_sec=0.05,
     )
     assert ctrl.run(max_polls=1) == 0
+    # Thông báo chặn web dùng notify không chặn, không đẩy modal show_content
+    assert not any(m.kind == "block_reason" for m in shown_msgs)
     assert ctrl.last_status is not None
     assert ctrl.open_transparency().title
     assert ctrl.handle_request_more_time() is not None
     assert ctrl.handle_report_false_block() is not None
     assert ctrl.open_child_dashboard() == "https://ogk.example.com/dashboard"
+    # Lỗi update_status & menu callbacks (ValueError/OSError) bị bắt an toàn
+    monkeypatch.setattr(
+        ctrl_tray,
+        "update_status",
+        lambda _s: (_ for _ in ()).throw(RuntimeError("handle lost")),
+    )
+    assert ctrl.poll_once() is not None
+    monkeypatch.setattr(
+        ctrl,
+        "poll_once",
+        lambda: (_ for _ in ()).throw(RuntimeError("unexpected")),
+    )
+    ctrl._stop_event.clear()
+    ctrl._poll_loop(max_polls=1)
+    # Watchdog F5: icon mất visible sau khi ready -> dừng an toàn
+    ctrl._tray_ready = True
+    monkeypatch.setattr(ctrl_tray, "is_visible", lambda: False)
+    ctrl._stop_event.clear()
+    ctrl._poll_loop(max_polls=2)
+    assert ctrl._stop_event.is_set()
+    err_pipe = NamedPipeClient(
+        transport=lambda _b: (_ for _ in ()).throw(OSError("pipe offline"))
+    )
+    err_ctrl = TrayAppController(
+        pipe_client=err_pipe,
+        dialog_presenter=dlg,
+        transparency_window=TransparencyWindow(err_pipe, dlg),
+        tray_icon=ctrl_tray,
+    )
+    assert err_ctrl.handle_request_more_time() is None
+    assert err_ctrl.handle_report_false_block() is None
     ctrl.stop()
     ctrl._stop_event.clear()
+    monkeypatch.setattr(ctrl, "poll_once", lambda: {"remaining_seconds": 60})
     ctrl._poll_loop(max_polls=2)
     ctrl._stop_event.clear()
     waiter = threading.Thread(
@@ -666,7 +856,28 @@ def test_tray_icon_failsafe_and_controller(
         poll_interval_sec=0.5,
     )
     assert default_fail_ctrl.run(max_polls=None) == 1
+    default_fail_ctrl.stop()
+    # Kiểm chứng finally join poll_thread đang chạy khi tray.run() kết thúc
+    slow_poll_started = threading.Event()
+    slow_poll_calls = {"n": 0}
+
+    def _slow_poll() -> dict[str, Any] | None:
+        slow_poll_calls["n"] += 1
+        if slow_poll_calls["n"] >= 2:
+            slow_poll_started.set()
+            threading.Event().wait(timeout=0.1)
+        return {"remaining_seconds": 60}
+
     monkeypatch.setattr(tray_mod.importlib, "import_module", orig_import)
+    join_ctrl = TrayAppController(
+        pipe_client=broken_cli,
+        dialog_presenter=cancel_dlg,
+        tray_icon=SystemTrayIcon(pystray_loader=lambda: _make_pystray()),
+        poll_interval_sec=0.05,
+    )
+    monkeypatch.setattr(join_ctrl, "poll_once", _slow_poll)
+    assert join_ctrl.run(max_polls=1) == 0
+    assert slow_poll_started.is_set() is True
 
     # NamedPipe reply missing status key keeps previous status
     no_stat_cli = NamedPipeClient(
@@ -679,9 +890,10 @@ def test_tray_icon_failsafe_and_controller(
 
     # CLI tray_main flags
     monkeypatch.setattr(
-        "agent.tray_app.configure_user_autostart", lambda _en: True
+        "agent.tray_app.configure_user_autostart",
+        lambda _en, *, scope=None: True,
     )
-    assert tray_main(["--install-autostart"]) == 0
+    assert tray_main(["--install-autostart", "--scope", "machine"]) == 0
     assert tray_main(["--remove-autostart"]) == 0
     monkeypatch.setattr(
         "agent.tray_app.TrayAppController.poll_once",
@@ -751,14 +963,42 @@ def test_local_cache_unblock_and_service_request_sync(
     empty_cache = LocalCache(tmp_path / "empty.db")
     assert _mk_coord(empty_cache).flush_child_requests().requests_synced == 0
 
-    # 201 OK, 422 drop, 401 -> refresh -> 201, 500 stop, network error stop
+    # 201 OK, 422 drop (+ thông báo NT3), 401 -> refresh -> 201, 500/net stop
     responses = iter([_mk_resp(201), _mk_resp(422)])
-    res_ok = _mk_coord(
-        cache, http_post=lambda *_a, **_kw: next(responses)
-    ).flush_child_requests()
+    coord_422 = _mk_coord(cache, http_post=lambda *_a, **_kw: next(responses))
+    res_ok = coord_422.flush_child_requests()
     assert res_ok.requests_synced == 1
     assert res_ok.requests_dropped == 1
     assert "422" in res_ok.error
+    assert any(
+        "chưa hợp lệ" in n.title for n in coord_422.pipe_server._notifications
+    )
+
+    # Chống bão popup DNS theo cooldown nhưng vẫn ghi đủ event_queue
+    mono_dns = {"now": 100.0}
+    dns_coord = AgentServiceCoordinator(
+        data_dir=tmp_path / "dns_cd",
+        config_manager=mgr,
+        cache=LocalCache(tmp_path / "dns_cd.db"),
+        acl_applier=lambda _p: None,
+        manage_dns_proxy=False,
+        manage_comm=False,
+        block_notice_cooldown_sec=20.0,
+        mono_clock=lambda: mono_dns["now"],
+    )
+    dns_coord._dns_proxy._record_blocked("tiktok.com", "A", "blacklist")
+    dns_coord._dns_proxy._record_blocked("tiktok.com", "A", "blacklist")
+    assert dns_coord._collect_dns_blocked_events() == 2
+    assert dns_coord.cache.count_pending_events() == 2
+    assert len(dns_coord.pipe_server._notifications) == 1
+    mono_dns["now"] = 125.0
+    dns_coord._dns_proxy._record_blocked("tiktok.com", "A", "blacklist")
+    assert dns_coord._collect_dns_blocked_events() == 1
+    assert len(dns_coord.pipe_server._notifications) == 2
+    dns_coord._block_notice_cooldown_sec = 0.0
+    dns_coord._dns_proxy._record_blocked("tiktok.com", "A", "blacklist")
+    assert dns_coord._collect_dns_blocked_events() == 1
+    assert len(dns_coord.pipe_server._notifications) == 3
 
     cache.enqueue_child_request("more_time", "Thử 401", requested_minutes=10)
     r401_iter = iter([_mk_resp(401), _mk_resp(201)])
@@ -902,6 +1142,12 @@ def test_e2e_child_request_ws_response_and_safe_uninstall(
             ) -> Any:
                 path = url.replace("https://testserver", "")
                 return client.post(path, headers=headers, json=json)
+
+            def _get_adapter(
+                url: str, *, headers: Any = None, **_kw: Any
+            ) -> Any:
+                path = url.replace("https://testserver", "")
+                return client.get(path, headers=headers)
 
             def _del_adapter(
                 url: str, *, headers: Any = None, **_kw: Any
@@ -1108,7 +1354,33 @@ def test_e2e_child_request_ws_response_and_safe_uninstall(
             ).json()
             assert server_aud["total"] >= 1
 
-            # Offline recovery default deny vs allow & default cfg mgr
+            # Thiết bị đã unpair trước trên Dashboard:
+            # phụ huynh sở hữu gỡ được nhờ GET /audit; phụ huynh khác bị chặn
+            already_res = verify_parent_and_record_uninstall(
+                p_email,
+                p_pwd,
+                data_dir=data_dir,
+                config_manager=cfg_mgr,
+                http_post=_post_adapter,
+                http_delete=_del_adapter,
+                http_get=_get_adapter,
+            )
+            assert (
+                already_res.authorized is True
+                and already_res.server_unpaired is True
+            )
+            idor_after = verify_parent_and_record_uninstall(
+                p2_email,
+                p_pwd,
+                data_dir=data_dir,
+                config_manager=cfg_mgr,
+                http_post=_post_adapter,
+                http_delete=_del_adapter,
+                http_get=_get_adapter,
+            )
+            assert idor_after.authorized is False
+
+            # Offline recovery: chặn thiếu/sai mã; cho phép đúng PBKDF2
             assert (
                 verify_parent_and_record_uninstall(
                     p_email,
@@ -1120,19 +1392,127 @@ def test_e2e_child_request_ws_response_and_safe_uninstall(
                 ).authorized
                 is False
             )
+            rec_dir = tmp_path / "rec_un"
+            rec_mgr = AgentConfigManager(
+                rec_dir / "config.json",
+                protect_fn=lambda d: d,
+                unprotect_fn=lambda d: d,
+                env={},
+            )
+            rec_mgr.save(
+                AgentConfig(
+                    server_url="https://testserver",
+                    device_id="dev_rec",
+                    uninstall_recovery_hash=hash_uninstall_recovery_code(
+                        "MySafeCode#99", iterations=1000
+                    ),
+                )
+            )
             assert (
                 verify_parent_and_record_uninstall(
-                    p_email,
-                    p_pwd,
-                    data_dir=data_dir,
-                    config_manager=cfg_mgr,
-                    allow_offline_recovery=True,
+                    "fake@ogk.vn",
+                    "x",
+                    data_dir=rec_dir,
+                    config_manager=rec_mgr,
+                    recovery_code="WrongCode",
                     http_post=lambda *_a, **_kw: (_ for _ in ()).throw(
                         requests.ConnectionError("offline")
                     ),
-                ).offline_recovery
-                is True
+                ).authorized
+                is False
             )
+            rec_ok = verify_parent_and_record_uninstall(
+                p_email,
+                "x",
+                data_dir=rec_dir,
+                config_manager=rec_mgr,
+                recovery_code="MySafeCode#99",
+                http_post=lambda *_a, **_kw: (_ for _ in ()).throw(
+                    requests.ConnectionError("offline")
+                ),
+            )
+            assert (
+                rec_ok.authorized is True and rec_ok.offline_recovery is True
+            )
+
+            # config.json hỏng vẫn cho gỡ nếu xác thực online thành công
+            corrupt_dir = tmp_path / "corrupt_un"
+            corrupt_dir.mkdir(parents=True, exist_ok=True)
+            (corrupt_dir / "config.json").write_text(
+                "{broken json", encoding="utf-8"
+            )
+            corrupt_res = verify_parent_and_record_uninstall(
+                p_email,
+                p_pwd,
+                data_dir=corrupt_dir,
+                server_url_override="https://testserver",
+                http_post=_post_adapter,
+                http_delete=_del_adapter,
+            )
+            assert (
+                corrupt_res.authorized is True
+                and corrupt_res.config_corrupted is True
+            )
+
+            # Kiểm tra các nhánh phụ của _is_device_not_found_403 & audit
+            assert uninstall_mod._is_device_not_found_403(_mk_resp(500)) is (
+                False
+            )
+            assert uninstall_mod._is_device_not_found_403(
+                type(
+                    "_BadJson",
+                    (),
+                    {
+                        "status_code": 403,
+                        "json": lambda _s: (_ for _ in ()).throw(
+                            ValueError("not json")
+                        ),
+                    },
+                )()
+            ) is False
+            assert uninstall_mod._verify_already_unpaired_via_audit(
+                "https://x",
+                "t",
+                "d1",
+                tls_config=TlsPinningConfig(verify_tls=False),
+                timeout_sec=1.0,
+                http_get=lambda *_a, **_kw: _mk_resp(500),
+            ) is False
+            assert uninstall_mod._verify_already_unpaired_via_audit(
+                "https://x",
+                "t",
+                "d1",
+                tls_config=TlsPinningConfig(verify_tls=False),
+                timeout_sec=1.0,
+                http_get=lambda *_a, **_kw: (_ for _ in ()).throw(
+                    requests.ConnectionError("drop")
+                ),
+            ) is False
+            assert uninstall_mod._verify_already_unpaired_via_audit(
+                "https://x",
+                "t",
+                "d1",
+                tls_config=TlsPinningConfig(verify_tls=False),
+                timeout_sec=1.0,
+                http_get=lambda *_a, **_kw: _mk_resp(200, {"items": "bad"}),
+            ) is False
+            assert uninstall_mod._verify_already_unpaired_via_audit(
+                "https://x",
+                "t",
+                "d1",
+                tls_config=TlsPinningConfig(verify_tls=False),
+                timeout_sec=1.0,
+                http_get=lambda *_a, **_kw: _mk_resp(
+                    200,
+                    {
+                        "items": [
+                            "not-dict",
+                            {"action": "OTHER"},
+                            {"action": "UNPAIR_DEVICE", "old_value": "{bad"},
+                        ]
+                    },
+                ),
+            ) is False
 
             # Live HTTPS _send_http path with Local Lab CA
             login_rate_limiter.clear()
@@ -1183,7 +1563,19 @@ def test_e2e_child_request_ws_response_and_safe_uninstall(
                         config_manager=live_mgr,
                     )
                     assert live_res.authorized is True
-                    # Direct DELETE branch in _send_http with pinned session
+                    # Direct GET & DELETE branch in _send_http with pinned sess
+                    get_live = uninstall_mod._send_http(
+                        "GET",
+                        f"https://localhost:{port}/health",
+                        tls_config=TlsPinningConfig.for_local_lab_ca(
+                            cert_info["ca_cert_path"],
+                            pinned_spki_sha256=(cert_info["ca_spki_pin"],),
+                        ),
+                        timeout_sec=5.0,
+                        http_post=None,
+                        http_delete=None,
+                    )
+                    assert get_live.status_code == 200
                     del_live = uninstall_mod._send_http(
                         "DELETE",
                         f"https://localhost:{port}/health",
@@ -1248,17 +1640,25 @@ def test_e2e_child_request_ws_response_and_safe_uninstall(
             )
             assert uninstall_mod.main(["--email", p_email]) == 1
 
-            # Verify uninstall_service.bat required commands
-            bat_text = (
+            # Verify install_service.bat & uninstall_service.bat hardened
+            inst_dir = (
                 Path(__file__).resolve().parent.parent.parent
                 / "agent"
                 / "installer"
-                / "uninstall_service.bat"
-            ).read_text(encoding="utf-8")
+            )
+            install_text = (inst_dir / "install_service.bat").read_text(
+                encoding="utf-8"
+            )
+            assert "--install-autostart --scope machine" in install_text
+            bat_text = (inst_dir / "uninstall_service.bat").read_text(
+                encoding="utf-8"
+            )
+            assert "%*" not in bat_text
             for token in (
                 "net session",
                 "agent.installer.uninstall_auth",
                 "agent.tray_app --remove-autostart",
+                "--recovery-code",
                 "sc.exe failure",
                 "sc.exe failureflag",
                 "sc.exe stop",

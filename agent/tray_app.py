@@ -33,7 +33,12 @@ from agent.ipc.pipe_client import (  # noqa: E402
     UserSessionAgentBridge,
 )
 from agent.ipc.pipe_server import DEFAULT_PIPE_NAME  # noqa: E402
-from agent.ui.dialogs import DialogPresenter  # noqa: E402
+from agent.ui.dialogs import (  # noqa: E402
+    DialogContent,
+    DialogPresenter,
+    TkUiDispatcher,
+    format_notification_dialog,
+)
 from agent.ui.transparency import TransparencyWindow  # noqa: E402
 from agent.ui.tray import SystemTrayIcon, TrayVisibilityError  # noqa: E402
 
@@ -41,7 +46,17 @@ logger = logging.getLogger("OGK-TrayApp")
 
 AUTOSTART_RUN_KEY: str = r"Software\Microsoft\Windows\CurrentVersion\Run"
 AUTOSTART_VALUE_NAME: str = "OpenGuardKidsTray"
+AUTOSTART_SCOPES: tuple[str, ...] = ("machine", "user")
 DEFAULT_POLL_INTERVAL_SEC: float = 2.0
+
+
+def resolve_tray_python_executable(python_exe: str | None = None) -> str:
+    """Ưu tiên pythonw.exe cạnh python.exe để không bật cửa sổ CMD đen."""
+    exe = python_exe or sys.executable
+    candidate = Path(exe).with_name("pythonw.exe")
+    if candidate.is_file():
+        return str(candidate)
+    return exe
 
 
 def build_child_dashboard_url(server_url: str) -> str:
@@ -61,11 +76,14 @@ def _default_winreg_loader() -> Any:
 def configure_user_autostart(
     enable: bool,
     *,
+    scope: str | None = None,
     python_exe: str | None = None,
     script_path: Path | None = None,
     winreg_loader: Callable[[], Any] | None = None,
 ) -> bool:
-    """Đăng ký hoặc gỡ khởi động cùng phiên trẻ tại HKCU\\...\\Run."""
+    """Đăng ký (HKLM/HKCU, ưu tiên pythonw.exe) hoặc gỡ autostart Tray UI."""
+    if scope is not None and scope not in AUTOSTART_SCOPES:
+        raise ValueError(f"scope must be one of {AUTOSTART_SCOPES}.")
     loader = _default_winreg_loader if winreg_loader is None else winreg_loader
     try:
         winreg = loader()
@@ -73,13 +91,18 @@ def configure_user_autostart(
         logger.warning("winreg is unavailable on this platform.")
         return False
 
-    exe = python_exe or sys.executable
+    exe = resolve_tray_python_executable(python_exe)
     target_script = (
         Path(__file__).resolve() if script_path is None else Path(script_path)
     )
     command_line = f'"{exe}" "{target_script}"'
-    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, AUTOSTART_RUN_KEY) as key:
-        if enable:
+    hives = {
+        "machine": winreg.HKEY_LOCAL_MACHINE,
+        "user": winreg.HKEY_CURRENT_USER,
+    }
+    if enable:
+        eff_scope = "machine" if scope is None else scope
+        with winreg.CreateKey(hives[eff_scope], AUTOSTART_RUN_KEY) as key:
             winreg.SetValueEx(
                 key,
                 AUTOSTART_VALUE_NAME,
@@ -87,12 +110,16 @@ def configure_user_autostart(
                 winreg.REG_SZ,
                 command_line,
             )
-            return True
-        try:
-            winreg.DeleteValue(key, AUTOSTART_VALUE_NAME)
-        except FileNotFoundError:
-            return True
         return True
+
+    target_scopes = AUTOSTART_SCOPES if scope is None else (scope,)
+    for sc in target_scopes:
+        try:
+            with winreg.CreateKey(hives[sc], AUTOSTART_RUN_KEY) as key:
+                winreg.DeleteValue(key, AUTOSTART_VALUE_NAME)
+        except (FileNotFoundError, PermissionError):
+            continue
+    return True
 
 
 class TrayAppController:
@@ -119,7 +146,13 @@ class TrayAppController:
         self._last_status: dict[str, Any] | None = None
         self._stop_event = threading.Event()
         self._poll_thread: threading.Thread | None = None
+        self._tray_ready: bool = False
         self._lock = threading.RLock()
+        self._ui_dispatcher: TkUiDispatcher | None = (
+            TkUiDispatcher()
+            if dialog_presenter is None or transparency_window is None
+            else None
+        )
 
         self._pipe_client = (
             pipe_client
@@ -129,7 +162,7 @@ class TrayAppController:
         self._dialogs = (
             dialog_presenter
             if dialog_presenter is not None
-            else DialogPresenter()
+            else DialogPresenter(ui_dispatcher=self._ui_dispatcher)
         )
         self._bridge = (
             bridge
@@ -146,6 +179,7 @@ class TrayAppController:
                 self._pipe_client,
                 self._dialogs,
                 status_provider=lambda: self._last_status,
+                ui_dispatcher=self._ui_dispatcher,
             )
         )
         self._tray = (
@@ -175,8 +209,26 @@ class TrayAppController:
         self._stop_event.set()
 
     def _handle_notification(self, notification: Mapping[str, Any]) -> None:
-        content = self._dialogs.show_notification(notification)
+        content = format_notification_dialog(notification)
+        raw_meta = notification.get("metadata")
+        meta: Mapping[str, Any] = (
+            raw_meta if isinstance(raw_meta, Mapping) else {}
+        )
+        block_type = str(meta.get("block_type", "")).strip().lower()
+        if content.kind == "block_reason" and block_type == "trang web":
+            self._tray.notify(content.title, content.format_body())
+            return
+        self._dialogs.show_content(content, wait=False)
         self._tray.notify(content.title, content.message)
+
+    def _safe_update_tray_status(
+        self,
+        status: Mapping[str, Any] | None,
+    ) -> None:
+        try:
+            self._tray.update_status(status)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Tray icon update failed: %s", exc)
 
     def poll_once(self) -> dict[str, Any] | None:
         """Thực hiện 1 lượt đồng bộ Named Pipe và cập nhật biểu tượng."""
@@ -186,7 +238,7 @@ class TrayAppController:
             logger.warning("Named Pipe poll failed: %s", exc)
             with self._lock:
                 self._last_status = None
-            self._tray.update_status(None)
+            self._safe_update_tray_status(None)
             return None
 
         raw_status = resp.get("status")
@@ -194,7 +246,7 @@ class TrayAppController:
             status_dict = dict(raw_status)
             with self._lock:
                 self._last_status = status_dict
-            self._tray.update_status(status_dict)
+            self._safe_update_tray_status(status_dict)
             return status_dict
         return self.last_status
 
@@ -204,17 +256,43 @@ class TrayAppController:
 
     def handle_request_more_time(self) -> dict[str, Any] | None:
         """Hỏi và gửi yêu cầu 'Xin thêm giờ' qua Named Pipe (NT3)."""
-        answer = self._dialogs.prompt_more_time()
-        if answer is None:
+        try:
+            answer = self._dialogs.prompt_more_time()
+            if answer is None:
+                return None
+            return self._transparency.submit_more_time(answer[0], answer[1])
+        except (ValueError, OSError) as exc:
+            self._dialogs.show_content(
+                DialogContent(
+                    title="Không thể gửi yêu cầu",
+                    message=str(exc),
+                    actor="Hệ thống OpenGuard Kids",
+                    severity="error",
+                    kind="error",
+                ),
+                wait=False,
+            )
             return None
-        return self._transparency.submit_more_time(answer[0], answer[1])
 
     def handle_report_false_block(self) -> dict[str, Any] | None:
         """Hỏi và gửi yêu cầu 'Báo chặn nhầm' qua Named Pipe (NT3)."""
-        answer = self._dialogs.prompt_false_block()
-        if answer is None:
+        try:
+            answer = self._dialogs.prompt_false_block()
+            if answer is None:
+                return None
+            return self._transparency.submit_false_block(answer[0], answer[1])
+        except (ValueError, OSError) as exc:
+            self._dialogs.show_content(
+                DialogContent(
+                    title="Không thể gửi báo chặn nhầm",
+                    message=str(exc),
+                    actor="Hệ thống OpenGuard Kids",
+                    severity="error",
+                    kind="error",
+                ),
+                wait=False,
+            )
             return None
-        return self._transparency.submit_false_block(answer[0], answer[1])
 
     def open_child_dashboard(self) -> str:
         """Mở giao diện Web Dashboard xem báo cáo & nhật ký (NT5)."""
@@ -227,25 +305,40 @@ class TrayAppController:
     def _poll_loop(self, max_polls: int | None = None) -> None:
         count = 0
         while not self._stop_event.is_set():
-            self.poll_once()
+            try:
+                self.poll_once()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Unexpected tray poll error: %s", exc)
+            if self._tray_ready and not self._tray.is_visible():
+                self._on_visibility_failed(
+                    TrayVisibilityError(
+                        "Biểu tượng khay hệ thống không còn hiển thị (F5)."
+                    )
+                )
+                self._tray.stop()
+                break
             count += 1
             if max_polls is not None and count >= max_polls:
                 break
             self._stop_event.wait(self._poll_interval_sec)
 
     def stop(self) -> None:
-        """Dừng vòng lặp đồng bộ và biểu tượng khay hệ thống."""
+        """Dừng vòng lặp đồng bộ, biểu tượng khay và luồng Tkinter."""
         self._stop_event.set()
+        self._tray_ready = False
         self._tray.stop()
         with self._lock:
             thread = self._poll_thread
             self._poll_thread = None
         if thread is not None and thread.is_alive():
             thread.join(timeout=3.0)
+        if self._ui_dispatcher is not None:
+            self._ui_dispatcher.stop()
 
     def run(self, *, max_polls: int | None = None) -> int:
-        """Chạy đồng bộ Pipe nền + biểu tượng Tray trên luồng chính."""
+        """Chạy biểu tượng Tray; chỉ khởi chạy luồng poll khi icon sẵn sàng."""
         self._stop_event.clear()
+        self._tray_ready = False
         initial_status = self.poll_once()
         poll_thread = threading.Thread(
             target=self._poll_loop,
@@ -253,19 +346,29 @@ class TrayAppController:
             name="OGK-TrayPoll",
             daemon=True,
         )
-        with self._lock:
-            self._poll_thread = poll_thread
-        poll_thread.start()
+
+        def _start_poll() -> None:
+            self._tray_ready = True
+            with self._lock:
+                self._poll_thread = poll_thread
+            poll_thread.start()
+
         try:
-            self._tray.run(startup_status=initial_status)
+            self._tray.run(
+                startup_status=initial_status,
+                on_ready=_start_poll,
+            )
             return 0
         except TrayVisibilityError:
             self._stop_event.set()
             return 1
         finally:
             self._stop_event.set()
+            self._tray_ready = False
             if poll_thread.is_alive():
                 poll_thread.join(timeout=3.0)
+            if self._ui_dispatcher is not None:
+                self._ui_dispatcher.stop()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -292,19 +395,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--install-autostart",
         action="store_true",
-        help="Đăng ký Tray UI tự chạy khi trẻ đăng nhập (HKCU Run)",
+        help="Đăng ký Tray UI tự chạy khi người dùng đăng nhập",
     )
     parser.add_argument(
         "--remove-autostart",
         action="store_true",
-        help="Gỡ đăng ký tự chạy của Tray UI khỏi HKCU Run",
+        help="Gỡ đăng ký tự chạy của Tray UI khỏi HKLM/HKCU Run",
+    )
+    parser.add_argument(
+        "--scope",
+        choices=AUTOSTART_SCOPES,
+        default=None,
+        help="Phạm vi Registry Run: machine (HKLM) hoặc user (HKCU)",
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     if args.install_autostart:
-        return 0 if configure_user_autostart(True) else 1
+        return 0 if configure_user_autostart(True, scope=args.scope) else 1
     if args.remove_autostart:
-        return 0 if configure_user_autostart(False) else 1
+        return 0 if configure_user_autostart(False, scope=args.scope) else 1
 
     controller = TrayAppController(
         pipe_name=args.pipe_name,

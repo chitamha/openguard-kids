@@ -36,7 +36,7 @@ if exist "%REPO_ROOT%\.venv\Scripts\python.exe" (
     set "PYTHON_EXE=%REPO_ROOT%\.venv\Scripts\python.exe"
 )
 
-echo [1/5] Tao va khoa quyen thu muc du lieu Windows ACL truoc khi ghi cau hinh...
+echo [1/6] Tao va khoa quyen thu muc du lieu Windows ACL truoc khi ghi cau hinh...
 if not exist "%DATA_DIR%" mkdir "%DATA_DIR%"
 icacls "%DATA_DIR%" /inheritance:r /remove:g "*S-1-5-32-545" "*S-1-5-11" "*S-1-1-0" /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" >nul
 if %errorlevel% neq 0 (
@@ -51,7 +51,7 @@ if exist "%DATA_DIR%\*" (
     )
 )
 
-echo [2/5] Thiet lap bien moi truong OGK_SERVER_URL=%TARGET_URL% va luu config...
+echo [2/6] Thiet lap bien moi truong OGK_SERVER_URL=%TARGET_URL% va luu config...
 setx OGK_SERVER_URL "%TARGET_URL%" /M >nul
 if %errorlevel% neq 0 (
     echo [CANH BAO] Khong the ghi bien he thong OGK_SERVER_URL qua setx.
@@ -66,7 +66,7 @@ if %CFG_ERR% neq 0 (
     exit /b 1
 )
 
-echo [3/5] Dang ky Windows Service "%SERVICE_NAME%" bang %PYTHON_EXE%...
+echo [3/6] Dang ky Windows Service "%SERVICE_NAME%" bang %PYTHON_EXE%...
 sc.exe query "%SERVICE_NAME%" >nul 2>&1
 if %errorlevel% neq 0 goto wait_stop_done
 sc.exe stop "%SERVICE_NAME%" >nul 2>&1
@@ -104,7 +104,7 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
-echo [4/5] Cau hinh chinh sach tu phuc hoi SCM Recovery Options (M5)...
+echo [4/6] Cau hinh chinh sach tu phuc hoi SCM Recovery Options (M5)...
 sc.exe failure "%SERVICE_NAME%" reset= 86400 actions= restart/5000/restart/5000/restart/10000 >nul
 if %errorlevel% neq 0 (
     echo [LOI] Cau hinh sc.exe failure that bai!
@@ -116,7 +116,17 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
-echo [5/5] Khoi dong dich vu %SERVICE_NAME%...
+echo [5/6] Dang ky tu khoi dong Tray UI (HKLM Run, pythonw.exe)...
+pushd "%REPO_ROOT%"
+"%PYTHON_EXE%" -m agent.tray_app --install-autostart --scope machine
+set "TRAY_ERR=%errorlevel%"
+popd
+if %TRAY_ERR% neq 0 (
+    echo [LOI] Khong the dang ky tu khoi dong Tray UI tai HKLM Run!
+    exit /b 1
+)
+
+echo [6/6] Khoi dong dich vu %SERVICE_NAME%...
 sc.exe start "%SERVICE_NAME%"
 if %errorlevel% neq 0 (
     echo [LOI] Khong the khoi dong dich vu %SERVICE_NAME%!

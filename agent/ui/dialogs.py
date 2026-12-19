@@ -14,6 +14,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 import importlib
 import logging
+import queue
+import threading
 from typing import Any, Callable, Mapping
 
 from agent.storage.local_cache import sanitize_subject_for_request
@@ -59,6 +61,23 @@ def format_remaining_text(seconds: float | None) -> str:
     return f"{minutes} phút"
 
 
+def compute_effective_remaining(
+    status: Mapping[str, Any] | None,
+) -> tuple[float | None, bool]:
+    """Lấy thời gian còn lại ngắn nhất giữa hạn mức ngày và giờ giới nghiêm."""
+    if not status:
+        return None, False
+    raw_quota = status.get("remaining_seconds")
+    raw_curfew = status.get("curfew_remaining_seconds")
+    quota_sec = float(raw_quota) if raw_quota is not None else None
+    curfew_sec = float(raw_curfew) if raw_curfew is not None else None
+    if curfew_sec is not None and (
+        quota_sec is None or curfew_sec <= quota_sec
+    ):
+        return curfew_sec, True
+    return quota_sec, False
+
+
 def format_notification_dialog(
     notification: Mapping[str, Any],
 ) -> DialogContent:
@@ -83,7 +102,11 @@ def format_notification_dialog(
         grace = meta.get("grace_remaining_sec")
         title = raw_title or "Thời gian ân hạn 60 giây"
         body = raw_message or "Máy tính sắp khóa theo lịch/hạn mức."
-        if grace is not None and kind == "grace_started":
+        if (
+            grace is not None
+            and kind == "grace_started"
+            and "giây" not in body.lower()
+        ):
             body = f"{body}\nEm còn {int(float(grace))} giây để lưu bài."
         return DialogContent(title, body, actor, "warning", kind)
 
@@ -166,6 +189,138 @@ def _default_tk_loader() -> tuple[Any, Any, Any]:
     return tk_mod, messagebox_mod, simpledialog_mod
 
 
+_UI_STOP_SENTINEL = object()
+_UiTaskFn = Callable[[Any, Any, Any, Any], Any]
+
+
+class TkUiDispatcher:
+    """Điều phối 1 luồng Tkinter & 1 tk.Tk() ẩn duy nhất cho toàn bộ UI."""
+
+    def __init__(
+        self,
+        *,
+        tk_loader: Callable[[], tuple[Any, Any, Any]] | None = None,
+        poll_ms: int = 50,
+    ) -> None:
+        """Khởi tạo bộ điều phối luồng UI kèm hàng đợi không chặn."""
+        self._tk_loader = (
+            _default_tk_loader if tk_loader is None else tk_loader
+        )
+        self._poll_ms = max(10, int(poll_ms))
+        self._queue: queue.Queue[Any] = queue.Queue()
+        self._lock = threading.RLock()
+        self._thread: threading.Thread | None = None
+        self._ready = threading.Event()
+        self._init_error: BaseException | None = None
+        self._tk_bundle: tuple[Any, Any, Any] | None = None
+        self._root: Any = None
+
+    def _run_loop(self) -> None:
+        try:
+            bundle = self._tk_loader()
+            tk_mod = bundle[0]
+            root = tk_mod.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            self._tk_bundle = bundle
+            self._root = root
+        except BaseException as exc:  # noqa: BLE001
+            self._init_error = exc
+            self._ready.set()
+            return
+
+        self._ready.set()
+
+        def _drain() -> None:
+            stopped = False
+            while True:
+                try:
+                    item = self._queue.get_nowait()
+                except queue.Empty:
+                    break
+                if item is _UI_STOP_SENTINEL:
+                    stopped = True
+                    break
+                fn, done_evt, box = item
+                try:
+                    box["value"] = fn(*bundle, root)
+                except BaseException as exc:  # noqa: BLE001
+                    box["error"] = exc
+                finally:
+                    if done_evt is not None:
+                        done_evt.set()
+            if stopped:
+                root.destroy()
+                return
+            root.after(self._poll_ms, _drain)
+
+        root.after(self._poll_ms, _drain)
+        try:
+            root.mainloop()
+        finally:
+            with self._lock:
+                self._root = None
+                self._tk_bundle = None
+                self._thread = None
+
+    def _ensure_started(self) -> None:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                thread = self._thread
+            else:
+                self._ready.clear()
+                self._init_error = None
+                thread = threading.Thread(
+                    target=self._run_loop,
+                    name="OGK-TkUI",
+                    daemon=True,
+                )
+                self._thread = thread
+                thread.start()
+        self._ready.wait(timeout=5.0)
+        if self._init_error is not None:
+            raise RuntimeError(
+                f"Không thể khởi tạo giao diện Tkinter: {self._init_error}"
+            ) from self._init_error
+
+    def submit(
+        self,
+        fn: _UiTaskFn,
+        *,
+        wait: bool = True,
+    ) -> Any:
+        """Thực thi tác vụ GUI trên luồng Tkinter duy nhất (an toàn lồng)."""
+        with self._lock:
+            current_is_ui = (
+                self._thread is not None
+                and threading.current_thread() is self._thread
+            )
+            bundle = self._tk_bundle
+            root = self._root
+        if current_is_ui and bundle is not None and root is not None:
+            return fn(*bundle, root)
+
+        self._ensure_started()
+        done_evt = threading.Event() if wait else None
+        box: dict[str, Any] = {}
+        self._queue.put((fn, done_evt, box))
+        if done_evt is None:
+            return None
+        done_evt.wait()
+        if "error" in box:
+            raise box["error"]
+        return box.get("value")
+
+    def stop(self, timeout_sec: float = 2.0) -> None:
+        """Dừng luồng Tkinter và giải phóng cửa sổ gốc ẩn."""
+        with self._lock:
+            thread = self._thread
+        if thread is None or not thread.is_alive():
+            return
+        self._queue.put(_UI_STOP_SENTINEL)
+        thread.join(timeout=timeout_sec)
+
+
 class DialogPresenter:
     """Bộ hiển thị popup thông báo và hộp thoại gửi yêu cầu NT3."""
 
@@ -178,21 +333,39 @@ class DialogPresenter:
         prompt_false_block_fn: Callable[[], tuple[str, str] | None]
         | None = None,
         tk_loader: Callable[[], tuple[Any, Any, Any]] | None = None,
+        ui_dispatcher: TkUiDispatcher | None = None,
     ) -> None:
-        """Khởi tạo presenter với callback tùy chọn hoặc Tkinter thật."""
+        """Khởi tạo presenter với callback tùy chọn hoặc 1 luồng Tkinter."""
         self._show_message_fn = show_message_fn
         self._prompt_more_time_fn = prompt_more_time_fn
         self._prompt_false_block_fn = prompt_false_block_fn
         self._tk_loader = (
             _default_tk_loader if tk_loader is None else tk_loader
         )
+        self._owns_dispatcher = ui_dispatcher is None
+        self._ui_dispatcher = (
+            TkUiDispatcher(tk_loader=self._tk_loader)
+            if ui_dispatcher is None
+            else ui_dispatcher
+        )
 
-    def _display_via_tk(self, content: DialogContent) -> None:
-        tk_mod, messagebox_mod, _simpledialog_mod = self._tk_loader()
-        root = tk_mod.Tk()
-        try:
-            root.withdraw()
-            root.attributes("-topmost", True)
+    def close(self) -> None:
+        """Dừng luồng Tkinter nội bộ nếu presenter tự khởi tạo."""
+        if self._owns_dispatcher:
+            self._ui_dispatcher.stop()
+
+    def _display_via_tk(
+        self,
+        content: DialogContent,
+        *,
+        wait: bool = True,
+    ) -> None:
+        def _show(
+            _tk_mod: Any,
+            messagebox_mod: Any,
+            _simpledialog_mod: Any,
+            root: Any,
+        ) -> None:
             body = content.format_body()
             if content.severity == "error":
                 messagebox_mod.showerror(content.title, body, parent=root)
@@ -200,16 +373,21 @@ class DialogPresenter:
                 messagebox_mod.showwarning(content.title, body, parent=root)
             else:
                 messagebox_mod.showinfo(content.title, body, parent=root)
-        finally:
-            root.destroy()
 
-    def show_content(self, content: DialogContent) -> bool:
+        self._ui_dispatcher.submit(_show, wait=wait)
+
+    def show_content(
+        self,
+        content: DialogContent,
+        *,
+        wait: bool = True,
+    ) -> bool:
         """Hiển thị DialogContent; fallback ghi log nếu không có GUI."""
         if self._show_message_fn is not None:
             self._show_message_fn(content)
             return True
         try:
-            self._display_via_tk(content)
+            self._display_via_tk(content, wait=wait)
             return True
         except Exception as exc:  # noqa: BLE001
             logger.warning(
@@ -223,21 +401,25 @@ class DialogPresenter:
     def show_notification(
         self,
         notification: Mapping[str, Any],
+        *,
+        wait: bool = True,
     ) -> DialogContent:
         """Định dạng và hiển thị một thông báo IPC từ Windows Service."""
         content = format_notification_dialog(notification)
-        self.show_content(content)
+        self.show_content(content, wait=wait)
         return content
 
     def prompt_more_time(self) -> tuple[int, str] | None:
         """Hỏi số phút (1..180) và lý do cho yêu cầu 'Xin thêm giờ'."""
         if self._prompt_more_time_fn is not None:
             return self._prompt_more_time_fn()
-        tk_mod, _messagebox_mod, simpledialog_mod = self._tk_loader()
-        root = tk_mod.Tk()
-        try:
-            root.withdraw()
-            root.attributes("-topmost", True)
+
+        def _ask(
+            _tk_mod: Any,
+            _messagebox_mod: Any,
+            simpledialog_mod: Any,
+            root: Any,
+        ) -> tuple[Any, Any] | None:
             raw_minutes = simpledialog_mod.askinteger(
                 "Xin thêm giờ",
                 "Em muốn xin thêm bao nhiêu phút (1 - 180)?",
@@ -255,19 +437,24 @@ class DialogPresenter:
             )
             if raw_reason is None:
                 return None
-        finally:
-            root.destroy()
-        return validate_more_time_input(raw_minutes, raw_reason)
+            return raw_minutes, raw_reason
+
+        result = self._ui_dispatcher.submit(_ask, wait=True)
+        if result is None:
+            return None
+        return validate_more_time_input(result[0], result[1])
 
     def prompt_false_block(self) -> tuple[str, str] | None:
         """Hỏi tên trang web/ứng dụng và lý do 'Báo chặn nhầm'."""
         if self._prompt_false_block_fn is not None:
             return self._prompt_false_block_fn()
-        tk_mod, _messagebox_mod, simpledialog_mod = self._tk_loader()
-        root = tk_mod.Tk()
-        try:
-            root.withdraw()
-            root.attributes("-topmost", True)
+
+        def _ask(
+            _tk_mod: Any,
+            _messagebox_mod: Any,
+            simpledialog_mod: Any,
+            root: Any,
+        ) -> tuple[Any, Any] | None:
             raw_subject = simpledialog_mod.askstring(
                 "Báo chặn nhầm",
                 (
@@ -285,6 +472,9 @@ class DialogPresenter:
             )
             if raw_reason is None:
                 return None
-        finally:
-            root.destroy()
-        return validate_false_block_input(raw_subject, raw_reason)
+            return raw_subject, raw_reason
+
+        result = self._ui_dispatcher.submit(_ask, wait=True)
+        if result is None:
+            return None
+        return validate_false_block_input(result[0], result[1])

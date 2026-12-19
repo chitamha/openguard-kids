@@ -17,6 +17,7 @@ import json
 import math
 import os
 from pathlib import Path, PureWindowsPath
+import re
 import sqlite3
 import threading
 from typing import Any, Mapping
@@ -24,6 +25,18 @@ import urllib.parse
 import uuid
 
 DEFAULT_SCHEDULE_MATRIX: str = "1" * 336
+MAX_SUBJECT_LENGTH: int = 255
+_FORBIDDEN_SUBJECT_CHARS: frozenset[str] = frozenset(
+    ("/", "\\", "?", "&", "=", "#", "@", ":")
+)
+_FQDN_PATTERN = re.compile(
+    r"^(?=.{1,253}$)(?!-)[A-Za-z0-9-]{1,63}(?<!-)"
+    r"(\.[A-Za-z0-9-]{1,63})+$"
+)
+_BINARY_NAME_PATTERN = re.compile(
+    r"^[\w(\[][\w.+()\[\]~!$',%-]{0,254}$",
+    re.UNICODE,
+)
 
 FORBIDDEN_EVENT_FIELDS: frozenset[str] = frozenset(
     {
@@ -88,7 +101,7 @@ def validate_nt2_subject(
     *,
     allow_app_name: bool = True,
 ) -> str:
-    """Kiểm tra subject tuân thủ NT2 (chỉ FQDN hoặc tên tệp thực thi)."""
+    """Kiểm tra subject tuân thủ NT2 (khớp quy tắc FQDN/binary Server)."""
     cleaned = subject.strip()
     if not cleaned:
         raise ValueError("NT2 violation: subject must not be empty.")
@@ -105,9 +118,31 @@ def validate_nt2_subject(
             "control characters."
         )
 
-    if not allow_app_name and "." not in cleaned:
+    if len(cleaned) > MAX_SUBJECT_LENGTH:
         raise ValueError(
-            "NT2 violation: domain subject must be a valid FQDN."
+            f"NT2 violation: subject exceeds {MAX_SUBJECT_LENGTH} characters."
+        )
+    if ".." in cleaned or any(
+        ch in _FORBIDDEN_SUBJECT_CHARS for ch in cleaned
+    ):
+        raise ValueError(
+            "NT2 violation: subject contains forbidden characters."
+        )
+
+    candidate = cleaned[2:] if cleaned.startswith("*.") else cleaned
+    if not allow_app_name:
+        if "." not in candidate or _FQDN_PATTERN.match(candidate) is None:
+            raise ValueError(
+                "NT2 violation: domain subject must be a valid FQDN."
+            )
+        return cleaned
+
+    if (
+        _FQDN_PATTERN.match(candidate) is None
+        and _BINARY_NAME_PATTERN.match(cleaned) is None
+    ):
+        raise ValueError(
+            "NT2 violation: subject must be a valid FQDN or executable name."
         )
     return cleaned
 
@@ -143,6 +178,17 @@ def sanitize_subject_for_request(raw_subject: str) -> str:
     if "\\" in cleaned:
         basename = PureWindowsPath(cleaned).name
         return normalize_app_subject(basename)
+
+    if ":" in cleaned and "@" not in cleaned:
+        parsed_hp = urllib.parse.urlsplit(f"http://{cleaned}")
+        try:
+            port = parsed_hp.port
+        except ValueError:
+            port = None
+        if parsed_hp.hostname and port is not None:
+            return validate_nt2_subject(
+                parsed_hp.hostname.lower(), allow_app_name=False
+            )
 
     if cleaned.lower().endswith(".exe"):
         return normalize_app_subject(cleaned)

@@ -18,6 +18,8 @@ import binascii
 import ctypes
 from dataclasses import dataclass
 from datetime import timedelta, timezone
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -71,6 +73,12 @@ AESGCM_DPAPI_PREFIX: str = "aesgcm_dpapi:"
 AESGCM_ENV_PREFIX: str = "aesgcm_env:"
 _AES_KEY_BYTES: int = 32
 _AES_NONCE_BYTES: int = 12
+_AES_TAG_BYTES: int = 16
+_MAX_WRAPPED_DEK_BYTES: int = 0xFFFF
+RECOVERY_HASH_PREFIX: str = "pbkdf2_sha256$"
+_RECOVERY_PBKDF2_ITERATIONS: int = 200_000
+_RECOVERY_SALT_BYTES: int = 16
+_MIN_RECOVERY_CODE_LENGTH: int = 8
 _SECONDS_PER_DAY: float = 86_400.0
 _HEX_CHARS: frozenset[str] = frozenset("0123456789abcdef")
 _TRUE_STRINGS: frozenset[str] = frozenset({"1", "true", "yes", "on"})
@@ -134,6 +142,15 @@ def _bytes_to_blob(data: bytes) -> tuple[DATA_BLOB, Any]:
     return blob, buf
 
 
+def _format_dpapi_error(op_name: str, dll: Any) -> str:
+    """Đính kèm mã lỗi Win32 GetLastError khi gọi DPAPI thất bại."""
+    get_err = getattr(getattr(dll, "kernel32", None), "GetLastError", None)
+    code = int(get_err()) if callable(get_err) else 0
+    if code != 0:
+        return f"Win32 {op_name} failed (winerror={code})."
+    return f"Win32 {op_name} failed."
+
+
 def dpapi_protect(
     plaintext: bytes,
     *,
@@ -164,7 +181,7 @@ def dpapi_protect(
         )
     )
     if ok == 0:
-        raise OSError("Win32 CryptProtectData failed.")
+        raise OSError(_format_dpapi_error("CryptProtectData", dll))
 
     try:
         protected = ctypes.string_at(out_blob.pbData, out_blob.cbData)
@@ -199,7 +216,7 @@ def dpapi_unprotect(
         )
     )
     if ok == 0:
-        raise OSError("Win32 CryptUnprotectData failed.")
+        raise OSError(_format_dpapi_error("CryptUnprotectData", dll))
 
     try:
         plaintext = ctypes.string_at(out_blob.pbData, out_blob.cbData)
@@ -207,6 +224,68 @@ def dpapi_unprotect(
         if out_blob.pbData:
             dll.kernel32.LocalFree(out_blob.pbData)
     return plaintext
+
+
+def hash_uninstall_recovery_code(
+    raw_code: str,
+    *,
+    iterations: int = _RECOVERY_PBKDF2_ITERATIONS,
+) -> str:
+    """Băm mã khôi phục gỡ cài đặt offline bằng PBKDF2-HMAC-SHA256."""
+    cleaned = raw_code.strip()
+    if len(cleaned) < _MIN_RECOVERY_CODE_LENGTH:
+        raise ValueError(
+            "Recovery code must be at least "
+            f"{_MIN_RECOVERY_CODE_LENGTH} characters."
+        )
+    if iterations < 1:
+        raise ValueError("PBKDF2 iterations must be >= 1.")
+    salt = os.urandom(_RECOVERY_SALT_BYTES)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256",
+        cleaned.encode("utf-8"),
+        salt,
+        int(iterations),
+    )
+    salt_b64 = base64.b64encode(salt).decode("ascii")
+    digest_b64 = base64.b64encode(digest).decode("ascii")
+    return f"{RECOVERY_HASH_PREFIX}{int(iterations)}${salt_b64}${digest_b64}"
+
+
+def verify_uninstall_recovery_code(
+    raw_code: str,
+    stored_hash: str | None,
+) -> bool:
+    """Kiểm tra constant-time mã khôi phục gỡ cài đặt offline."""
+    cleaned = raw_code.strip()
+    if not cleaned or not stored_hash:
+        return False
+    parts = stored_hash.strip().split("$")
+    if len(parts) != 4 or f"{parts[0]}$" != RECOVERY_HASH_PREFIX:
+        return False
+    try:
+        iterations = int(parts[1])
+        salt = base64.b64decode(parts[2].encode("ascii"), validate=True)
+        expected = base64.b64decode(parts[3].encode("ascii"), validate=True)
+    except (binascii.Error, ValueError, UnicodeEncodeError):
+        return False
+    if iterations < 1 or not salt or not expected:
+        return False
+    actual = hashlib.pbkdf2_hmac(
+        "sha256",
+        cleaned.encode("utf-8"),
+        salt,
+        iterations,
+    )
+    return hmac.compare_digest(actual, expected)
+
+
+def _b64decode_strict(raw_b64: str, label: str) -> bytes:
+    """Giải mã Base64 nghiêm ngặt (từ chối ký tự rác ngoài bảng Base64)."""
+    try:
+        return base64.b64decode(raw_b64.encode("ascii"), validate=True)
+    except (binascii.Error, ValueError, UnicodeEncodeError) as exc:
+        raise ValueError(f"Invalid base64 encoding for {label}.") from exc
 
 
 def _coerce_int_option(raw: Any, field_name: str) -> int:
@@ -361,11 +440,12 @@ class AgentConfig:
     ca_bundle_path: str | None = None
     tls_pin_mode: str = DEFAULT_TLS_PIN_MODE
     verify_tls: bool = True
+    uninstall_recovery_hash: str | None = None
 
     def __post_init__(self) -> None:
         """Chuẩn hóa URL máy chủ, fail_mode, offline_max_days và TLS pin."""
         self.server_url = normalize_server_url(self.server_url)
-        mode = self.fail_mode.strip().lower()
+        mode = self.fail_mode.strip().lower().replace("-", "_")
         if mode not in VALID_FAIL_MODES:
             raise ValueError(
                 f"fail_mode must be one of {VALID_FAIL_MODES}."
@@ -403,6 +483,9 @@ class AgentConfig:
             )
         self.tls_pin_mode = pin_mode
         self.verify_tls = _coerce_bool_option(self.verify_tls, "verify_tls")
+        if self.uninstall_recovery_hash is not None:
+            cleaned_rec = self.uninstall_recovery_hash.strip()
+            self.uninstall_recovery_hash = cleaned_rec or None
 
     @property
     def policy_timezone(self) -> timezone:
@@ -489,6 +572,8 @@ class AgentConfigManager:
         protect_fn: Callable[[bytes], bytes] | None = None,
         unprotect_fn: Callable[[bytes], bytes] | None = None,
         env: Mapping[str, str] | None = None,
+        allow_legacy_plaintext: bool = False,
+        acl_applier: Callable[[str | Path], Any] | None = None,
     ) -> None:
         """Khởi tạo trình quản lý cấu hình với file đích và hàm DPAPI."""
         self._config_path: Path = (
@@ -503,6 +588,8 @@ class AgentConfigManager:
             dpapi_unprotect if unprotect_fn is None else unprotect_fn
         )
         self._env: Mapping[str, str] = os.environ if env is None else env
+        self._allow_legacy_plaintext = bool(allow_legacy_plaintext)
+        self._acl_applier = acl_applier
         self._lock = threading.RLock()
 
     @property
@@ -534,6 +621,8 @@ class AgentConfigManager:
         dek = os.urandom(_AES_KEY_BYTES)
         cipher = AESGCM(dek).encrypt(nonce, plaintext, aad)
         wrapped_dek = self._protect_fn(dek)
+        if not 0 < len(wrapped_dek) <= _MAX_WRAPPED_DEK_BYTES:
+            raise ValueError("Invalid DPAPI wrapped DEK length.")
         envelope = (
             struct.pack(">H", len(wrapped_dek)) + wrapped_dek + nonce + cipher
         )
@@ -546,7 +635,7 @@ class AgentConfigManager:
         *,
         field_name: str = "",
     ) -> str | None:
-        """Giải mã aesgcm_dpapi:/aesgcm_env:/dpapi: hoặc trả plaintext cũ."""
+        """Giải mã aesgcm_dpapi:/aesgcm_env:/dpapi:; chặn plaintext cũ."""
         if stored_value is None:
             return None
         text = str(stored_value)
@@ -556,11 +645,11 @@ class AgentConfigManager:
 
         if text.startswith(AESGCM_DPAPI_PREFIX):
             raw_b64 = text[len(AESGCM_DPAPI_PREFIX):]
-            envelope = base64.b64decode(raw_b64.encode("ascii"))
+            envelope = _b64decode_strict(raw_b64, "aesgcm_dpapi secret")
             if len(envelope) < 2:
                 raise ValueError("Corrupted aesgcm_dpapi envelope header.")
             (wrap_len,) = struct.unpack(">H", envelope[:2])
-            min_len = 2 + wrap_len + _AES_NONCE_BYTES + 1
+            min_len = 2 + wrap_len + _AES_NONCE_BYTES + _AES_TAG_BYTES
             if wrap_len == 0 or len(envelope) < min_len:
                 raise ValueError("Corrupted aesgcm_dpapi envelope payload.")
             wrapped_dek = envelope[2:2 + wrap_len]
@@ -585,8 +674,8 @@ class AgentConfigManager:
                 )
             key = _parse_master_key(raw_key)
             raw_b64 = text[len(AESGCM_ENV_PREFIX):]
-            blob = base64.b64decode(raw_b64.encode("ascii"))
-            if len(blob) <= _AES_NONCE_BYTES:
+            blob = _b64decode_strict(raw_b64, "aesgcm_env secret")
+            if len(blob) < _AES_NONCE_BYTES + _AES_TAG_BYTES:
                 raise ValueError("Corrupted aesgcm_env payload.")
             try:
                 plain = AESGCM(key).decrypt(
@@ -600,13 +689,18 @@ class AgentConfigManager:
 
         if text.startswith(DPAPI_PREFIX):
             raw_b64 = text[len(DPAPI_PREFIX):]
-            cipher = base64.b64decode(raw_b64.encode("ascii"))
+            cipher = _b64decode_strict(raw_b64, "dpapi secret")
             return self._unprotect_fn(cipher).decode("utf-8")
 
+        label = field_name or "secret"
+        if not self._allow_legacy_plaintext:
+            raise ValueError(
+                f"Unencrypted legacy secret rejected for '{label}'."
+            )
         logger.warning(
             "Loaded unencrypted legacy secret for '%s'; call save() to "
             "upgrade to AES-GCM.",
-            field_name or "secret",
+            label,
         )
         return text
 
@@ -730,6 +824,10 @@ class AgentConfigManager:
             ca_bundle_path=ca_bundle_path,
             tls_pin_mode=tls_pin_mode,
             verify_tls=verify_tls,
+            uninstall_recovery_hash=self._decrypt_secret(
+                data.get("uninstall_recovery_hash"),
+                field_name="uninstall_recovery_hash",
+            ),
         )
 
     def load(self, *, apply_env: bool = True) -> AgentConfig:
@@ -761,12 +859,19 @@ class AgentConfigManager:
             "ca_bundle_path": config.ca_bundle_path,
             "tls_pin_mode": config.tls_pin_mode,
             "verify_tls": config.verify_tls,
+            "uninstall_recovery_hash": self._encrypt_secret(
+                config.uninstall_recovery_hash,
+                field_name="uninstall_recovery_hash",
+            ),
         }
         serialized = json.dumps(payload, indent=2, ensure_ascii=False)
         with self._lock:
+            if self._acl_applier is not None:
+                self._acl_applier(self._config_path.parent)
             self._config_path.parent.mkdir(parents=True, exist_ok=True)
             tmp_path = self._config_path.with_suffix(".json.tmp")
             tmp_path.write_text(serialized, encoding="utf-8")
+            os.chmod(tmp_path, 0o600)
             os.replace(tmp_path, self._config_path)
         return self._config_path
 
