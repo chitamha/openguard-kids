@@ -65,7 +65,7 @@ def build_child_dashboard_url(server_url: str) -> str:
     parsed = urllib.parse.urlsplit(cleaned)
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
         raise ValueError("server_url must be a valid http:// or https:// URL.")
-    return f"{cleaned}/dashboard"
+    return f"{cleaned}/dashboard/child-view"
 
 
 def _default_winreg_loader() -> Any:
@@ -147,6 +147,7 @@ class TrayAppController:
         self._stop_event = threading.Event()
         self._poll_thread: threading.Thread | None = None
         self._tray_ready: bool = False
+        self._visibility_failed: bool = False
         self._lock = threading.RLock()
         self._ui_dispatcher: TkUiDispatcher | None = (
             TkUiDispatcher()
@@ -187,12 +188,37 @@ class TrayAppController:
             if tray_icon is not None
             else SystemTrayIcon(
                 on_open_transparency=self.open_transparency,
-                on_request_more_time=self.handle_request_more_time,
-                on_report_false_block=self.handle_report_false_block,
+                on_request_more_time=lambda: self._dispatch_menu_action(
+                    "more-time", self.handle_request_more_time
+                ),
+                on_report_false_block=lambda: self._dispatch_menu_action(
+                    "false-block", self.handle_report_false_block
+                ),
                 on_open_child_dashboard=self.open_child_dashboard,
                 on_visibility_failed=self._on_visibility_failed,
             )
         )
+
+    def _dispatch_menu_action(
+        self,
+        name: str,
+        fn: Callable[[], Any],
+    ) -> threading.Thread:
+        """Tách callback menu khay sang luồng phụ tránh đơ pystray Win32."""
+
+        def _runner() -> None:
+            try:
+                fn()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Tray menu action '%s' failed: %s", name, exc)
+
+        thread = threading.Thread(
+            target=_runner,
+            name=f"OGK-TrayMenu-{name}",
+            daemon=True,
+        )
+        thread.start()
+        return thread
 
     @property
     def last_status(self) -> dict[str, Any] | None:
@@ -206,6 +232,7 @@ class TrayAppController:
 
     def _on_visibility_failed(self, exc: Exception) -> None:
         logger.error("Tray visibility check failed (F5 fail-safe): %s", exc)
+        self._visibility_failed = True
         self._stop_event.set()
 
     def _handle_notification(self, notification: Mapping[str, Any]) -> None:
@@ -216,7 +243,8 @@ class TrayAppController:
         )
         block_type = str(meta.get("block_type", "")).strip().lower()
         if content.kind == "block_reason" and block_type == "trang web":
-            self._tray.notify(content.title, content.format_body())
+            if not self._tray.notify(content.title, content.format_body()):
+                self._dialogs.show_content(content, wait=False)
             return
         self._dialogs.show_content(content, wait=False)
         self._tray.notify(content.title, content.message)
@@ -339,6 +367,7 @@ class TrayAppController:
         """Chạy biểu tượng Tray; chỉ khởi chạy luồng poll khi icon sẵn sàng."""
         self._stop_event.clear()
         self._tray_ready = False
+        self._visibility_failed = False
         initial_status = self.poll_once()
         poll_thread = threading.Thread(
             target=self._poll_loop,
@@ -358,8 +387,9 @@ class TrayAppController:
                 startup_status=initial_status,
                 on_ready=_start_poll,
             )
-            return 0
+            return 1 if self._visibility_failed else 0
         except TrayVisibilityError:
+            self._visibility_failed = True
             self._stop_event.set()
             return 1
         finally:

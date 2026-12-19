@@ -33,6 +33,17 @@ STARTUP_NOTICE_TITLE: str = "OpenGuard Kids đang hoạt động"
 STARTUP_NOTICE_MESSAGE: str = (
     "Ứng dụng đang đồng hành cùng em. Bấm biểu tượng để xem thời gian còn lại."
 )
+MAX_WIN32_NOTIFY_TITLE_LEN: int = 63
+MAX_WIN32_NOTIFY_MESSAGE_LEN: int = 255
+
+
+def _truncate_win32_text(text: str, max_len: int) -> str:
+    """Cắt chuỗi theo giới hạn NOTIFYICONDATAW (szInfoTitle=63, szInfo=255)."""
+    if len(text) <= max_len:
+        return text
+    if max_len <= 1:
+        return text[:max_len]
+    return f"{text[: max_len - 1]}…"
 
 
 class TrayVisibilityError(RuntimeError):
@@ -205,11 +216,17 @@ class SystemTrayIcon:
                 self._icon.update_menu()
 
     def notify(self, title: str, message: str) -> bool:
-        """Gửi thông báo bóng (balloon/toast) trên khay hệ thống an toàn."""
+        """Gửi thông báo bóng (balloon/toast) an toàn theo chuẩn Win32."""
         if self._icon is None or not hasattr(self._icon, "notify"):
             return False
+        safe_title = _truncate_win32_text(
+            str(title), MAX_WIN32_NOTIFY_TITLE_LEN
+        )
+        safe_message = _truncate_win32_text(
+            str(message), MAX_WIN32_NOTIFY_MESSAGE_LEN
+        )
         try:
-            self._icon.notify(message, title)
+            self._icon.notify(safe_message, safe_title)
             return True
         except Exception as exc:  # noqa: BLE001
             logger.debug("Tray notify unavailable: %s", exc)

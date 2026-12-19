@@ -348,6 +348,7 @@ class DialogPresenter:
             if ui_dispatcher is None
             else ui_dispatcher
         )
+        self._active_alert_win: Any = None
 
     def close(self) -> None:
         """Dừng luồng Tkinter nội bộ nếu presenter tự khởi tạo."""
@@ -361,12 +362,44 @@ class DialogPresenter:
         wait: bool = True,
     ) -> None:
         def _show(
-            _tk_mod: Any,
+            tk_mod: Any,
             messagebox_mod: Any,
             _simpledialog_mod: Any,
             root: Any,
         ) -> None:
             body = content.format_body()
+            if not wait and hasattr(tk_mod, "Toplevel"):
+                prev = self._active_alert_win
+                if prev is not None:
+                    self._active_alert_win = None
+                    try:
+                        prev.destroy()
+                    except Exception:  # noqa: BLE001
+                        pass
+                win = tk_mod.Toplevel(root)
+                self._active_alert_win = win
+                win.title(content.title)
+                win.attributes("-topmost", True)
+
+                def _close_alert() -> None:
+                    if self._active_alert_win is win:
+                        self._active_alert_win = None
+                    win.destroy()
+
+                win.protocol("WM_DELETE_WINDOW", _close_alert)
+                tk_mod.Label(
+                    win,
+                    text=body,
+                    wraplength=460,
+                    justify="left",
+                ).pack(padx=16, pady=(14, 10), anchor="w")
+                tk_mod.Button(
+                    win,
+                    text="Đã hiểu",
+                    command=_close_alert,
+                ).pack(pady=(0, 12))
+                win.lift()
+                return
             if content.severity == "error":
                 messagebox_mod.showerror(content.title, body, parent=root)
             elif content.severity == "warning":
