@@ -1,5 +1,5 @@
 """
-Integration Test 4 — Chế độ Ngoại tuyến, Chống lùi đồng hồ & Dồn hàng đợi:
+Integration Test 5 — Chế độ Ngoại tuyến, Chống lùi đồng hồ & Dồn hàng đợi:
 - Agent khởi động ngoại tuyến với cached_policy đã ký HMAC.
 - Mạng đứt -> fail_open tiếp tục bảo vệ, fail_closed tự khóa khi quá hạn.
 - Trẻ lùi đồng hồ -> ClockGuard khóa lại; trẻ đổi DNS -> AdapterGuard giật
@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
 import requests
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -36,6 +37,8 @@ from server.app.api.v1.auth import login_rate_limiter
 from server.app.db.base import Base
 from server.app.db.session import get_db, set_sqlite_pragma
 from server.app.main import app
+from server.app.models.event import Event
+from server.app.models.event_batch import EventBatch
 
 
 class _MutableClock:
@@ -76,8 +79,10 @@ class _MockDnsEnforcer:
         return CommandResult(True, ("ipconfig", "/flushdns"), 0, "ok")
 
 
+@pytest.mark.parametrize("mode", ["fail_open", "fail_closed"])
 def test_integration_offline_resilience_tamper_recovery_and_batch_sync(
     tmp_path: Path,
+    mode: str,
 ) -> None:
     """Kiểm thử chịu lỗi ngoại tuyến (M5/M6) & đồng bộ phục hồi lên Server."""
     db_file = tmp_path / "offline_it.db"
@@ -124,6 +129,16 @@ def test_integration_offline_resilience_tamper_recovery_and_batch_sync(
                     headers=p_hdrs,
                 ).json()["id"]
             )
+            rule = client.post(
+                f"/api/v1/domains?child_id={child_id}",
+                headers=p_hdrs,
+                json={
+                    "domain": "offline.example.com",
+                    "category": "social_media",
+                    "is_blocked": True,
+                },
+            )
+            assert rule.status_code == 201
             pin = client.post(
                 "/api/v1/enroll/pin",
                 json={"child_id": child_id, "device_name": "Khoa-PC"},
@@ -136,7 +151,7 @@ def test_integration_offline_resilience_tamper_recovery_and_batch_sync(
                 unprotect_fn=lambda value: value,
                 env={
                     "OGK_SERVER_URL": "https://testserver",
-                    "OGK_FAIL_MODE": "fail_open",
+                    "OGK_FAIL_MODE": mode,
                     "OGK_OFFLINE_MAX_DAYS": "3",
                 },
             )
@@ -175,6 +190,8 @@ def test_integration_offline_resilience_tamper_recovery_and_batch_sync(
                     url.replace("https://testserver", ""), headers=headers
                 )
 
+            attempts: list[dict[str, Any]] = []
+
             def _post_switch(
                 url: str,
                 headers: dict[str, str] | None = None,
@@ -183,11 +200,18 @@ def test_integration_offline_resilience_tamper_recovery_and_batch_sync(
             ) -> Any:
                 if not online_state["up"]:
                     raise requests.ConnectionError("Cloud unreachable")
-                return client.post(
+                response = client.post(
                     url.replace("https://testserver", ""),
                     headers=headers,
                     json=json,
                 )
+
+                if url.endswith("/events/batch"):
+                    assert response.status_code == 200
+                    attempts.append(response.json())
+                    if len(attempts) == 1:
+                        raise requests.ConnectionError("ACK lost after commit")
+                return response
 
             hb = HeartbeatClient(
                 cfg_mgr,
@@ -198,36 +222,46 @@ def test_integration_offline_resilience_tamper_recovery_and_batch_sync(
                 http_post=_post_switch,
             )
             enforcer = _MockDnsEnforcer(["8.8.8.8"])
-            coord = AgentServiceCoordinator(
-                data_dir=tmp_path / "agent",
-                config_manager=cfg_mgr,
-                cache=cache,
-                clock_guard=guard,
-                dns_proxy=LocalDNSProxy(
-                    port=0,
-                    resolve_safesearch_target=False,
-                    auto_whitelist_server=False,
-                ),
-                screen_locker=locker,
-                heartbeat_client=hb,
-                http_get=_get_switch,
-                acl_applier=lambda d: AclResult(
-                    True, str(d), ("ok",), 0, "ok"
-                ),
-                manage_dns_proxy=False,
-            )
-            adapter_guard = AdapterGuard(
-                enforcer=enforcer,  # type: ignore[arg-type]
-                on_tamper=coord._on_dns_tamper,
-            )
 
+            def new_agent() -> AgentServiceCoordinator:
+                return AgentServiceCoordinator(
+                    data_dir=tmp_path / "agent",
+                    config_manager=cfg_mgr,
+                    cache=cache,
+                    clock_guard=guard,
+                    dns_proxy=LocalDNSProxy(
+                        port=0,
+                        resolve_safesearch_target=False,
+                        auto_whitelist_server=False,
+                    ),
+                    screen_locker=locker,
+                    heartbeat_client=hb,
+                    http_get=_get_switch,
+                    acl_applier=lambda d: AclResult(
+                        True, str(d), ("ok",), 0, "ok"
+                    ),
+                    manage_dns_proxy=False,
+                )
+
+            coord = new_agent()
             # 1. Đồng bộ online ban đầu thành công
             coord.bootstrap()
             assert coord.sync_cloud_health() is True
             assert cache.load_policy() is not None
 
-            # 2. Cắt mạng -> trẻ lùi đồng hồ 30 phút + sửa DNS sang 8.8.8.8
+            # Cold start without network access.
             online_state["up"] = False
+            coord = new_agent()
+            assert not coord.dns_proxy.is_blocked("offline.example.com")
+            coord.bootstrap()
+            assert not coord.sync_cloud_health()
+            assert coord.dns_proxy.is_blocked("offline.example.com")
+            assert not locks
+            adapter_guard = AdapterGuard(
+                enforcer=enforcer,  # type: ignore[arg-type]
+                on_tamper=coord._on_dns_tamper,
+            )
+
             clock.wall_ts -= 1800.0
             clock.mono_ts += 15.0
             assert coord.sync_cloud_health() is False
@@ -245,24 +279,48 @@ def test_integration_offline_resilience_tamper_recovery_and_batch_sync(
             assert offline_flush.events_acked == 0
             assert cache.count_pending_events() >= 2
 
-            # Kiểm tra quá hạn offline_max_days ở fail_open thông báo qua IPC
-            stale_ts = (
-                datetime.now(UTC) - timedelta(days=5)
-            ).timestamp()
+            pending = cache.peek_pending_batch()
+            assert pending is not None
+            key, events = pending
+            assert len(events) == cache.count_pending_events()
+            assert {"clock_tampered", "dns_tampered"} <= {
+                item["event_type"] for item in events
+            }
+            before = len(locks)
+            stale_ts = (datetime.now(UTC) - timedelta(days=5)).timestamp()
             cache.set_float_state(STATE_KEY_LAST_ONLINE_UTC, stale_ts)
             assert coord.sync_cloud_health() is False
-            assert any(
-                n.kind == "offline_expired"
-                for n in coord.pipe_server._notifications
-            )
+            if mode == "fail_closed":
+                assert len(locks) == before + 1
+            else:
+                assert len(locks) == before
+                assert any(
+                    n.kind == "offline_expired"
+                    for n in coord.pipe_server._notifications
+                )
 
+            queued = cache.count_pending_events()
             # 3. Khôi phục mạng -> Heartbeat tự xả sạch clock_tampered &
             # dns_tampered lên /api/v1/events/batch (không 422)
             online_state["up"] = True
             clock.wall_ts += 1860.0
             clock.mono_ts += 60.0
             assert coord.sync_cloud_health() is True
+            assert attempts[0]["accepted_count"] == len(events)
+            assert cache.peek_pending_batch() == pending
+            with session_factory() as db:
+                assert db.query(Event).count() == len(events)
+            retry = hb.flush_events(cfg_mgr.load())
+            assert retry.deduplicated_batches == 1
+            assert attempts[1]["accepted_count"] == 0
+            assert [a["idempotency_key"] for a in attempts[:2]] == [key, key]
             assert cache.count_pending_events() == 0
+            with session_factory() as db:
+                assert (
+                    db.query(EventBatch).filter_by(idempotency_key=key).count()
+                    == 1
+                )
+                assert db.query(Event).count() == queued
 
             rep = client.get(
                 f"/api/v1/reports/children/{child_id}?period=week",
