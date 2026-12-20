@@ -648,18 +648,47 @@
     }
 
     function renderTopDomainsChart(canvas, topDomains) {
-        const list = Array.isArray(topDomains) ? topDomains : [];
-        const hasMinutes = list.some((i) => (Number(i.total_minutes) || 0) > 0);
+        const rawList = Array.isArray(topDomains) ? topDomains : [];
         const toSld = global.OGKCommon && global.OGKCommon.toSecondLevelDomain
             ? global.OGKCommon.toSecondLevelDomain
             : (s) => s;
+        const mergedMap = new Map();
+        rawList.forEach((item) => {
+            const label = toSld(item.subject) || String(item.subject || '');
+            if (!label) {
+                return;
+            }
+            const existing = mergedMap.get(label);
+            if (existing) {
+                existing.total_seconds += Number(item.total_seconds) || 0;
+                existing.total_minutes = Math.round(
+                    ((Number(existing.total_minutes) || 0) + (Number(item.total_minutes) || 0)) * 100
+                ) / 100;
+                existing.event_count += Number(item.event_count) || 0;
+                existing.blocked_count += Number(item.blocked_count) || 0;
+            } else {
+                mergedMap.set(label, {
+                    subject: label,
+                    total_seconds: Number(item.total_seconds) || 0,
+                    total_minutes: Number(item.total_minutes) || 0,
+                    event_count: Number(item.event_count) || 0,
+                    blocked_count: Number(item.blocked_count) || 0
+                });
+            }
+        });
+        const list = Array.from(mergedMap.values()).sort((a, b) => (
+            (b.total_minutes - a.total_minutes)
+            || (b.event_count - a.event_count)
+            || a.subject.localeCompare(b.subject)
+        ));
+        const hasMinutes = list.some((i) => (Number(i.total_minutes) || 0) > 0);
         return renderHorizontalBarChart('topDomains', canvas, list, {
             datasetLabel: hasMinutes ? 'Thời lượng (phút)' : 'Số sự kiện',
             unitLabel: hasMinutes ? 'phút' : 'lượt',
             color: PALETTE.secondary,
             integerAxis: !hasMinutes,
             emptyText: 'Chưa ghi nhận dữ liệu tên miền cấp hai (NT2).',
-            labelGetter: (item) => toSld(item.subject) || item.subject,
+            labelGetter: (item) => item.subject,
             valueGetter: (item) => (
                 hasMinutes
                     ? Number(item.total_minutes) || 0

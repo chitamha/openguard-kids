@@ -1163,13 +1163,24 @@ def test_comm_end_to_end_against_fastapi_server(tmp_path: Path) -> None:
             assert "tiktok.com" in cached_pol["blocked_domains"]
 
             # Kiểm tra resolve_default_tls_config và X-Device-Fingerprint WS
-            from agent.comm.tls_pinning import resolve_default_tls_config
+            from agent.comm.tls_pinning import (
+                LETS_ENCRYPT_ISRG_ROOT_X1_SPKI,
+                CertificatePinningError,
+                resolve_default_tls_config,
+            )
 
             assert resolve_default_tls_config(verify_tls=False).verify_tls is (
                 False
             )
+            with pytest.raises(CertificatePinningError):
+                resolve_default_tls_config(
+                    env={"OGK_TLS_PIN_MODE": "strict_peer"}
+                )
             env_tls = resolve_default_tls_config(
-                env={"OGK_TLS_PIN_MODE": "strict_peer"}
+                env={
+                    "OGK_TLS_PIN_MODE": "strict_peer",
+                    "OGK_TLS_SPKI_PINS": LETS_ENCRYPT_ISRG_ROOT_X1_SPKI,
+                }
             )
             assert env_tls.pin_mode == "strict_peer"
             fp_ws = AgentWebSocketClient(

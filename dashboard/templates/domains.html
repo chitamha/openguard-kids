@@ -181,12 +181,33 @@
     const ssSaveBtn = document.getElementById('btn-save-safesearch');
     const ssMeta = document.getElementById('safesearch-meta');
     const appHashListEl = document.getElementById('app-hash-list');
+    const appHashAddBtn = document.getElementById('btn-add-app-hash');
 
     let currentUser = null;
     let selectedCategory = '';
     let categoryLabels = {};
     let currentAppHashes = [];
     let searchTimer = null;
+    let childSwitchSeq = 0;
+    let categoriesReqSeq = 0;
+    let rulesReqSeq = 0;
+    let policyLoadedForChildId = '';
+    let isLoadingPolicy = false;
+    let isSavingPolicy = false;
+    let editingRuleChildId = '';
+
+    function isChildViewRole() {
+        return Boolean(currentUser && currentUser.role === 'child-view');
+    }
+
+    function setPolicyControlsLocked(locked) {
+        const shouldLock = Boolean(locked || isChildViewRole());
+        ssToggle.disabled = shouldLock;
+        ssSaveBtn.disabled = shouldLock;
+        if (appHashAddBtn) {
+            appHashAddBtn.disabled = shouldLock;
+        }
+    }
 
     function updateSafeSearchLabel() {
         ssToggleText.textContent = ssToggle.checked ? 'SafeSearch: ĐANG BẬT' : 'SafeSearch: ĐANG TẮT';
@@ -256,24 +277,50 @@
     }
 
     async function saveAppHashes(nextHashes, toastMsg) {
-        const childId = ssChildSelect.value;
-        if (!childId) {
+        const childId = String(ssChildSelect.value || '');
+        if (
+            !childId
+            || isLoadingPolicy
+            || isSavingPolicy
+            || policyLoadedForChildId !== childId
+        ) {
+            showToast('Chính sách hồ sơ đang tải hoặc chưa sẵn sàng.', 'error');
             return;
         }
-        const res = await apiFetch('/api/v1/policy/' + encodeURIComponent(childId), {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ blocked_app_hashes: nextHashes })
-        });
-        if (!res.ok) {
-            showToast(await extractErrorMessage(res, 'Cập nhật SHA-256 thất bại'), 'error');
-            return;
+        const seq = childSwitchSeq;
+        isSavingPolicy = true;
+        setPolicyControlsLocked(true);
+        try {
+            const res = await apiFetch('/api/v1/policy/' + encodeURIComponent(childId), {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ blocked_app_hashes: nextHashes })
+            });
+            if (seq !== childSwitchSeq || String(ssChildSelect.value || '') !== childId) {
+                return;
+            }
+            if (!res.ok) {
+                showToast(await extractErrorMessage(res, 'Cập nhật SHA-256 thất bại'), 'error');
+                return;
+            }
+            const updated = await res.json();
+            if (seq !== childSwitchSeq || String(ssChildSelect.value || '') !== childId) {
+                return;
+            }
+            currentAppHashes = Array.isArray(updated.blocked_app_hashes) ? updated.blocked_app_hashes : [];
+            renderAppHashes();
+            ssMeta.textContent = 'Policy v' + updated.policy_version + ' | Ký HMAC-SHA256 hợp lệ';
+            showToast(toastMsg, 'success');
+        } catch (_err) {
+            if (seq === childSwitchSeq) {
+                showToast('Lỗi kết nối khi cập nhật SHA-256.', 'error');
+            }
+        } finally {
+            isSavingPolicy = false;
+            if (seq === childSwitchSeq && String(ssChildSelect.value || '') === childId) {
+                setPolicyControlsLocked(policyLoadedForChildId !== childId);
+            }
         }
-        const updated = await res.json();
-        currentAppHashes = Array.isArray(updated.blocked_app_hashes) ? updated.blocked_app_hashes : [];
-        renderAppHashes();
-        ssMeta.textContent = 'Policy v' + updated.policy_version + ' | Ký HMAC-SHA256 hợp lệ';
-        showToast(toastMsg, 'success');
     }
 
     async function removeAppHash(digest) {
@@ -281,25 +328,69 @@
         await saveAppHashes(next, 'Đã gỡ mã ứng dụng khỏi danh sách chặn.');
     }
 
-    async function loadSafeSearchForChild() {
-        const childId = ssChildSelect.value;
+    async function loadSafeSearchForChild(expectedSeq, expectedChildId) {
+        const seq = expectedSeq !== undefined ? expectedSeq : childSwitchSeq;
+        const childId = expectedChildId !== undefined
+            ? String(expectedChildId || '')
+            : String(ssChildSelect.value || '');
+        policyLoadedForChildId = '';
+        isLoadingPolicy = true;
+        setPolicyControlsLocked(true);
+        currentAppHashes = [];
+        renderAppHashes();
+
         if (!childId) {
-            ssToggle.disabled = true;
-            ssSaveBtn.disabled = true;
+            isLoadingPolicy = false;
+            ssToggle.checked = false;
+            ssToggleText.textContent = 'SafeSearch: --';
             ssMeta.textContent = 'Chưa có hồ sơ trẻ. Tạo hồ sơ tại trang Tổng quan.';
-            currentAppHashes = [];
-            renderAppHashes();
             return;
         }
-        const res = await apiFetch('/api/v1/policy/' + encodeURIComponent(childId));
-        if (!res.ok) {
+
+        ssToggleText.textContent = 'SafeSearch: Đang tải...';
+        ssMeta.textContent = 'Đang tải chính sách hồ sơ đã chọn...';
+
+        let res;
+        try {
+            res = await apiFetch('/api/v1/policy/' + encodeURIComponent(childId));
+        } catch (_err) {
+            if (seq !== childSwitchSeq || String(ssChildSelect.value || '') !== childId) {
+                return;
+            }
+            isLoadingPolicy = false;
+            policyLoadedForChildId = '';
+            setPolicyControlsLocked(true);
+            ssToggleText.textContent = 'SafeSearch: Lỗi tải';
+            ssMeta.textContent = 'Không thể tải chính sách. Đã khóa lưu để tránh ghi đè nhầm.';
             showToast('Không thể tải chính sách SafeSearch.', 'error');
             return;
         }
+
+        if (seq !== childSwitchSeq || String(ssChildSelect.value || '') !== childId) {
+            return;
+        }
+        if (!res.ok) {
+            isLoadingPolicy = false;
+            policyLoadedForChildId = '';
+            setPolicyControlsLocked(true);
+            ssToggleText.textContent = 'SafeSearch: Lỗi tải';
+            ssMeta.textContent = 'Không thể tải chính sách (HTTP ' + res.status + '). Đã khóa thao tác lưu.';
+            showToast('Không thể tải chính sách SafeSearch.', 'error');
+            return;
+        }
+
         const policy = await res.json();
+        if (seq !== childSwitchSeq || String(ssChildSelect.value || '') !== childId) {
+            return;
+        }
+        if (policy.child_id !== undefined && policy.child_id !== null && String(policy.child_id) !== childId) {
+            return;
+        }
+
+        isLoadingPolicy = false;
+        policyLoadedForChildId = childId;
         ssToggle.checked = Boolean(policy.safesearch_enforced);
-        ssToggle.disabled = currentUser.role === 'child-view';
-        ssSaveBtn.disabled = ssToggle.disabled;
+        setPolicyControlsLocked(false);
         updateSafeSearchLabel();
         ssMeta.textContent = 'Policy v' + policy.policy_version + ' | Ký HMAC-SHA256 hợp lệ';
         currentAppHashes = Array.isArray(policy.blocked_app_hashes) ? policy.blocked_app_hashes : [];
@@ -307,36 +398,84 @@
     }
 
     async function saveSafeSearch() {
-        const childId = ssChildSelect.value;
-        if (!childId) {
+        const childId = String(ssChildSelect.value || '');
+        if (
+            !childId
+            || isLoadingPolicy
+            || isSavingPolicy
+            || policyLoadedForChildId !== childId
+            || ssSaveBtn.disabled
+        ) {
             return;
         }
-        const res = await apiFetch('/api/v1/policy/' + encodeURIComponent(childId), {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ safesearch_enforced: ssToggle.checked })
-        });
-        if (!res.ok) {
-            showToast(await extractErrorMessage(res, 'Lưu SafeSearch thất bại'), 'error');
-            return;
+        const seq = childSwitchSeq;
+        const desiredSafeSearch = Boolean(ssToggle.checked);
+        isSavingPolicy = true;
+        setPolicyControlsLocked(true);
+        try {
+            const res = await apiFetch('/api/v1/policy/' + encodeURIComponent(childId), {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ safesearch_enforced: desiredSafeSearch })
+            });
+            if (seq !== childSwitchSeq || String(ssChildSelect.value || '') !== childId) {
+                return;
+            }
+            if (!res.ok) {
+                showToast(await extractErrorMessage(res, 'Lưu SafeSearch thất bại'), 'error');
+                return;
+            }
+            const updated = await res.json();
+            if (seq !== childSwitchSeq || String(ssChildSelect.value || '') !== childId) {
+                return;
+            }
+            ssToggle.checked = Boolean(updated.safesearch_enforced);
+            updateSafeSearchLabel();
+            ssMeta.textContent = 'Policy v' + updated.policy_version + ' | Đã ký lại HMAC-SHA256';
+            showToast('Đã cập nhật SafeSearch thành công (ghi audit_logs NT5).', 'success');
+        } catch (_err) {
+            if (seq === childSwitchSeq) {
+                showToast('Lỗi kết nối khi lưu SafeSearch.', 'error');
+            }
+        } finally {
+            isSavingPolicy = false;
+            if (seq === childSwitchSeq && String(ssChildSelect.value || '') === childId) {
+                setPolicyControlsLocked(policyLoadedForChildId !== childId);
+            }
         }
-        const updated = await res.json();
-        ssMeta.textContent = 'Policy v' + updated.policy_version + ' | Đã ký lại HMAC-SHA256';
-        showToast('Đã cập nhật SafeSearch thành công (ghi audit_logs NT5).', 'success');
     }
 
-    async function loadCategories() {
+    async function loadCategories(expectedSeq, expectedChildId) {
+        const switchSeq = expectedSeq !== undefined ? expectedSeq : childSwitchSeq;
+        const childId = expectedChildId !== undefined
+            ? String(expectedChildId || '')
+            : String(ssChildSelect.value || '');
+        const reqSeq = ++categoriesReqSeq;
         const params = new URLSearchParams();
-        if (ssChildSelect.value) {
-            params.set('child_id', ssChildSelect.value);
+        if (childId) {
+            params.set('child_id', childId);
         }
         const qs = params.toString() ? '?' + params.toString() : '';
         const res = await apiFetch('/api/v1/domains/categories' + qs);
+        if (
+            switchSeq !== childSwitchSeq
+            || reqSeq !== categoriesReqSeq
+            || String(ssChildSelect.value || '') !== childId
+        ) {
+            return;
+        }
         if (!res.ok) {
             showToast('Không thể tải danh mục tên miền.', 'error');
             return;
         }
         const data = await res.json();
+        if (
+            switchSeq !== childSwitchSeq
+            || reqSeq !== categoriesReqSeq
+            || String(ssChildSelect.value || '') !== childId
+        ) {
+            return;
+        }
         document.getElementById('categories-total-meta').textContent =
             'Tổng số luật đang lưu: ' + data.total_rules + ' tên miền';
 
@@ -397,11 +536,16 @@
         });
     }
 
-    async function loadRules() {
+    async function loadRules(expectedSeq, expectedChildId) {
+        const switchSeq = expectedSeq !== undefined ? expectedSeq : childSwitchSeq;
+        const childId = expectedChildId !== undefined
+            ? String(expectedChildId || '')
+            : String(ssChildSelect.value || '');
+        const reqSeq = ++rulesReqSeq;
         const params = new URLSearchParams();
         params.set('limit', '500');
-        if (ssChildSelect.value) {
-            params.set('child_id', ssChildSelect.value);
+        if (childId) {
+            params.set('child_id', childId);
         }
         if (selectedCategory) {
             params.set('category', selectedCategory);
@@ -416,11 +560,25 @@
         }
 
         const res = await apiFetch('/api/v1/domains?' + params.toString());
+        if (
+            switchSeq !== childSwitchSeq
+            || reqSeq !== rulesReqSeq
+            || String(ssChildSelect.value || '') !== childId
+        ) {
+            return;
+        }
         if (!res.ok) {
             showToast('Không thể tải danh sách luật tên miền.', 'error');
             return;
         }
         const rules = await res.json();
+        if (
+            switchSeq !== childSwitchSeq
+            || reqSeq !== rulesReqSeq
+            || String(ssChildSelect.value || '') !== childId
+        ) {
+            return;
+        }
         document.getElementById('rules-count-pill').textContent = rules.length + ' luật';
         tbody.textContent = '';
 
@@ -525,6 +683,7 @@
 
     function openAddForm() {
         editingIdInput.value = '';
+        editingRuleChildId = String(ssChildSelect.value || '');
         document.getElementById('domain-form-title').textContent = 'Thêm luật tên miền mới';
         document.getElementById('input-domain').value = '';
         document.getElementById('input-category').value =
@@ -539,6 +698,9 @@
 
     function openEditForm(rule) {
         editingIdInput.value = String(rule.id);
+        editingRuleChildId = rule.child_id !== undefined && rule.child_id !== null
+            ? String(rule.child_id)
+            : String(ssChildSelect.value || '');
         document.getElementById('domain-form-title').textContent = 'Cập nhật luật: ' + rule.domain;
         document.getElementById('input-domain').value = rule.domain;
         document.getElementById('input-category').value = rule.category;
@@ -553,15 +715,35 @@
     function closeForm() {
         formCard.classList.add('hidden');
         editingIdInput.value = '';
+        editingRuleChildId = '';
+        document.getElementById('domain-form-title').textContent = 'Thêm luật tên miền mới';
+        document.getElementById('input-domain').value = '';
+        document.getElementById('input-category').value = 'social_media';
+        document.getElementById('input-mode').value = 'block';
+        document.getElementById('input-notes').value = '';
     }
 
     async function quickToggleBlock(rule) {
+        const activeChildId = String(ssChildSelect.value || '');
+        if (
+            rule.child_id !== undefined
+            && rule.child_id !== null
+            && activeChildId
+            && String(rule.child_id) !== activeChildId
+        ) {
+            showToast('Hồ sơ trẻ đã thay đổi, hủy thao tác cập nhật luật cũ.', 'error');
+            return;
+        }
+        const seq = childSwitchSeq;
         const nextBlocked = !rule.is_blocked;
         const res = await apiFetch('/api/v1/domains/' + rule.id, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ is_blocked: nextBlocked, is_whitelist: false })
         });
+        if (seq !== childSwitchSeq || String(ssChildSelect.value || '') !== activeChildId) {
+            return;
+        }
         if (!res.ok) {
             showToast(await extractErrorMessage(res, 'Không thể đổi trạng thái'), 'error');
             return;
@@ -570,24 +752,48 @@
             (nextBlocked ? 'Đã chặn ' : 'Đã cho phép ') + rule.domain + '.',
             'success'
         );
-        await loadRules();
+        await loadRules(seq, activeChildId);
     }
 
     async function deleteRule(rule) {
+        const activeChildId = String(ssChildSelect.value || '');
+        if (
+            rule.child_id !== undefined
+            && rule.child_id !== null
+            && activeChildId
+            && String(rule.child_id) !== activeChildId
+        ) {
+            showToast('Hồ sơ trẻ đã thay đổi, hủy thao tác xóa luật cũ.', 'error');
+            return;
+        }
         if (!window.confirm('Xóa luật tên miền "' + rule.domain + '"?')) {
             return;
         }
+        const seq = childSwitchSeq;
         const res = await apiFetch('/api/v1/domains/' + rule.id, { method: 'DELETE' });
+        if (seq !== childSwitchSeq || String(ssChildSelect.value || '') !== activeChildId) {
+            return;
+        }
         if (!res.ok) {
             showToast(await extractErrorMessage(res, 'Không thể xóa tên miền'), 'error');
             return;
         }
+        if (editingIdInput.value === String(rule.id)) {
+            closeForm();
+        }
         showToast('Đã xóa ' + rule.domain + '.', 'success');
-        await Promise.all([loadCategories(), loadRules()]);
+        await Promise.all([loadCategories(seq, activeChildId), loadRules(seq, activeChildId)]);
     }
 
     ruleForm.addEventListener('submit', async (ev) => {
         ev.preventDefault();
+        const activeChildId = String(ssChildSelect.value || '');
+        const editingId = editingIdInput.value;
+        if (editingId && editingRuleChildId && editingRuleChildId !== activeChildId) {
+            closeForm();
+            showToast('Hồ sơ trẻ đã thay đổi, đã hủy chỉnh sửa luật của hồ sơ trước.', 'error');
+            return;
+        }
         const rawDomain = document.getElementById('input-domain').value.trim();
         if (rawDomain.includes('://') || rawDomain.includes('/') || rawDomain.includes('?')) {
             showToast('Vi phạm NT2: Chỉ nhập FQDN thuần hoặc wildcard *.domain.com.', 'error');
@@ -600,25 +806,28 @@
             access_mode: mode,
             notes: document.getElementById('input-notes').value.trim()
         };
-        const editingId = editingIdInput.value;
-        if (!editingId && ssChildSelect.value) {
-            payload.child_id = Number(ssChildSelect.value);
+        if (!editingId && activeChildId) {
+            payload.child_id = Number(activeChildId);
         }
         const url = editingId ? '/api/v1/domains/' + encodeURIComponent(editingId) : '/api/v1/domains';
         const method = editingId ? 'PUT' : 'POST';
+        const seq = childSwitchSeq;
 
         const res = await apiFetch(url, {
             method,
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
         });
+        if (seq !== childSwitchSeq || String(ssChildSelect.value || '') !== activeChildId) {
+            return;
+        }
         if (!res.ok) {
             showToast(await extractErrorMessage(res, 'Lưu luật tên miền thất bại'), 'error');
             return;
         }
         showToast(editingId ? 'Đã cập nhật luật tên miền.' : 'Đã thêm luật tên miền mới.', 'success');
         closeForm();
-        await Promise.all([loadCategories(), loadRules()]);
+        await Promise.all([loadCategories(seq, activeChildId), loadRules(seq, activeChildId)]);
     });
 
     document.getElementById('app-hash-form').addEventListener('submit', async (ev) => {
@@ -671,9 +880,23 @@
     });
     statusFilter.addEventListener('change', loadRules);
     ssChildSelect.addEventListener('change', async () => {
-        persistSelectedChildId(ssChildSelect.value);
+        clearTimeout(searchTimer);
+        childSwitchSeq += 1;
+        const seq = childSwitchSeq;
+        const nextChildId = String(ssChildSelect.value || '');
+        closeForm();
+        policyLoadedForChildId = '';
+        isLoadingPolicy = true;
+        setPolicyControlsLocked(true);
+        currentAppHashes = [];
+        renderAppHashes();
+        persistSelectedChildId(nextChildId);
         selectedCategory = '';
-        await Promise.all([loadSafeSearchForChild(), loadCategories(), loadRules()]);
+        await Promise.all([
+            loadSafeSearchForChild(seq, nextChildId),
+            loadCategories(seq, nextChildId),
+            loadRules(seq, nextChildId)
+        ]);
     });
     ssToggle.addEventListener('change', updateSafeSearchLabel);
     ssSaveBtn.addEventListener('click', saveSafeSearch);
@@ -720,7 +943,14 @@
             emptyOpt.textContent = '-- Chưa có hồ sơ trẻ --';
             ssChildSelect.appendChild(emptyOpt);
         }
-        await Promise.all([loadSafeSearchForChild(), loadCategories(), loadRules()]);
+        childSwitchSeq += 1;
+        const initialSeq = childSwitchSeq;
+        const initialChildId = String(ssChildSelect.value || '');
+        await Promise.all([
+            loadSafeSearchForChild(initialSeq, initialChildId),
+            loadCategories(initialSeq, initialChildId),
+            loadRules(initialSeq, initialChildId)
+        ]);
     }
 
     bootstrap();
