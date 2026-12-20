@@ -204,6 +204,7 @@
 
     let currentPeriod = 'week';
     let currentDays = '';
+    let reportReqSeq = 0;
 
     function buildQueryString() {
         const params = new URLSearchParams();
@@ -282,14 +283,21 @@
         if (!childId) {
             return;
         }
+        const seq = ++reportReqSeq;
         try {
             const url = '/api/v1/reports/children/' + encodeURIComponent(childId) + '?' + buildQueryString();
             const res = await apiFetch(url);
+            if (seq !== reportReqSeq || String(childSelect.value) !== String(childId)) {
+                return;
+            }
             if (!res.ok) {
                 showToast('Không thể tải báo cáo (HTTP ' + res.status + ').', 'error');
                 return;
             }
             const report = await res.json();
+            if (seq !== reportReqSeq || String(childSelect.value) !== String(childId)) {
+                return;
+            }
             document.getElementById('kpi-total-minutes').textContent = formatShortDuration(report.total_active_minutes);
             document.getElementById('kpi-avg-minutes').textContent = formatShortDuration(report.avg_daily_active_minutes);
             document.getElementById('kpi-total-blocked').textContent = String(report.total_blocked);
@@ -308,15 +316,13 @@
                 blockedCanvas: document.getElementById('chart-blocked-breakdown')
             });
 
-            const domainRows = (report.top_domains || []).map((d) => ({
-                ...d,
-                subject: toSecondLevelDomain(d.subject) || d.subject
-            }));
             fillTable(document.getElementById('tbody-top-apps'), report.top_apps, 'usage');
-            fillTable(document.getElementById('tbody-top-domains'), domainRows, 'usage');
+            fillTable(document.getElementById('tbody-top-domains'), report.top_domains, 'usage');
             fillTable(document.getElementById('tbody-top-blocked'), report.top_blocked_domains, 'blocked');
         } catch (_err) {
-            showToast('Lỗi kết nối khi tải báo cáo.', 'error');
+            if (seq === reportReqSeq) {
+                showToast('Lỗi kết nối khi tải báo cáo.', 'error');
+            }
         }
     }
 

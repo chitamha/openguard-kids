@@ -252,6 +252,8 @@ class TlsPinningConfig:
     pin_mode: PinMode = "ca_or_peer"
 
     def __post_init__(self) -> None:
+        if self.pin_mode not in ("ca_or_peer", "strict_peer"):
+            raise ValueError(f"Unsupported pin_mode: {self.pin_mode!r}")
         normalized = tuple(
             normalize_spki_pin(p) for p in self.pinned_spki_sha256 if p.strip()
         )
@@ -260,6 +262,14 @@ class TlsPinningConfig:
             cleaned = self.ca_bundle_path.strip()
             object.__setattr__(
                 self, "ca_bundle_path", cleaned if cleaned else None
+            )
+        if (
+            self.verify_tls
+            and self.pin_mode == "strict_peer"
+            and not normalized
+        ):
+            raise CertificatePinningError(
+                "TLS pin_mode 'strict_peer' requires at least one SPKI pin."
             )
 
     @property
@@ -316,15 +326,26 @@ class TlsPinningConfig:
         source = os.environ if env is None else env
         raw_verify = str(source.get("OGK_VERIFY_TLS", "true")).strip().lower()
         verify_tls = raw_verify not in _FALSE_STRINGS
-        ca_bundle = source.get("OGK_CA_BUNDLE")
+        raw_ca = source.get("OGK_CA_BUNDLE")
+        ca_bundle = raw_ca.strip() if raw_ca and raw_ca.strip() else None
         raw_pins = str(source.get("OGK_TLS_SPKI_PINS", "")).strip()
         pins = tuple(p.strip() for p in raw_pins.split(",") if p.strip())
-        raw_mode = str(
-            source.get("OGK_TLS_PIN_MODE", "ca_or_peer")
-        ).strip().lower()
+        raw_mode = (
+            str(source.get("OGK_TLS_PIN_MODE", "ca_or_peer")).strip().lower()
+            or "ca_or_peer"
+        )
+        if raw_mode not in ("ca_or_peer", "strict_peer"):
+            raise ValueError(f"Unsupported OGK_TLS_PIN_MODE: {raw_mode!r}")
         pin_mode: PinMode = (
             "strict_peer" if raw_mode == "strict_peer" else "ca_or_peer"
         )
+        if (
+            verify_tls
+            and ca_bundle is None
+            and not pins
+            and pin_mode == "ca_or_peer"
+        ):
+            pins = LETS_ENCRYPT_ROOT_SPKI_PINS
         return cls(
             verify_tls=verify_tls,
             ca_bundle_path=ca_bundle,
@@ -344,19 +365,7 @@ def resolve_default_tls_config(
         return tls_config
     if not verify_tls:
         return TlsPinningConfig(verify_tls=False)
-    source = os.environ if env is None else env
-    has_tls_env = any(
-        source.get(key)
-        for key in (
-            "OGK_CA_BUNDLE",
-            "OGK_TLS_SPKI_PINS",
-            "OGK_VERIFY_TLS",
-            "OGK_TLS_PIN_MODE",
-        )
-    )
-    if has_tls_env:
-        return TlsPinningConfig.from_env(source)
-    return TlsPinningConfig.for_letsencrypt_cloud()
+    return TlsPinningConfig.from_env(env)
 
 
 class PinnedSSLContext(ssl.SSLContext):

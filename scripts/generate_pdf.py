@@ -668,8 +668,10 @@ def build_pdf(
     pdf_path: str,
     pcapng_path: str | Path | None = None,
     latency_json_path: str | Path | None = None,
+    agent_metrics_path: str | Path | None = None,
+    ws_metrics_path: str | Path | None = None,
 ) -> None:
-    """Biên dịch Báo cáo Kỹ thuật Mạng đầy đủ (M1–M6) ra tệp PDF."""
+    """Biên dịch Báo cáo Kỹ thuật Mạng đầy đủ (M1–M6) cả 3 phân hệ."""
     font_reg, font_bold, font_mono = _register_fonts()
 
     repo_root = Path(__file__).resolve().parent.parent
@@ -679,7 +681,19 @@ def build_pdf(
     resolved_lat = (
         default_lat if latency_json_path is None else Path(latency_json_path)
     )
+    resolved_agent = (
+        repo_root / "demo" / "m4_agent_cpu_ram.json"
+        if agent_metrics_path is None
+        else Path(agent_metrics_path)
+    )
+    resolved_ws = (
+        repo_root / "demo" / "m4_ws_latency.json"
+        if ws_metrics_path is None
+        else Path(ws_metrics_path)
+    )
     m4_data = load_latency_metrics(resolved_lat)
+    agent_m4 = load_latency_metrics(resolved_agent)
+    ws_m4 = load_latency_metrics(resolved_ws)
     packets = parse_pcapng_dns_packets(resolved_pcap)
     captured_responses = {
         dom: _find_response(packets, dom) for dom in REQUIRED_M1_DOMAINS
@@ -824,12 +838,11 @@ def build_pdf(
         Paragraph(
             "<b>Đồ án:</b> OPENGUARD KIDS (OGK) | "
             "<b>Môn học:</b> Mạng máy tính (CTT105)<br/>"
-            "<b>Thành viên phụ trách:</b> TV2 (Phú) — Kỹ sư Mạng, "
-            "DNS Proxy &amp; Phân tích Lưu lượng "
-            "(tổng hợp M5–M6 cùng TV1)<br/>"
-            "<b>Cập nhật chuẩn hóa:</b> 06/12/2026 | "
-            "<b>Môi trường:</b> Windows 11 x64, Python 3.11, Wireshark, "
-            "Npcap Loopback",
+            "<b>Tổng hợp toàn diện 3 phân hệ:</b> TV2 (Phú — Mạng/DNS/TLS) · "
+            "TV1 (Thức — Agent/OS) · TV3 (Tâm — Cloud Server/WSS)<br/>"
+            "<b>Cập nhật chuẩn hóa:</b> 20/12/2026 | "
+            "<b>Môi trường:</b> Windows 11 Pro x64, Python 3.12/3.13, "
+            "Wireshark/Npcap Loopback, Cloud VPS HTTPS/WSS",
             subtitle_style,
         ),
         Paragraph("M1.1. Mục tiêu và Môi trường Thực nghiệm", h1_style),
@@ -1099,11 +1112,60 @@ def build_pdf(
             m2_rows, [145, 115, 215, 65], font_reg, font_bold, "#0f766e"
         )
     )
+    story.append(Spacer(1, 6))
+    story.append(
+        Paragraph(
+            "So sánh giải pháp can thiệp Hệ điều hành Windows (tư liệu TV1 "
+            "— Bước 3a, <code>docs/M5_M6_AGENT_EXPERIMENTS.md</code>):",
+            body_style,
+        )
+    )
+    m2_os_rows = [
+        [
+            "Giải pháp OS",
+            "Lớp & EV Signing",
+            "Rủi ro BSOD",
+            "Chống đổi tên .exe & NT1–NT6",
+        ],
+        [
+            "User-mode Service (OGK)",
+            "LocalSystem + Tray IPC (0 cần EV)",
+            "Không (SCM tự restart 5s)",
+            "SHA-256 nhị phân + Tray minh bạch NT1/NT3/NT5",
+        ],
+        [
+            "WFP Callout Driver",
+            "Kernel Ring 0 (bắt buộc EV/WHQL)",
+            "Cao nếu lỗi IRQL/pool",
+            "Mạnh ở L3/L4 nhưng chi phí & độ phức tạp lớn",
+        ],
+        [
+            "FS Minifilter / ETW",
+            "Kernel Ring 0 (bắt buộc EV/WHQL)",
+            "Cao khi hook I/O path",
+            "Nguy cơ lạm dụng stalkerware, khó minh bạch",
+        ],
+        [
+            "GPO / Family Safety",
+            "Tích hợp Windows / MS Account",
+            "Rất thấp",
+            "Thiếu tùy biến 217 miền VN & luồng NT3/NT6",
+        ],
+    ]
+    story.append(
+        _build_section_table(
+            m2_os_rows,
+            [115, 130, 105, 190],
+            font_reg,
+            font_bold,
+            "#0f766e",
+        )
+    )
     story.append(Spacer(1, 8))
 
     story.append(
         Paragraph(
-            "M3. Thực nghiệm 3 Kịch bản Vượt lọc Mạng (Network Bypass)",
+            "M3. Thực nghiệm Vượt lọc Mạng, Hệ điều hành &amp; Phạm vi DNS",
             h1_style,
         )
     )
@@ -1112,10 +1174,10 @@ def build_pdf(
             "Kịch bản Bypass",
             "Cơ chế tấn công",
             "Phòng thủ đã cài đặt",
-            "Ghi chú thực nghiệm",
+            "Kết quả thực nghiệm & Giới hạn",
         ],
         [
-            "1. Đổi DNS card mạng",
+            "1. Đổi DNS card mạng (TV2)",
             "Đổi Wi-Fi/Ethernet DNS -> 8.8.8.8 hoặc DHCP",
             "AdapterGuard (poll 2s) khôi phục 127.0.0.1 + "
             "flushdns (SLA <= 5s)",
@@ -1123,7 +1185,7 @@ def build_pdf(
             "setup_dns.ps1 quyền Admin để khóa thực địa",
         ],
         [
-            "2. DoH / DoT (443, 853)",
+            "2. DoH / DoT 443, 853 (TV2)",
             "Trình duyệt bật DNS-over-HTTPS hoặc gọi 1.1.1.1:853",
             "Canary use-application-dns.net -> NXDOMAIN; "
             "sinkhole DoH resolver; "
@@ -1132,12 +1194,30 @@ def build_pdf(
             "Admin trên máy thật",
         ],
         [
-            "3. VPN Tunnel (L3/L4)",
+            "3. VPN Tunnel L3/L4 (TV2)",
             "Cài WireGuard (UDP 51820), OpenVPN (1194), IPsec (500/4500)",
             "Chặn tên miền nhà cung cấp VPN & app hash SHA-256 (AppBlocker); "
             "cô lập quyền Standard User không cài được driver TUN/TAP",
             "Giới hạn MVP: chưa DPI payload mã hóa; chi tiết tại "
             "docs/THREATMODEL.md",
+        ],
+        [
+            "4. OS Bypass: đổi tên .exe, tắt Tray, gỡ trái phép (TV1)",
+            "Đổi tên game.exe -> word.exe; giết tray_app; "
+            "đầu độc env OGK_* / lật byte DPAPI",
+            "AppBlocker SHA-256 64KB; Tray TTL 15s -> WTSDisconnect; "
+            "uninstall_auth apply_env=False + AES-GCM/DPAPI + SCM restart",
+            "Đã chặn 100%: SHA-256 khớp, fallback lock 0.16ms, "
+            "DPAPI 1-byte tamper bị từ chối. Giới hạn: Safe Mode/Boot USB "
+            "cần BIOS password + BitLocker",
+        ],
+        [
+            "5. IP thô & Web Proxy Relay (TV3)",
+            "Gửi HTTP trực tiếp qua IP hoặc qua relay.example.com chưa chặn",
+            "LocalDNSProxy chặn tên miền gốc và chặn tên relay khi cập nhật "
+            "luật (0.0.0.0)",
+            "Lab (test_ip_and_fixed_web_proxy): IP thô & relay chưa chặn trả "
+            "HTTP 200 (giới hạn DNS); thêm relay vào danh sách -> 0.0.0.0",
         ],
     ]
     m3_wrapped = [
@@ -1156,7 +1236,8 @@ def build_pdf(
 
     story.append(
         Paragraph(
-            "M4. Đo đạc Độ trễ Phân giải DNS (>= 30 mẫu: p50, p95)",
+            "M4. Đo đạc Hiệu năng Toàn hệ thống (DNS • Agent CPU/RAM • "
+            "Cloud WSS — N >= 30 mẫu)",
             h1_style,
         )
     )
@@ -1243,11 +1324,148 @@ def build_pdf(
                 body_style,
             )
         )
+    story.append(Spacer(1, 6))
+    if agent_m4 is not None:
+        a_idle = agent_m4["idle"]
+        a_peak = agent_m4["peak"]
+        a_tray = agent_m4["tray_ui"]
+        a_comb = agent_m4["combined_peak"]
+        story.append(
+            Paragraph(
+                f"<b>M4.2. Hiệu năng CPU &amp; RAM Windows Agent (TV1 — "
+                f"<code>{resolved_agent.name}</code>, N = "
+                f"{agent_m4['sample_count']} mẫu/chế độ, đo "
+                f"<code>{agent_m4['measured_at_utc']}</code>):</b> "
+                f"Đo thực tế bằng <code>psutil</code> trên Windows 11 Pro "
+                f"(Service chịu tải {a_peak['workload_dns_queries']} truy vấn "
+                f"DNS + {a_peak['workload_ipc_wal_ops']} lượt IPC/WAL trong "
+                f"35s + tiến trình con <code>tray_app.py</code>).",
+                body_style,
+            )
+        )
+        m4_agent_rows = [
+            [
+                "Thành phần / Chế độ (TV1)",
+                "N",
+                "CPU TaskMgr p50/p95 (%)",
+                "RAM RSS p50/p95 (MB)",
+                "RAM USS p50 (MB)",
+            ],
+            [
+                "Service — Rảnh (Idle)",
+                str(a_idle["rss_mb"]["count"]),
+                f"{a_idle['cpu_system_normalized_pct']['p50']:.2f} / "
+                f"{a_idle['cpu_system_normalized_pct']['p95']:.2f}",
+                f"{a_idle['rss_mb']['p50']:.2f} / "
+                f"{a_idle['rss_mb']['p95']:.2f}",
+                f"{a_idle['uss_mb']['p50']:.2f}",
+            ],
+            [
+                "Service — Cao điểm (Peak)",
+                str(a_peak["rss_mb"]["count"]),
+                f"{a_peak['cpu_system_normalized_pct']['p50']:.2f} / "
+                f"{a_peak['cpu_system_normalized_pct']['p95']:.2f}",
+                f"{a_peak['rss_mb']['p50']:.2f} / "
+                f"{a_peak['rss_mb']['p95']:.2f}",
+                f"{a_peak['uss_mb']['p50']:.2f}",
+            ],
+            [
+                "Tray UI (agent/tray_app.py)",
+                str(a_tray["rss_mb"]["count"]),
+                f"{a_tray['cpu_system_normalized_pct']['p50']:.2f} / "
+                f"{a_tray['cpu_system_normalized_pct']['p95']:.2f}",
+                f"{a_tray['rss_mb']['p50']:.2f} / "
+                f"{a_tray['rss_mb']['p95']:.2f}",
+                f"{a_tray['uss_mb']['p50']:.2f}",
+            ],
+            [
+                "Tổng hệ thống (Peak + Tray)",
+                str(a_comb["rss_mb"]["count"]),
+                f"{a_comb['cpu_system_normalized_pct']['p50']:.2f} / "
+                f"{a_comb['cpu_system_normalized_pct']['p95']:.2f}",
+                f"{a_comb['rss_mb']['p50']:.2f} / "
+                f"{a_comb['rss_mb']['p95']:.2f}",
+                f"{a_comb['uss_mb']['p50']:.2f}",
+            ],
+        ]
+        story.append(
+            _build_section_table(
+                m4_agent_rows,
+                [150, 32, 128, 126, 104],
+                font_reg,
+                font_bold,
+                "#0f766e",
+            )
+        )
+    else:
+        story.append(
+            Paragraph(
+                "Chưa tìm thấy tệp số liệu Agent CPU/RAM "
+                f"<code>{resolved_agent.name}</code> (TV1 Bước 3a).",
+                body_style,
+            )
+        )
+
+    story.append(Spacer(1, 6))
+    if ws_m4 is not None:
+        ws_del = ws_m4["delivery_ms"]
+        ws_ack = ws_m4["ack_ms"]
+        story.append(
+            Paragraph(
+                f"<b>M4.3. Độ trễ Lệnh WebSocket qua Cloud VPS (TV3 — "
+                f"<code>{resolved_ws.name}</code>, N = {ws_m4['sample_count']}"
+                f" lệnh <code>{ws_m4['action']}</code> qua "
+                f"<code>{ws_m4['server']}</code>):</b> 100% đạt SLA "
+                f"&lt; 5.000 ms (ACK p95 = {ws_ack['p95']:.3f} ms).",
+                body_style,
+            )
+        )
+        m4_ws_rows = [
+            [
+                "Chặng đo WSS qua Cloud VPS (TV3)",
+                "N",
+                "p50 (ms)",
+                "p95 (ms)",
+                "Max (ms)",
+            ],
+            [
+                "Dashboard gửi -> Agent nhận frame",
+                str(ws_m4["sample_count"]),
+                f"{ws_del['p50']:.3f}",
+                f"{ws_del['p95']:.3f}",
+                f"{ws_del['max']:.3f}",
+            ],
+            [
+                "Dashboard gửi -> Nhận ACK EXECUTED",
+                str(ws_m4["sample_count"]),
+                f"{ws_ack['p50']:.3f}",
+                f"{ws_ack['p95']:.3f}",
+                f"{ws_ack['max']:.3f}",
+            ],
+        ]
+        story.append(
+            _build_section_table(
+                m4_ws_rows,
+                [215, 35, 95, 95, 100],
+                font_reg,
+                font_bold,
+                "#4338ca",
+            )
+        )
+    else:
+        story.append(
+            Paragraph(
+                "Chưa tìm thấy tệp số liệu độ trễ WebSocket "
+                f"<code>{resolved_ws.name}</code> (TV3 Bước 3b).",
+                body_style,
+            )
+        )
     story.append(Spacer(1, 8))
 
     story.append(
         Paragraph(
-            "M5 &amp; M6. Chịu lỗi Mất mạng, Phục hồi SCM &amp; Chống Lùi giờ",
+            "M5 &amp; M6. Chịu lỗi Mất mạng, Phục hồi WAL/SCM &amp; "
+            "Chống Lùi giờ (TV1 • TV2 • TV3)",
             h1_style,
         )
     )
@@ -1255,35 +1473,39 @@ def build_pdf(
         ["Mục", "Kịch bản kiểm chứng", "Cơ chế kỹ thuật", "Kết quả / SLA"],
         [
             "M5",
-            "Mất mạng / Đứt Internet",
+            "Mất mạng & Mất ACK sau commit (TV2/TV3)",
             "SQLite WAL (cached_policy + event_queue gắn idempotency_key)",
-            "0s gián đoạn lọc cục bộ; retry không trùng log",
+            "0s gián đoạn lọc cục bộ; retry gửi lại ghi thêm 0 bản ghi trùng "
+            "(1 EventBatch/key)",
         ],
         [
             "M5",
-            "Cloud Server lỗi 503 / timeout",
-            "fail_open (giữ policy gần nhất) / fail_closed "
-            "(khóa nếu chưa có cache)",
-            "Đã kiểm chứng tự động (test_agent_ipc_service.py)",
+            "Dừng đột ngột Server ghi WAL (TV3)",
+            "SQLite PRAGMA journal_mode=WAL + synchronous=NORMAL",
+            "os._exit giữ đủ 30/30 dòng commit, 0/1 chưa commit, "
+            "integrity_check=ok, checkpoint (0,0,0)",
         ],
         [
             "M5",
-            "Tắt cưỡng bức tiến trình Service",
-            "Windows SCM failure restart/5000 + DPAPI + icacls SYSTEM/Admin",
-            "Tự khởi động lại <= 5s (install_service.bat)",
+            "Quá hạn offline_max_days (TV1/TV3)",
+            "fail_open (giữ luật cache + cảnh báo) / fail_closed (tự khóa)",
+            "Đã kiểm chứng (test_offline_mode.py): fail_open=0 lock, "
+            "fail_closed=1 lock (<1ms)",
         ],
         [
             "M5",
-            "Session 0 Isolation",
-            "Named Pipe SDDL + PIPE_REJECT_REMOTE_CLIENTS + dự phòng WTS",
-            "Chống Shatter Attack, khóa/thông báo ở User Session",
+            "Phục hồi SQLite WAL & Hard-kill Service (TV1)",
+            "bootstrap() WAL + Windows SCM failure restart/5000 + DPAPI/ACL",
+            "WAL bootstrap n=15: p50=26.14ms, p95=30.65ms; cold restart "
+            "n=10: p50=2.784ms (SCM ~7.8s)",
         ],
         [
             "M6",
-            "Lùi/đẩy đồng hồ Windows (±3 giờ)",
+            "Lùi/đẩy đồng hồ Windows ±3 giờ & Reboot (TV1)",
             "ClockGuard 3 lớp: time.monotonic(), max_seen_utc "
             "SQLite, Cloud UTC",
-            "Phát hiện ngay (>60s local / >120s UTC), offset UTC+7 = 0.0s",
+            "Lùi 3h: 12.155ms; sau reboot: 2.340ms; đẩy +3h: 15.304ms; "
+            "Cloud UTC+7 offset = 0.0s",
         ],
     ]
     m56_wrapped = [

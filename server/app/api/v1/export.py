@@ -405,8 +405,8 @@ def render_report_pdf(
         "#0f766e",
     )
     _append_top_table(
-        "3. Top 10 tên miền truy cập / ghi nhận",
-        "Tên miền FQDN (NT2)",
+        "3. Top 10 tên miền cấp hai truy cập nhiều nhất",
+        "Tên miền cấp hai (NT2)",
         report.top_domains,
         "#0f172a",
     )

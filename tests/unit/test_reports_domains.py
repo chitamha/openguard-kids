@@ -56,6 +56,7 @@ from agent.comm import (
 from agent.comm.tls_pinning import (
     extract_peer_chain_der,
     find_pinned_root_certs_der,
+    resolve_default_tls_config,
 )
 from agent.core.config import AgentConfig, AgentConfigManager
 from agent.storage.local_cache import LocalCache
@@ -68,6 +69,7 @@ from server.app.api.v1.export import (
 from server.app.api.v1.reports import (
     _resolve_authorized_child,
     build_child_report,
+    to_second_level_domain,
 )
 from server.app.db.base import Base
 from server.app.db.session import get_db, set_sqlite_pragma
@@ -1094,6 +1096,17 @@ def test_generate_pdf_m1_to_m6_and_m4_latency_benchmark(
     assert "app_start" in APP_EVENT_TYPES
     assert "app_stop" in ACTIVE_EVENT_TYPES
 
+    # Phủ nhánh thiếu file agent_m4 / ws_m4 trong generate_pdf.py (100% cov)
+    out_pdf_missing = tmp_path / "report_missing_optional.pdf"
+    pdf_mod.build_pdf(
+        str(out_pdf_missing),
+        latency_json_path=str(lat_json),
+        agent_metrics_path=tmp_path / "no_agent.json",
+        ws_metrics_path=tmp_path / "no_ws.json",
+    )
+    assert out_pdf_missing.is_file()
+    assert out_pdf_missing.read_bytes().startswith(b"%PDF-")
+
     # Phủ nhánh đăng ký TTF trên cả Linux CI (không có C:\Windows\Fonts)
     vera_dir = Path(reportlab.__file__).resolve().parent / "fonts"
     f_reg, f_bold, f_mono = pdf_mod._register_fonts(
@@ -1109,3 +1122,430 @@ def test_generate_pdf_m1_to_m6_and_m4_latency_benchmark(
         "OGKPDFVeraBd",
         "OGKPDFVeraMono",
     )
+
+
+def test_reports_blocked_only_mixed_sld_ranking_and_idempotent_sync(
+    reports_env: tuple[
+        TestClient,
+        sessionmaker[Session],
+        dict[str, str],
+        dict[str, str],
+    ],
+    tmp_path: Path,
+) -> None:
+    """Kiểm thử tách sự kiện chặn, gộp SLD trước Top 10 & đồng bộ Agent."""
+    client, session_factory, h1, _h2 = reports_env
+
+    # Chuẩn hóa tên miền cấp hai (wildcard, đơn tầng, đa tầng .edu.vn)
+    assert to_second_level_domain("*.Sub.Example.COM.") == "example.com"
+    assert to_second_level_domain("example.com") == "example.com"
+    assert to_second_level_domain("lms.hcmus.edu.vn") == "hcmus.edu.vn"
+    assert to_second_level_domain("a.example.com") == "example.com"
+
+    # 1. Chỉ có 1 app_blocked & 1 web_blocked -> top_apps/top_domains rỗng
+    blk_child, blk_dev, _ = _create_child_and_device(
+        client, h1, "Bé Chặn", 10, "1" * 64
+    )
+    day_ts = datetime(2026, 12, 10, 8, 0, 0)
+    with session_factory() as db:
+        db.add(
+            Event(
+                device_id=blk_dev,
+                child_id=blk_child,
+                event_type="app_blocked",
+                subject="game.exe",
+                duration_sec=0,
+                timestamp=day_ts,
+            )
+        )
+        db.add(
+            Event(
+                device_id=blk_dev,
+                child_id=blk_child,
+                event_type="web_blocked",
+                subject="blocked.net",
+                duration_sec=0,
+                timestamp=day_ts,
+            )
+        )
+        db.commit()
+
+    r_blk = client.get(
+        f"/api/v1/reports/children/{blk_child}/daily?target_date=2026-12-10",
+        headers=h1,
+    )
+    assert r_blk.status_code == 200
+    blk_body = r_blk.json()
+    assert blk_body["total_active_seconds"] == 0
+    assert blk_body["total_blocked"] == 2
+    assert blk_body["app_blocked_count"] == 1
+    assert blk_body["web_blocked_count"] == 1
+    assert blk_body["top_apps"] == []
+    assert blk_body["top_domains"] == []
+    assert len(blk_body["top_blocked_domains"]) == 1
+    assert blk_body["top_blocked_domains"][0]["subject"] == "blocked.net"
+
+    # 2. Dữ liệu hỗn hợp + nhiều miền con + >10 miền cấp hai khác nhau
+    with session_factory() as db:
+        db.add(
+            Event(
+                device_id=blk_dev,
+                child_id=blk_child,
+                event_type="app_usage",
+                subject="game.exe",
+                duration_sec=300,
+                timestamp=day_ts,
+            )
+        )
+        db.add(
+            Event(
+                device_id=blk_dev,
+                child_id=blk_child,
+                event_type="app_blocked",
+                subject="never_used.exe",
+                duration_sec=0,
+                timestamp=day_ts,
+            )
+        )
+        db.add(
+            Event(
+                device_id=blk_dev,
+                child_id=blk_child,
+                event_type="web_usage",
+                subject="a.example.com",
+                duration_sec=480,
+                timestamp=day_ts,
+            )
+        )
+        db.add(
+            Event(
+                device_id=blk_dev,
+                child_id=blk_child,
+                event_type="web_usage",
+                subject="b.example.com",
+                duration_sec=420,
+                timestamp=day_ts,
+            )
+        )
+        db.add(
+            Event(
+                device_id=blk_dev,
+                child_id=blk_child,
+                event_type="web_blocked",
+                subject="ads.example.com",
+                duration_sec=0,
+                timestamp=day_ts,
+            )
+        )
+        db.add(
+            Event(
+                device_id=blk_dev,
+                child_id=blk_child,
+                event_type="web_usage",
+                subject="other.net",
+                duration_sec=600,
+                timestamp=day_ts,
+            )
+        )
+        for idx in range(1, 11):
+            db.add(
+                Event(
+                    device_id=blk_dev,
+                    child_id=blk_child,
+                    event_type="web_usage",
+                    subject=f"sub{idx}.site{idx:02d}.org",
+                    duration_sec=idx * 30,
+                    timestamp=day_ts,
+                )
+            )
+        db.commit()
+
+    r_mix = client.get(
+        f"/api/v1/reports/children/{blk_child}/daily?target_date=2026-12-10",
+        headers=h1,
+    )
+    assert r_mix.status_code == 200
+    mix = r_mix.json()
+    assert [a["subject"] for a in mix["top_apps"]] == ["game.exe"]
+    assert mix["top_apps"][0]["total_seconds"] == 300
+    assert mix["top_apps"][0]["event_count"] == 1
+    assert mix["top_apps"][0]["blocked_count"] == 1
+
+    top_doms = mix["top_domains"]
+    assert len(top_doms) == 10
+    assert top_doms[0]["subject"] == "example.com"
+    assert top_doms[0]["total_minutes"] == 15.0
+    assert top_doms[0]["event_count"] == 2
+    assert top_doms[0]["blocked_count"] == 1
+    assert top_doms[1]["subject"] == "other.net"
+    assert top_doms[1]["total_minutes"] == 10.0
+    dom_names = [d["subject"] for d in top_doms]
+    assert len(set(dom_names)) == 10
+    assert "blocked.net" not in dom_names
+
+    csv_resp = client.get(
+        f"/api/v1/export/children/{blk_child}/csv?target_date=2026-12-10",
+        headers=h1,
+    )
+    assert csv_resp.status_code == 200
+    csv_body = csv_resp.content.decode("utf-8-sig")
+    assert "TOP_DOMAINS,example.com,15.0,2,1" in csv_body
+    assert "a.example.com" not in csv_body
+    assert "TOP_DOMAINS,blocked.net" not in csv_body
+
+    pdf_resp = client.get(
+        f"/api/v1/export/children/{blk_child}/pdf?target_date=2026-12-10",
+        headers=h1,
+    )
+    assert pdf_resp.status_code == 200
+    assert pdf_resp.content.startswith(b"%PDF-")
+
+    # 3. Luồng LocalCache -> HeartbeatClient -> /events/batch (idempotent)
+    sync_child, sync_dev, sync_dev_hdrs = _create_child_and_device(
+        client, h1, "Bé Đồng Bộ", 11, "2" * 64
+    )
+    cache = LocalCache(tmp_path / "sync_usage.db")
+    cache.enqueue_event(
+        "app_usage",
+        "code.exe",
+        duration_sec=600,
+        timestamp="2026-12-12T09:00:00Z",
+    )
+    cache.enqueue_event(
+        "web_usage",
+        "lms.hcmus.edu.vn",
+        duration_sec=300,
+        timestamp="2026-12-12T09:10:00Z",
+    )
+    peeked = cache.peek_pending_batch(limit=10)
+    assert peeked is not None
+    batch_key, batch_events = peeked
+
+    cfg_mgr = AgentConfigManager(
+        tmp_path / "sync_cfg.json",
+        protect_fn=lambda b: b,
+        unprotect_fn=lambda b: b,
+        env={},
+    )
+    cfg_mgr.save(
+        AgentConfig(
+            server_url="https://testserver",
+            device_id=sync_dev,
+            access_token=sync_dev_hdrs["Authorization"].split(" ", 1)[1],
+            refresh_token="ref_tok",
+        )
+    )
+
+    def _bridge_post(url: str, **kwargs: Any) -> Any:
+        return client.post(
+            url.replace("https://testserver", ""),
+            json=kwargs.get("json"),
+            headers=kwargs.get("headers"),
+        )
+
+    hb = HeartbeatClient(
+        cfg_mgr,
+        cache,
+        device_fingerprint="2" * 64,
+        http_post=_bridge_post,
+    )
+    flushed = hb.flush_events()
+    assert flushed.events_acked == 2 and flushed.stopped_on_error is False
+
+    # Gửi lại cùng lô (idempotency_key) -> không được cộng trùng thời lượng
+    replay = client.post(
+        "/api/v1/events/batch",
+        json={
+            "idempotency_key": batch_key,
+            "device_id": sync_dev,
+            "events": batch_events,
+        },
+        headers=sync_dev_hdrs,
+    )
+    assert replay.status_code == 200
+    assert replay.json()["deduplicated"] is True
+
+    rep_day = client.get(
+        f"/api/v1/reports/children/{sync_child}/daily?target_date=2026-12-12",
+        headers=h1,
+    ).json()
+    rep_wk = client.get(
+        f"/api/v1/reports/children/{sync_child}/weekly?target_date=2026-12-12",
+        headers=h1,
+    ).json()
+    assert rep_day["total_active_seconds"] == 900
+    assert rep_wk["total_active_seconds"] == 900
+    assert rep_day["top_domains"][0]["subject"] == "hcmus.edu.vn"
+    assert rep_day["top_domains"][0]["total_minutes"] == 5.0
+
+
+def test_tls_pinning_env_defaults_strict_peer_and_all_three_clients(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Kiểm thử giữ pin mặc định, fail-fast strict_peer & đủ 3 client TLS."""
+    ca_pem, leaf1_pem, leaf1_key, ca_der, leaf1_der, ca_key, ca_cert = (
+        _gen_ca_and_leaf(tmp_path, "envlab")
+    )
+    _, rogue_pem, rogue_key, _, _, _, _ = _gen_ca_and_leaf(tmp_path, "envrog")
+    leaf2_cert, leaf2_key = _sign_leaf(ca_key, ca_cert, "envlab-leaf2")
+    leaf2_pem = tmp_path / "envlab_leaf2.pem"
+    leaf2_key_pem = tmp_path / "envlab_leaf2.key"
+    leaf2_pem.write_bytes(leaf2_cert.public_bytes(serialization.Encoding.PEM))
+    leaf2_key_pem.write_bytes(
+        leaf2_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            serialization.NoEncryption(),
+        )
+    )
+    ca_pin = compute_spki_sha256_pin(ca_der)
+    leaf1_pin = compute_spki_sha256_pin(leaf1_der)
+
+    # 1. Không đặt biến TLS hoặc chỉ đặt OGK_VERIFY_TLS=true -> giữ đủ 2 pin LE
+    cfg_empty = resolve_default_tls_config(env={})
+    assert cfg_empty.pinned_spki_sha256 == LETS_ENCRYPT_ROOT_SPKI_PINS
+    assert (
+        len(build_ssl_context(cfg_empty).get_ca_certs(binary_form=True)) == 2
+    )
+
+    cfg_verify_only = resolve_default_tls_config(
+        env={"OGK_VERIFY_TLS": "true"}
+    )
+    assert cfg_verify_only.pinned_spki_sha256 == LETS_ENCRYPT_ROOT_SPKI_PINS
+    assert cfg_verify_only.has_custom_tls is True
+    assert (
+        len(build_ssl_context(cfg_verify_only).get_ca_certs(binary_form=True))
+        == 2
+    )
+
+    cfg_mode_default = resolve_default_tls_config(
+        env={"OGK_TLS_PIN_MODE": "ca_or_peer"}
+    )
+    assert cfg_mode_default.pinned_spki_sha256 == LETS_ENCRYPT_ROOT_SPKI_PINS
+
+    # 2. strict_peer thiếu pin -> báo lỗi ngay (fail-fast)
+    with pytest.raises(CertificatePinningError, match="strict_peer"):
+        resolve_default_tls_config(env={"OGK_TLS_PIN_MODE": "strict_peer"})
+    with pytest.raises(CertificatePinningError, match="strict_peer"):
+        resolve_default_tls_config(
+            env={
+                "OGK_CA_BUNDLE": str(ca_pem),
+                "OGK_TLS_PIN_MODE": "strict_peer",
+            }
+        )
+    with pytest.raises(CertificatePinningError, match="strict_peer"):
+        TlsPinningConfig(verify_tls=True, pin_mode="strict_peer")
+
+    # 3. pin_mode không hợp lệ -> ValueError
+    with pytest.raises(ValueError, match="Unsupported OGK_TLS_PIN_MODE"):
+        resolve_default_tls_config(env={"OGK_TLS_PIN_MODE": "unknown"})
+    with pytest.raises(ValueError, match="Unsupported pin_mode"):
+        TlsPinningConfig(pin_mode="unknown")  # type: ignore[arg-type]
+
+    # 4. Local Lab CA qua env (không trộn Let's Encrypt pins)
+    cfg_lab_only = resolve_default_tls_config(
+        env={"OGK_CA_BUNDLE": str(ca_pem)}
+    )
+    assert cfg_lab_only.ca_bundle_path == str(ca_pem)
+    assert cfg_lab_only.pinned_spki_sha256 == ()
+    assert cfg_lab_only.has_custom_tls is True
+
+    # 5. Kiểm tra đủ 3 client với env tối thiểu & strict_peer lỗi
+    cfg_mgr = AgentConfigManager(
+        tmp_path / "env_clients.json",
+        protect_fn=lambda b: b,
+        unprotect_fn=lambda b: b,
+        env={},
+    )
+    cache = LocalCache(tmp_path / "env_clients.db")
+
+    for k in (
+        "OGK_CA_BUNDLE",
+        "OGK_TLS_SPKI_PINS",
+        "OGK_TLS_PIN_MODE",
+        "OGK_VERIFY_TLS",
+    ):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("OGK_VERIFY_TLS", "true")
+    ec_min = EnrollClient(cfg_mgr)
+    hb_min = HeartbeatClient(cfg_mgr, cache)
+    ws_min = AgentWebSocketClient(cfg_mgr, lambda _m: {"status": "EXECUTED"})
+    assert ec_min._tls_config.pinned_spki_sha256 == LETS_ENCRYPT_ROOT_SPKI_PINS
+    assert hb_min._tls_config.pinned_spki_sha256 == LETS_ENCRYPT_ROOT_SPKI_PINS
+    assert ws_min._tls_config.pinned_spki_sha256 == LETS_ENCRYPT_ROOT_SPKI_PINS
+
+    monkeypatch.setenv("OGK_TLS_PIN_MODE", "strict_peer")
+    with pytest.raises(CertificatePinningError):
+        EnrollClient(cfg_mgr)
+    with pytest.raises(CertificatePinningError):
+        HeartbeatClient(cfg_mgr, cache)
+    with pytest.raises(CertificatePinningError):
+        AgentWebSocketClient(cfg_mgr, lambda _m: {"status": "EXECUTED"})
+
+    # 6. Cả 3 client với Local Lab CA + thay mới cert cùng CA + pin sai
+    monkeypatch.setenv("OGK_CA_BUNDLE", str(ca_pem))
+    monkeypatch.setenv("OGK_TLS_SPKI_PINS", ca_pin)
+    monkeypatch.setenv("OGK_TLS_PIN_MODE", "ca_or_peer")
+
+    with _run_https_server(leaf2_pem, leaf2_key_pem) as renewed_url:
+        cfg_mgr.save(AgentConfig(server_url=renewed_url))
+        ec_ok = EnrollClient(cfg_mgr)
+        assert ec_ok.pair("12345678", server_url=renewed_url).device_id == (
+            "dev_tls_01"
+        )
+        hb_ok = HeartbeatClient(cfg_mgr, cache)
+        assert hb_ok.check_health_and_sync_clock()[0] is True
+
+        # strict_peer ghim leaf1 phải từ chối leaf2 trên cả Enroll & Heartbeat
+        strict_cfg = TlsPinningConfig.for_local_lab_ca(
+            str(ca_pem), pinned_spki_sha256=[leaf1_pin], pin_mode="strict_peer"
+        )
+        with pytest.raises(EnrollmentError):
+            EnrollClient(cfg_mgr, tls_config=strict_cfg).pair(
+                "12345678", server_url=renewed_url
+            )
+        assert (
+            HeartbeatClient(
+                cfg_mgr, cache, tls_config=strict_cfg
+            ).check_health_and_sync_clock()[0]
+            is False
+        )
+
+    # Rogue CA bị cả Heartbeat lẫn WSS từ chối
+    with _run_https_server(rogue_pem, rogue_key) as rogue_url:
+        cfg_mgr.save(AgentConfig(server_url=rogue_url))
+        assert HeartbeatClient(cfg_mgr, cache).check_health_and_sync_clock()[
+            0
+        ] is False
+
+    # WSS thật với leaf2 (gia hạn cùng CA) + CA pin -> kết nối thành công
+    async def _exercise_wss_renewed_cert() -> None:
+        import websockets
+
+        srv_ssl = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        srv_ssl.load_cert_chain(str(leaf2_pem), str(leaf2_key_pem))
+
+        async def _ws_echo(ws: Any) -> None:
+            await ws.close()
+
+        async with websockets.serve(
+            _ws_echo, "127.0.0.1", 0, ssl=srv_ssl
+        ) as srv:
+            port = srv.sockets[0].getsockname()[1]
+            url = f"wss://127.0.0.1:{port}/ws/commands"
+            cfg_mgr.save(
+                AgentConfig(
+                    server_url=f"https://127.0.0.1:{port}",
+                    device_id="dev_wss_renew",
+                    access_token="tok_wss",
+                )
+            )
+            ws_ca = AgentWebSocketClient(
+                cfg_mgr, lambda _m: {"status": "EXECUTED"}
+            )
+            kw = ws_ca.build_connect_kwargs(cfg_mgr.load(), url)
+            async with websockets.connect(url, **kw):
+                pass
+
+    asyncio.run(_exercise_wss_renewed_cert())

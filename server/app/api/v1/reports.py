@@ -46,6 +46,46 @@ from server.app.schemas.report import (
 
 router = APIRouter(prefix="/reports", tags=["Reports & Analytics (F3)"])
 
+APP_USAGE_EVENT_TYPES: frozenset[str] = (
+    APP_EVENT_TYPES - APP_BLOCKED_EVENT_TYPES
+)
+WEB_USAGE_EVENT_TYPES: frozenset[str] = (
+    WEB_EVENT_TYPES - WEB_BLOCKED_EVENT_TYPES
+)
+_MULTIPART_PUBLIC_SUFFIXES: frozenset[str] = frozenset(
+    {
+        "edu.vn",
+        "gov.vn",
+        "com.vn",
+        "net.vn",
+        "org.vn",
+        "info.vn",
+        "ac.vn",
+        "co.uk",
+        "org.uk",
+        "ac.uk",
+        "com.au",
+        "edu.au",
+        "co.jp",
+        "ne.jp",
+    }
+)
+
+
+def to_second_level_domain(raw_domain: str) -> str:
+    """Rút gọn FQDN về tên miền cấp hai (hỗ trợ .edu.vn, .co.uk...)."""
+    host = raw_domain.strip().lower()
+    if host.startswith("*."):
+        host = host[2:]
+    host = host.rstrip(".")
+    parts = [part for part in host.split(".") if part]
+    if len(parts) <= 2:
+        return host
+    tail2 = ".".join(parts[-2:])
+    if tail2 in _MULTIPART_PUBLIC_SUFFIXES:
+        return ".".join(parts[-3:])
+    return tail2
+
 
 def _resolve_authorized_child(
     db: Session,
@@ -164,6 +204,8 @@ def build_child_report(
     app_buckets: dict[str, list[int]] = {}
     domain_buckets: dict[str, list[int]] = {}
     blocked_domain_buckets: dict[str, list[int]] = {}
+    app_blocked_by_subject: dict[str, int] = {}
+    web_blocked_by_domain: dict[str, int] = {}
 
     total_active_seconds = 0
     web_blocked_total = 0
@@ -188,22 +230,30 @@ def build_child_report(
         elif etype in SECURITY_ALERT_EVENT_TYPES:
             tamper_alert_total += 1
 
-        if etype in APP_EVENT_TYPES:
+        if etype in APP_USAGE_EVENT_TYPES:
             bucket = app_buckets.setdefault(ev.subject, [0, 0, 0])
             bucket[0] += dur
             bucket[1] += 1
-            if etype in APP_BLOCKED_EVENT_TYPES:
-                bucket[2] += 1
-        elif etype in WEB_EVENT_TYPES:
-            dom = ev.subject.lower()
+        elif etype in APP_BLOCKED_EVENT_TYPES:
+            app_blocked_by_subject[ev.subject] = (
+                app_blocked_by_subject.get(ev.subject, 0) + 1
+            )
+        elif etype in WEB_USAGE_EVENT_TYPES:
+            dom = to_second_level_domain(ev.subject)
             bucket = domain_buckets.setdefault(dom, [0, 0, 0])
             bucket[0] += dur
             bucket[1] += 1
-            if etype in WEB_BLOCKED_EVENT_TYPES:
-                bucket[2] += 1
-                b_dom = blocked_domain_buckets.setdefault(dom, [0, 0, 0])
-                b_dom[1] += 1
-                b_dom[2] += 1
+        elif etype in WEB_BLOCKED_EVENT_TYPES:
+            dom = to_second_level_domain(ev.subject)
+            web_blocked_by_domain[dom] = web_blocked_by_domain.get(dom, 0) + 1
+            b_dom = blocked_domain_buckets.setdefault(dom, [0, 0, 0])
+            b_dom[1] += 1
+            b_dom[2] += 1
+
+    for subj, vals in app_buckets.items():
+        vals[2] = app_blocked_by_subject.get(subj, 0)
+    for dom, vals in domain_buckets.items():
+        vals[2] = web_blocked_by_domain.get(dom, 0)
 
     daily_usage = [
         DailyUsagePoint(
