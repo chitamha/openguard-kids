@@ -1,5 +1,5 @@
 /**
- * OpenGuard Kids (OGK) - 7x48 (336-bit) Schedule Matrix Drag-Select Editor
+ * OpenGuard Kids (OGK) - 7x48 (336-bit) Schedule Matrix Drag-Select & Mobile Day-Tab Editor
  * Compatible with server/app/schemas/policy.py and agent/core/schedule_matrix.py:
  * - Row 0..6: Monday .. Sunday
  * - Col 0..47: 30-minute slots (00:00 .. 23:30)
@@ -15,6 +15,7 @@ const DAY_LABELS = [
     'Thứ 7',
     'Chủ Nhật'
 ];
+const DAY_SHORT_LABELS = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
 const DAYS_PER_WEEK = 7;
 const BLOCKS_PER_DAY = 48;
 const TOTAL_BITS = DAYS_PER_WEEK * BLOCKS_PER_DAY;
@@ -28,6 +29,9 @@ class ScheduleMatrixEditor {
         this.onChange = typeof options.onChange === 'function' ? options.onChange : () => {};
         this.grid = this._createGrid(true);
         this.cells = [];
+        this.mobileSlots = [];
+        this.mobileDayButtons = [];
+        this.activeMobileDay = 0;
 
         this.isDragging = false;
         this.dragStart = null;
@@ -112,7 +116,7 @@ class ScheduleMatrixEditor {
             return;
         }
         if (presetName === 'school_hours') {
-            // 07:00 (14) -> 21:30 (43) allowed every day
+            // Ngày đi học: 07:00 (14) -> 21:30 (43) allowed
             for (let d = 0; d < DAYS_PER_WEEK; d += 1) {
                 for (let b = 0; b < BLOCKS_PER_DAY; b += 1) {
                     this.grid[d][b] = b >= 14 && b < 43;
@@ -132,12 +136,42 @@ class ScheduleMatrixEditor {
             }
             this._refreshCells();
             this.onChange(this.getBitstring());
+            return;
+        }
+        if (presetName === 'weekend_relax') {
+            // T2-T6: 16:00-21:00 (32..41), T7-CN: 08:00-22:00 (16..43)
+            for (let d = 0; d < DAYS_PER_WEEK; d += 1) {
+                const startBlock = d < 5 ? 32 : 16;
+                const endBlock = d < 5 ? 42 : 44;
+                for (let b = 0; b < BLOCKS_PER_DAY; b += 1) {
+                    this.grid[d][b] = b >= startBlock && b < endBlock;
+                }
+            }
+            this._refreshCells();
+            this.onChange(this.getBitstring());
+            return;
+        }
+        if (presetName === 'bedtime_curfew') {
+            // Giờ ngủ: khóa từ 21:30 -> 06:30 sáng (13..42 cho phép)
+            for (let d = 0; d < DAYS_PER_WEEK; d += 1) {
+                for (let b = 0; b < BLOCKS_PER_DAY; b += 1) {
+                    this.grid[d][b] = b >= 13 && b < 43;
+                }
+            }
+            this._refreshCells();
+            this.onChange(this.getBitstring());
         }
     }
 
     _render() {
         this.container.textContent = '';
         this.cells = Array.from({ length: DAYS_PER_WEEK }, () => new Array(BLOCKS_PER_DAY));
+        this.mobileSlots = [];
+        this.mobileDayButtons = [];
+
+        // 1. Desktop Drag-Select 7x48 Grid
+        const desktopWrap = document.createElement('div');
+        desktopWrap.className = 'matrix-desktop-view';
 
         const gridEl = document.createElement('div');
         gridEl.className = 'matrix-grid';
@@ -184,7 +218,52 @@ class ScheduleMatrixEditor {
             }
         }
 
-        this.container.appendChild(gridEl);
+        desktopWrap.appendChild(gridEl);
+        this.container.appendChild(desktopWrap);
+
+        // 2. Mobile Day-by-Day Tabs (T2 - CN)
+        const mobileWrap = document.createElement('div');
+        mobileWrap.className = 'matrix-mobile-view';
+
+        const dayTabs = document.createElement('div');
+        dayTabs.className = 'matrix-day-tabs';
+        dayTabs.setAttribute('role', 'tablist');
+        dayTabs.setAttribute('aria-label', 'Chọn ngày trong tuần');
+
+        for (let d = 0; d < DAYS_PER_WEEK; d += 1) {
+            const tabBtn = document.createElement('button');
+            tabBtn.type = 'button';
+            tabBtn.className = 'matrix-day-tab' + (d === this.activeMobileDay ? ' active' : '');
+            tabBtn.textContent = DAY_SHORT_LABELS[d];
+            tabBtn.setAttribute('aria-label', DAY_LABELS[d]);
+            tabBtn.addEventListener('click', () => {
+                this.activeMobileDay = d;
+                this._refreshCells();
+            });
+            this.mobileDayButtons.push(tabBtn);
+            dayTabs.appendChild(tabBtn);
+        }
+        mobileWrap.appendChild(dayTabs);
+
+        const slotGrid = document.createElement('div');
+        slotGrid.className = 'matrix-mobile-slots';
+        for (let b = 0; b < BLOCKS_PER_DAY; b += 1) {
+            const slotBtn = document.createElement('button');
+            slotBtn.type = 'button';
+            slotBtn.className = 'matrix-slot-pill';
+            slotBtn.textContent = this._formatSlotTime(b);
+            slotBtn.addEventListener('click', () => {
+                const dayIdx = this.activeMobileDay;
+                this.grid[dayIdx][b] = !this.grid[dayIdx][b];
+                this._refreshCells();
+                this.onChange(this.getBitstring());
+            });
+            this.mobileSlots.push(slotBtn);
+            slotGrid.appendChild(slotBtn);
+        }
+        mobileWrap.appendChild(slotGrid);
+        this.container.appendChild(mobileWrap);
+
         this._refreshCells();
     }
 
@@ -260,7 +339,7 @@ class ScheduleMatrixEditor {
         const bounds = this.isDragging ? this._getSelectionBounds() : null;
         for (let d = 0; d < DAYS_PER_WEEK; d += 1) {
             for (let b = 0; b < BLOCKS_PER_DAY; b += 1) {
-                const cell = this.cells[d][b];
+                const cell = this.cells[d] && this.cells[d][b];
                 if (!cell) {
                     continue;
                 }
@@ -279,6 +358,16 @@ class ScheduleMatrixEditor {
                 cell.setAttribute('aria-selected', String(this.grid[d][b]));
             }
         }
+
+        this.mobileDayButtons.forEach((btn, d) => {
+            btn.classList.toggle('active', d === this.activeMobileDay);
+        });
+        const activeRow = this.grid[this.activeMobileDay] || [];
+        this.mobileSlots.forEach((slotBtn, b) => {
+            const allowed = Boolean(activeRow[b]);
+            slotBtn.className = 'matrix-slot-pill ' + (allowed ? 'allowed' : 'blocked');
+            slotBtn.setAttribute('aria-pressed', String(allowed));
+        });
     }
 }
 

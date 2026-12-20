@@ -1,19 +1,7 @@
 {% extends "base.html" %}
+{% set active_nav = 'domains' %}
 
-{% block title %}Quản lý Tên miền &amp; NT6 — OpenGuard Kids{% endblock %}
-
-{% block nav %}
-<nav class="topbar-nav" aria-label="Điều hướng chính">
-    <a href="/dashboard" class="nav-link">Tổng quan</a>
-    <a href="/dashboard/reports" class="nav-link">Báo cáo</a>
-    <a href="/dashboard/domains" class="nav-link active" aria-current="page">Tên miền</a>
-</nav>
-{% endblock %}
-
-{% block header_actions %}
-<span id="parent-email-badge" class="pill pill-neutral hidden"></span>
-<button type="button" id="logout-btn" class="btn btn-outline btn-sm">Đăng xuất</button>
-{% endblock %}
+{% block title %}Ứng dụng &amp; Tên miền — OpenGuard Kids{% endblock %}
 
 {% block content %}
 <div class="dashboard-shell">
@@ -21,8 +9,8 @@
     <section class="card safesearch-card">
         <div class="safesearch-row">
             <div>
-                <h3>Quản lý Tên miền &amp; SafeSearch theo Hồ sơ trẻ</h3>
-                <p id="safesearch-meta" class="muted">Mỗi hồ sơ trẻ có bộ luật tên miền 6 nhóm và cấu hình SafeSearch riêng (ký HMAC-SHA256).</p>
+                <h1>Ứng dụng &amp; Tên miền</h1>
+                <p id="safesearch-meta" class="muted small-text">Quản lý tên miền, SafeSearch và chặn ứng dụng theo hồ sơ bé.</p>
             </div>
             <div class="safesearch-controls">
                 <select id="ss-child-select" class="select-input" aria-label="Chọn hồ sơ trẻ cấu hình tên miền và SafeSearch">
@@ -38,15 +26,13 @@
     </section>
 
     <!-- Banner bảo vệ Whitelist tối thượng NT6 (111.vn) -->
-    <section class="card nt6-shield-card" aria-label="Bảo vệ Whitelist khẩn cấp NT6">
+    <section id="nt6-section" class="card nt6-shield-card" aria-label="Bảo vệ Whitelist khẩn cấp NT6">
         <div class="nt6-header">
             <div>
-                <h2>Bảo vệ Whitelist Tối thượng — Nguyên tắc NT6</h2>
-                <p class="muted">
-                    7 tên miền cứu nạn &amp; bảo vệ trẻ em luôn được miễn chặn vĩnh viễn ở tầng DNS Proxy và API (cấm chặn, cấm gỡ whitelist, cấm xóa — trả HTTP <code>403 NT6_WHITELIST_PROTECTED</code>).
-                </p>
+                <h2>Khu vực an toàn miễn chặn (NT6)</h2>
+                <p class="muted small-text">7 tên miền cứu nạn &amp; trường học luôn được miễn chặn vĩnh viễn.</p>
             </div>
-            <span class="pill pill-safe">Bất biến • 7 miền</span>
+            <span class="pill pill-safe">7 miền an toàn</span>
         </div>
         <div id="nt6-chip-list" class="nt6-chip-list"></div>
     </section>
@@ -55,12 +41,12 @@
     <section class="card">
         <div class="card-header">
             <div>
-                <h3>6 Nhóm Danh mục Tên miền chuẩn (F2)</h3>
-                <small id="categories-total-meta" class="muted">Tổng số luật: --</small>
+                <h3>6 Nhóm Tên miền</h3>
+                <small id="categories-total-meta" class="muted">Tổng: --</small>
             </div>
             <div class="header-btn-group">
-                <button type="button" id="btn-seed-domains" class="btn btn-secondary btn-sm">
-                    Nạp bộ mẫu 210+ tên miền
+                <button type="button" id="btn-seed-domains" class="btn btn-primary-soft btn-sm">
+                    Nạp bộ mẫu
                 </button>
                 <button type="button" id="btn-toggle-add-domain" class="btn btn-primary btn-sm">
                     + Thêm tên miền
@@ -71,7 +57,7 @@
     </section>
 
     <!-- Form thêm / sửa luật tên miền -->
-    <section id="domain-form-card" class="card hidden">
+    <section id="domain-form-card" class="card card-tint hidden">
         <div class="card-header">
             <h3 id="domain-form-title">Thêm luật tên miền mới</h3>
             <button type="button" id="btn-cancel-domain-form" class="btn btn-outline btn-xs">Đóng</button>
@@ -87,10 +73,10 @@
                 <label for="input-category">Nhóm danh mục</label>
                 <select id="input-category" class="select-input" required>
                     <option value="education">Giáo dục &amp; Học tập (education)</option>
-                    <option value="kids_entertainment">Giải trí lành mạnh (kids_entertainment)</option>
+                    <option value="kids_entertainment">Giải trí phù hợp lứa tuổi (kids_entertainment)</option>
                     <option value="social_media">Mạng xã hội (social_media)</option>
                     <option value="online_games">Trò chơi trực tuyến (online_games)</option>
-                    <option value="harmful_content">Nội dung độc hại / DoH (harmful_content)</option>
+                    <option value="harmful_content">Không phù hợp lứa tuổi / DoH (harmful_content)</option>
                     <option value="uncategorized">Chưa phân loại (uncategorized)</option>
                 </select>
             </div>
@@ -128,7 +114,7 @@
                 <option value="allow">Đang cho phép</option>
             </select>
             <button type="button" id="btn-clear-filters" class="btn btn-outline btn-sm">Xóa lọc</button>
-            <span id="rules-count-pill" class="pill pill-neutral tabular-nums">0 luật</span>
+            <span id="rules-count-pill" class="pill pill-primary tabular-nums">0 luật</span>
         </div>
 
         <div class="table-scroll">
@@ -146,36 +132,41 @@
             </table>
         </div>
     </section>
+
+    <!-- Quản lý Ứng dụng cấm bằng SHA-256 (Policy blocked_app_hashes) -->
+    <section id="app-hash-section" class="card">
+        <div class="card-header">
+            <h3>Chặn Ứng dụng (SHA-256)</h3>
+            <span id="app-hash-count-pill" class="pill pill-neutral tabular-nums">0 mã</span>
+        </div>
+
+        <form id="app-hash-form" class="inline-form" style="margin-top: 0;">
+            <input id="input-app-hash" type="text" maxlength="64" placeholder="Nhập mã SHA-256 (64 ký tự hex)">
+            <input id="input-app-hash-note" type="text" maxlength="100" placeholder="Ghi chú tên app (vd: game_launcher.exe)">
+            <button type="submit" id="btn-add-app-hash" class="btn btn-primary btn-sm">+ Thêm mã chặn</button>
+        </form>
+        <ul id="app-hash-list" class="item-list mt-1"></ul>
+    </section>
 </div>
 {% endblock %}
 
 {% block scripts %}
+<script src="/dashboard/static/js/common.js"></script>
 <script>
 (function initDomainsPage() {
     'use strict';
 
-    const TOKEN_KEY = 'ogk_access_token';
-    const CHILD_STORAGE_KEY = 'ogk_selected_child_id';
-    const toastContainer = document.getElementById('toast-container');
+    // Bảo mật: X-CSRF-Token được đính kèm qua OGKCommon.apiFetch
+    const {
+        CATEGORY_META,
+        getSavedChildId,
+        persistSelectedChildId,
+        showToast,
+        apiFetch,
+        extractErrorMessage,
+        initNavigationShell
+    } = window.OGKCommon;
 
-    function getSavedChildId() {
-        const param = new URLSearchParams(window.location.search).get('child_id');
-        if (param && Number(param) > 0) {
-            return Number(param);
-        }
-        const stored = localStorage.getItem(CHILD_STORAGE_KEY);
-        return stored && Number(stored) > 0 ? Number(stored) : null;
-    }
-
-    function persistSelectedChildId(childId) {
-        if (!childId) {
-            return;
-        }
-        localStorage.setItem(CHILD_STORAGE_KEY, String(childId));
-        const url = new URL(window.location.href);
-        url.searchParams.set('child_id', String(childId));
-        window.history.replaceState({}, '', url.pathname + url.search);
-    }
     const nt6ChipList = document.getElementById('nt6-chip-list');
     const categoryGrid = document.getElementById('category-cards-grid');
     const tbody = document.getElementById('tbody-domain-rules');
@@ -189,99 +180,105 @@
     const ssToggleText = document.getElementById('ss-toggle-text');
     const ssSaveBtn = document.getElementById('btn-save-safesearch');
     const ssMeta = document.getElementById('safesearch-meta');
+    const appHashListEl = document.getElementById('app-hash-list');
 
+    let currentUser = null;
     let selectedCategory = '';
     let categoryLabels = {};
+    let currentAppHashes = [];
     let searchTimer = null;
-
-    function showToast(message, variant) {
-        const el = document.createElement('div');
-        el.className = 'toast toast-' + (variant || 'info');
-        el.textContent = message;
-        toastContainer.appendChild(el);
-        setTimeout(() => el.remove(), 4500);
-    }
-
-    function getCsrfToken() {
-        const match = document.cookie.match(/(?:^|;\s*)ogk_csrf_token=([^;]+)/);
-        return match ? decodeURIComponent(match[1]) : '';
-    }
-
-    async function refreshSessionToken() {
-        try {
-            const headers = {};
-            const csrf = getCsrfToken();
-            if (csrf) {
-                headers['X-CSRF-Token'] = csrf;
-            }
-            const res = await fetch('/api/v1/auth/refresh', {
-                method: 'POST',
-                credentials: 'include',
-                headers
-            });
-            if (!res.ok) {
-                return false;
-            }
-            const data = await res.json();
-            if (data && data.access_token) {
-                sessionStorage.setItem(TOKEN_KEY, data.access_token);
-            }
-            return true;
-        } catch (_err) {
-            return false;
-        }
-    }
-
-    async function apiFetch(url, options, retried) {
-        const opts = Object.assign({ credentials: 'include' }, options || {});
-        const headers = Object.assign({}, opts.headers || {});
-        const method = String(opts.method || 'GET').toUpperCase();
-        const token = sessionStorage.getItem(TOKEN_KEY);
-        if (token && !headers.Authorization) {
-            headers.Authorization = 'Bearer ' + token;
-        }
-        if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && !headers['X-CSRF-Token']) {
-            const csrf = getCsrfToken();
-            if (csrf) {
-                headers['X-CSRF-Token'] = csrf;
-            }
-        }
-        opts.headers = headers;
-
-        const res = await fetch(url, opts);
-        if (res.status === 401 && !retried) {
-            const refreshed = await refreshSessionToken();
-            if (refreshed) {
-                return apiFetch(url, options, true);
-            }
-            sessionStorage.removeItem(TOKEN_KEY);
-            window.location.replace('/dashboard/login');
-        }
-        return res;
-    }
-
-    async function extractErrorMessage(res, fallback) {
-        try {
-            const body = await res.json();
-            if (body && body.detail) {
-                if (typeof body.detail === 'string') {
-                    return body.detail;
-                }
-                if (body.detail.message) {
-                    return body.detail.message;
-                }
-                if (Array.isArray(body.detail) && body.detail[0] && body.detail[0].msg) {
-                    return body.detail[0].msg;
-                }
-            }
-        } catch (_err) {
-            // ignore parse error
-        }
-        return fallback + ' (HTTP ' + res.status + ')';
-    }
 
     function updateSafeSearchLabel() {
         ssToggleText.textContent = ssToggle.checked ? 'SafeSearch: ĐANG BẬT' : 'SafeSearch: ĐANG TẮT';
+    }
+
+    function getLocalHashNotesKey() {
+        return 'ogk_app_hash_notes_' + (ssChildSelect.value || 'default');
+    }
+
+    function getLocalHashNotes() {
+        try {
+            return JSON.parse(localStorage.getItem(getLocalHashNotesKey()) || '{}') || {};
+        } catch (_err) {
+            return {};
+        }
+    }
+
+    function saveLocalHashNote(hashHex, note) {
+        if (!note) {
+            return;
+        }
+        const notes = getLocalHashNotes();
+        notes[hashHex.toLowerCase()] = note;
+        localStorage.setItem(getLocalHashNotesKey(), JSON.stringify(notes));
+    }
+
+    function renderAppHashes() {
+        document.getElementById('app-hash-count-pill').textContent = currentAppHashes.length + ' mã SHA-256';
+        appHashListEl.textContent = '';
+        if (!currentAppHashes.length) {
+            const li = document.createElement('li');
+            li.className = 'item-empty muted';
+            li.textContent = 'Chưa có mã SHA-256 ứng dụng nào bị chặn cho hồ sơ này.';
+            appHashListEl.appendChild(li);
+            return;
+        }
+        const notesMap = getLocalHashNotes();
+        currentAppHashes.forEach((digest) => {
+            const li = document.createElement('li');
+            li.className = 'item-row';
+
+            const left = document.createElement('div');
+            const code = document.createElement('code');
+            code.textContent = digest;
+            const noteLine = document.createElement('div');
+            noteLine.className = 'small-text muted';
+            // TODO: Backend PolicyResponse hiện lưu mảng blocked_app_hashes; ghi chú cục bộ chỉ hỗ trợ tham chiếu nhanh trên trình duyệt.
+            noteLine.textContent = notesMap[digest.toLowerCase()]
+                ? 'Ghi chú: ' + notesMap[digest.toLowerCase()]
+                : 'Ứng dụng bị chặn theo chữ ký tệp SHA-256';
+            left.appendChild(code);
+            left.appendChild(noteLine);
+
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'btn btn-danger-soft btn-xs';
+            delBtn.textContent = 'Gỡ chặn';
+            if (currentUser && currentUser.role === 'child-view') {
+                delBtn.classList.add('hidden');
+            }
+            delBtn.addEventListener('click', () => removeAppHash(digest));
+
+            li.appendChild(left);
+            li.appendChild(delBtn);
+            appHashListEl.appendChild(li);
+        });
+    }
+
+    async function saveAppHashes(nextHashes, toastMsg) {
+        const childId = ssChildSelect.value;
+        if (!childId) {
+            return;
+        }
+        const res = await apiFetch('/api/v1/policy/' + encodeURIComponent(childId), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ blocked_app_hashes: nextHashes })
+        });
+        if (!res.ok) {
+            showToast(await extractErrorMessage(res, 'Cập nhật SHA-256 thất bại'), 'error');
+            return;
+        }
+        const updated = await res.json();
+        currentAppHashes = Array.isArray(updated.blocked_app_hashes) ? updated.blocked_app_hashes : [];
+        renderAppHashes();
+        ssMeta.textContent = 'Policy v' + updated.policy_version + ' | Ký HMAC-SHA256 hợp lệ';
+        showToast(toastMsg, 'success');
+    }
+
+    async function removeAppHash(digest) {
+        const next = currentAppHashes.filter((h) => h.toLowerCase() !== digest.toLowerCase());
+        await saveAppHashes(next, 'Đã gỡ mã ứng dụng khỏi danh sách chặn.');
     }
 
     async function loadSafeSearchForChild() {
@@ -290,6 +287,8 @@
             ssToggle.disabled = true;
             ssSaveBtn.disabled = true;
             ssMeta.textContent = 'Chưa có hồ sơ trẻ. Tạo hồ sơ tại trang Tổng quan.';
+            currentAppHashes = [];
+            renderAppHashes();
             return;
         }
         const res = await apiFetch('/api/v1/policy/' + encodeURIComponent(childId));
@@ -299,10 +298,12 @@
         }
         const policy = await res.json();
         ssToggle.checked = Boolean(policy.safesearch_enforced);
-        ssToggle.disabled = false;
-        ssSaveBtn.disabled = false;
+        ssToggle.disabled = currentUser.role === 'child-view';
+        ssSaveBtn.disabled = ssToggle.disabled;
         updateSafeSearchLabel();
         ssMeta.textContent = 'Policy v' + policy.policy_version + ' | Ký HMAC-SHA256 hợp lệ';
+        currentAppHashes = Array.isArray(policy.blocked_app_hashes) ? policy.blocked_app_hashes : [];
+        renderAppHashes();
     }
 
     async function saveSafeSearch() {
@@ -343,7 +344,7 @@
         (data.permanent_nt6_whitelist || []).forEach((dom) => {
             const chip = document.createElement('span');
             chip.className = 'nt6-chip';
-            chip.textContent = '🛡 ' + dom;
+            chip.textContent = '🛡️ ' + dom;
             nt6ChipList.appendChild(chip);
         });
 
@@ -357,7 +358,7 @@
         allTitle.className = 'cat-title';
         allTitle.textContent = 'Tất cả danh mục';
         const allCount = document.createElement('strong');
-        allCount.className = 'cat-count tabular-nums';
+        allCount.className = 'cat-count';
         allCount.textContent = String(data.total_rules);
         allBtn.appendChild(allTitle);
         allBtn.appendChild(allCount);
@@ -370,17 +371,20 @@
 
         (data.categories || []).forEach((cat) => {
             categoryLabels[cat.category] = cat.label;
+            const meta = CATEGORY_META[cat.category] || { color: '#14B8A6' };
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'category-tile' + (selectedCategory === cat.category ? ' active' : '');
             if (cat.category === 'emergency_nt6') {
                 btn.classList.add('cat-nt6');
             }
+            btn.style.borderTop = '3px solid ' + meta.color;
+
             const title = document.createElement('span');
             title.className = 'cat-title';
             title.textContent = cat.label;
             const count = document.createElement('strong');
-            count.className = 'cat-count tabular-nums';
+            count.className = 'cat-count';
             count.textContent = String(cat.count);
             btn.appendChild(title);
             btn.appendChild(count);
@@ -450,7 +454,10 @@
             tr.appendChild(tdDom);
 
             const tdCat = document.createElement('td');
-            tdCat.textContent = categoryLabels[rule.category] || rule.category;
+            const catPill = document.createElement('span');
+            catPill.className = 'pill cat-badge-' + (CATEGORY_META[rule.category] ? rule.category : (rule.is_nt6_protected ? 'education' : 'uncategorized'));
+            catPill.textContent = (CATEGORY_META[rule.category] && CATEGORY_META[rule.category].short) || categoryLabels[rule.category] || rule.category;
+            tdCat.appendChild(catPill);
             tr.appendChild(tdCat);
 
             const tdStatus = document.createElement('td');
@@ -485,14 +492,14 @@
 
             if (rule.is_nt6_protected) {
                 const locked = document.createElement('span');
-                locked.className = 'muted lock-label';
+                locked.className = 'lock-label';
                 locked.textContent = 'Khóa bảo vệ 111';
                 tdActions.appendChild(locked);
-            } else {
+            } else if (currentUser.role !== 'child-view') {
                 const toggleBtn = document.createElement('button');
                 toggleBtn.type = 'button';
-                toggleBtn.className = 'btn btn-outline btn-xs';
-                toggleBtn.textContent = rule.is_blocked ? 'Bỏ chặn' : 'Chặn';
+                toggleBtn.className = rule.is_blocked ? 'btn btn-soft-safe btn-xs' : 'btn btn-outline btn-xs';
+                toggleBtn.textContent = rule.is_blocked ? 'Cho phép' : 'Chặn';
                 toggleBtn.addEventListener('click', () => quickToggleBlock(rule));
 
                 const editBtn = document.createElement('button');
@@ -503,7 +510,7 @@
 
                 const delBtn = document.createElement('button');
                 delBtn.type = 'button';
-                delBtn.className = 'btn btn-danger btn-xs';
+                delBtn.className = 'btn btn-danger-soft btn-xs';
                 delBtn.textContent = 'Xóa';
                 delBtn.addEventListener('click', () => deleteRule(rule));
 
@@ -560,7 +567,7 @@
             return;
         }
         showToast(
-            (nextBlocked ? 'Đã chặn ' : 'Đã bỏ chặn ') + rule.domain + '.',
+            (nextBlocked ? 'Đã chặn ' : 'Đã cho phép ') + rule.domain + '.',
             'success'
         );
         await loadRules();
@@ -614,6 +621,22 @@
         await Promise.all([loadCategories(), loadRules()]);
     });
 
+    document.getElementById('app-hash-form').addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        if (!currentUser || currentUser.role === 'child-view') return;
+        const hashVal = document.getElementById('input-app-hash').value.trim().toLowerCase();
+        const noteVal = document.getElementById('input-app-hash-note').value.trim();
+        if (!/^[0-9a-f]{64}$/.test(hashVal)) {
+            showToast('Mã SHA-256 phải gồm đúng 64 ký tự hex (0-9, a-f).', 'error');
+            return;
+        }
+        saveLocalHashNote(hashVal, noteVal);
+        const nextHashes = Array.from(new Set([...currentAppHashes, hashVal]));
+        await saveAppHashes(nextHashes, 'Đã thêm mã SHA-256 vào danh sách chặn ứng dụng.');
+        document.getElementById('input-app-hash').value = '';
+        document.getElementById('input-app-hash-note').value = '';
+    });
+
     document.getElementById('btn-seed-domains').addEventListener('click', async () => {
         const qs = ssChildSelect.value
             ? '?child_id=' + encodeURIComponent(ssChildSelect.value)
@@ -655,36 +678,27 @@
     ssToggle.addEventListener('change', updateSafeSearchLabel);
     ssSaveBtn.addEventListener('click', saveSafeSearch);
 
-    document.getElementById('logout-btn').addEventListener('click', async () => {
-        try {
-            const res = await apiFetch('/api/v1/auth/logout', { method: 'POST' });
-            if (!res.ok && res.status !== 401) {
-                showToast('Đăng xuất thất bại (HTTP ' + res.status + ').', 'error');
-                return;
-            }
-        } catch (_err) {
-            showToast('Không thể kết nối máy chủ khi đăng xuất.', 'error');
-            return;
-        }
-        sessionStorage.removeItem(TOKEN_KEY);
-        window.location.replace('/dashboard/login');
-    });
-
     async function bootstrap() {
         const meRes = await apiFetch('/api/v1/auth/me');
         if (!meRes.ok) {
             return;
         }
-        const me = await meRes.json();
-        const emailBadge = document.getElementById('parent-email-badge');
-        emailBadge.textContent = me.email || '';
-        emailBadge.classList.remove('hidden');
+        currentUser = await meRes.json();
+        initNavigationShell(currentUser);
+        if (currentUser.role === 'child-view') {
+            document.getElementById('btn-seed-domains').classList.add('hidden');
+            document.getElementById('btn-toggle-add-domain').classList.add('hidden');
+            document.getElementById('app-hash-form').classList.add('hidden');
+            ssSaveBtn.classList.add('hidden');
+        }
 
         const childRes = await apiFetch('/api/v1/policy/children');
         ssChildSelect.textContent = '';
+        let hasChildren = false;
         if (childRes.ok) {
             const children = await childRes.json();
             if (Array.isArray(children) && children.length > 0) {
+                hasChildren = true;
                 const savedId = getSavedChildId();
                 let selectedId = children[0].id;
                 children.forEach((child) => {
@@ -699,6 +713,12 @@
                 ssChildSelect.value = String(selectedId);
                 persistSelectedChildId(selectedId);
             }
+        }
+        if (!hasChildren) {
+            const emptyOpt = document.createElement('option');
+            emptyOpt.value = '';
+            emptyOpt.textContent = '-- Chưa có hồ sơ trẻ --';
+            ssChildSelect.appendChild(emptyOpt);
         }
         await Promise.all([loadSafeSearchForChild(), loadCategories(), loadRules()]);
     }
