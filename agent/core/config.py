@@ -32,6 +32,7 @@ import urllib.parse
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from agent.storage.acl_manager import apply_directory_acl
 from agent.storage.local_cache import default_data_dir
 
 logger = logging.getLogger("OGK-Config")
@@ -186,6 +187,7 @@ def dpapi_protect(
     plaintext: bytes,
     *,
     local_machine: bool = True,
+    entropy: bytes | None = None,
     windll: Any | None = None,
 ) -> bytes:
     """Mã hóa dữ liệu nhạy cảm bằng Windows DPAPI (CryptProtectData)."""
@@ -199,13 +201,18 @@ def dpapi_protect(
         flags |= CRYPTPROTECT_LOCAL_MACHINE
 
     in_blob, _buf = _bytes_to_blob(plaintext)
+    if entropy is not None:
+        ent_blob, _ent_buf = _bytes_to_blob(entropy)
+        ent_ref: Any = ctypes.byref(ent_blob)
+    else:
+        ent_ref = None
     out_blob = DATA_BLOB()
     _clear_last_error(dll)
     ok = int(
         dll.crypt32.CryptProtectData(
             ctypes.byref(in_blob),
             None,
-            None,
+            ent_ref,
             None,
             None,
             flags,
@@ -226,6 +233,7 @@ def dpapi_protect(
 def dpapi_unprotect(
     ciphertext: bytes,
     *,
+    entropy: bytes | None = None,
     windll: Any | None = None,
 ) -> bytes:
     """Giải mã dữ liệu đã bảo vệ bởi Windows DPAPI (CryptUnprotectData)."""
@@ -235,13 +243,18 @@ def dpapi_unprotect(
     _configure_dpapi_prototypes(dll)
 
     in_blob, _buf = _bytes_to_blob(ciphertext)
+    if entropy is not None:
+        ent_blob, _ent_buf = _bytes_to_blob(entropy)
+        ent_ref: Any = ctypes.byref(ent_blob)
+    else:
+        ent_ref = None
     out_blob = DATA_BLOB()
     _clear_last_error(dll)
     ok = int(
         dll.crypt32.CryptUnprotectData(
             ctypes.byref(in_blob),
             None,
-            None,
+            ent_ref,
             None,
             None,
             CRYPTPROTECT_UI_FORBIDDEN,
@@ -595,6 +608,20 @@ class AgentConfig:
         )
 
 
+def _default_acl_applier_for(
+    config_path: Path,
+    *,
+    os_name: str | None = None,
+) -> Callable[[str | Path], Any] | None:
+    """Mặc định khóa ACL NTFS khi lưu vào default_data_dir() trên Windows."""
+    eff_os = os.name if os_name is None else os_name
+    if eff_os == "nt" and config_path.parent.resolve() == (
+        default_data_dir().resolve()
+    ):
+        return apply_directory_acl
+    return None
+
+
 class AgentConfigManager:
     """Nạp và lưu cấu hình Agent xuống JSON có mã hóa AES-GCM + DPAPI."""
 
@@ -622,7 +649,11 @@ class AgentConfigManager:
         )
         self._env: Mapping[str, str] = os.environ if env is None else env
         self._allow_legacy_plaintext = bool(allow_legacy_plaintext)
-        self._acl_applier = acl_applier
+        self._acl_applier = (
+            _default_acl_applier_for(self._config_path)
+            if acl_applier is None
+            else acl_applier
+        )
         self._lock = threading.RLock()
 
     @property

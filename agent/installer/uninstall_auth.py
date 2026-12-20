@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 import getpass
 import importlib
 import json
+import logging
 import os
 from pathlib import Path
 import socket
@@ -42,9 +43,13 @@ from agent.core.config import (  # noqa: E402
     ENV_SERVER_URL,
     AgentConfig,
     AgentConfigManager,
+    normalize_server_url,
+    parse_spki_pins,
     verify_uninstall_recovery_code,
 )
 from agent.storage.local_cache import default_data_dir  # noqa: E402
+
+logger = logging.getLogger("OGK-UninstallAuth")
 
 UNINSTALL_AUDIT_FILENAME: str = "uninstall_audit.log"
 ALLOWED_UNINSTALL_ROLES: frozenset[str] = frozenset({"parent", "admin"})
@@ -385,15 +390,44 @@ def verify_parent_and_record_uninstall(
                 if machine_env is not None
                 else _read_machine_env(winreg_loader)
             )
-            fb_url = (
-                eff_machine_env.get(ENV_SERVER_URL, "").strip()
-                or DEFAULT_SERVER_URL
-            )
-            fb_pin = (
+            raw_url = eff_machine_env.get(ENV_SERVER_URL, "").strip()
+            fb_url = DEFAULT_SERVER_URL
+            if raw_url:
+                try:
+                    fb_url = normalize_server_url(raw_url)
+                except ValueError as exc:
+                    logger.warning(
+                        "Ignored invalid %s in HKLM Environment: %s",
+                        ENV_SERVER_URL,
+                        exc,
+                    )
+            raw_pin = (
                 cfg.server_spki_pin
                 or eff_machine_env.get(ENV_SERVER_SPKI_PIN, "").strip()
                 or None
             )
+            fb_pin: str | None = None
+            if raw_pin is not None:
+                try:
+                    pins = parse_spki_pins(raw_pin)
+                    fb_pin = ",".join(pins) if pins else None
+                except ValueError as exc:
+                    logger.warning(
+                        "Rejected invalid %s in HKLM Environment: %s",
+                        ENV_SERVER_SPKI_PIN,
+                        exc,
+                    )
+                    return UninstallAuthResult(
+                        authorized=False,
+                        reason=(
+                            "Cấu hình OGK_SERVER_SPKI_PIN trong HKLM "
+                            "không hợp lệ."
+                        ),
+                        parent_email=clean_email,
+                        device_id=cfg.device_id,
+                        server_unpaired=False,
+                        config_corrupted=True,
+                    )
             fb_ca = (
                 cfg.ca_bundle_path
                 or eff_machine_env.get(ENV_CA_BUNDLE, "").strip()

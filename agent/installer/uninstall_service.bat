@@ -109,7 +109,7 @@ for %%F in (config.json agent.db agent.db-wal agent.db-shm) do (
         )
     )
 )
-for %%V in (OGK_SERVER_URL OGK_SERVER_SPKI_PIN OGK_CA_BUNDLE OGK_FAIL_MODE OGK_OFFLINE_MAX_DAYS) do (
+for %%V in (OGK_SERVER_URL OGK_SERVER_SPKI_PIN OGK_CA_BUNDLE OGK_FAIL_MODE OGK_OFFLINE_MAX_DAYS OGK_TLS_SPKI_PINS OGK_TLS_PIN_MODE OGK_VERIFY_TLS OGK_POLICY_TZ_OFFSET) do (
     reg.exe delete "%ENV_REG%" /v %%V /f >nul 2>&1
 )
 

@@ -543,6 +543,62 @@ def test_step1b_dpapi_last_error_acl_public_disk_ws_pin_and_app_cooldown(
     monkeypatch.setattr(ctypes, "WinDLL", None, raising=False)
     assert config_mod._get_windll() is None
 
+    # 1b. dpapi_protect / dpapi_unprotect with optional entropy & default ACL
+    from agent.storage.acl_manager import apply_directory_acl
+
+    seen_entropy: list[bool] = []
+
+    class _EntCrypt32:
+        @staticmethod
+        def CryptProtectData(
+            _in_b: Any, _desc: Any, ent_b: Any, *_rest: Any
+        ) -> int:
+            seen_entropy.append(ent_b is not None)
+            out_ptr = _rest[-1]._obj
+            out_ptr.cbData = 1
+            buf = ctypes.create_string_buffer(b"x", 1)
+            out_ptr.pbData = ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))
+            return 1
+
+        @staticmethod
+        def CryptUnprotectData(
+            _in_b: Any, _desc: Any, ent_b: Any, *_rest: Any
+        ) -> int:
+            seen_entropy.append(ent_b is not None)
+            out_ptr = _rest[-1]._obj
+            out_ptr.cbData = 1
+            buf = ctypes.create_string_buffer(b"x", 1)
+            out_ptr.pbData = ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))
+            return 1
+
+    class _EntKernel32:
+        @staticmethod
+        def LocalFree(_p: Any) -> None:
+            pass
+
+    class _EntWinDLL:
+        crypt32 = _EntCrypt32()
+        kernel32 = _EntKernel32()
+
+    assert config_mod.dpapi_protect(
+        b"x", entropy=b"dyn-ent", windll=_EntWinDLL()
+    ) == b"x"
+    assert config_mod.dpapi_unprotect(
+        b"x", entropy=b"dyn-ent", windll=_EntWinDLL()
+    ) == b"x"
+    assert seen_entropy == [True, True]
+
+    def_dir = config_mod.default_data_dir()
+    assert config_mod._default_acl_applier_for(
+        def_dir / "config.json", os_name="nt"
+    ) is apply_directory_acl
+    assert config_mod._default_acl_applier_for(
+        tmp_path / "config.json", os_name="nt"
+    ) is None
+    assert config_mod._default_acl_applier_for(
+        def_dir / "config.json", os_name="posix"
+    ) is None
+
     # 2. _clear_last_error & _format_dpapi_error with use_ctypes_last_error
     err_state = {"val": 87}
     monkeypatch.setattr(

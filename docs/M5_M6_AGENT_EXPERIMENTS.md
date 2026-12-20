@@ -49,27 +49,33 @@ Tài liệu tổng hợp thiết kế kiến trúc, bảng so sánh kỹ thuật
 
 ## 3. Mục M4 — Đo hiệu năng CPU & RAM của Agent (`n = 35` mẫu/chế độ)
 
-### 3.1. Phương pháp đo
-- Đo trực tiếp bằng `psutil.Process` trên máy thật `Windows 11 Pro (10.0.26300, AMD64, 16 logical CPUs, 15.31 GB RAM)` với **đồng thời** các thành phần lõi của Agent: `AgentServiceCoordinator`, `LocalDNSProxy` (UDP loopback cục bộ), `AppBlocker` (quét tiến trình Windows thật), `TimeTracker`, `ClockGuard`, `NamedPipeServer` và `LocalCache` (SQLite WAL).
-- **Chế độ Rảnh (Idle):** `35` mẫu cách nhau `1 giây`, mô phỏng trẻ rời máy (`idle_seconds = 120s`), không có truy vấn DNS hay tác vụ ghi dồn dập.
-- **Chế độ Cao điểm (Peak):** `35` mẫu cách nhau `1 giây`, chịu tải đồng thời từ 2 luồng nền: **`1.653` truy vấn DNS UDP** (~47 truy vấn/giây, trộn tên miền bị chặn `tiktok.com`/`roblox.com`, `111.vn`, SafeSearch `www.google.com`, DoH canary `use-application-dns.net`) và **`290` lượt đồng bộ IPC + ghi SQLite WAL** (~8.3 lượt/giây).
+### 3.1. Phương pháp đo & Cách tái lập
+- Đo trực tiếp bằng `psutil.Process` trên máy thật `Windows 11 Pro (10.0.26300, AMD64, 16 logical CPUs, 15.31 GB RAM)` bằng script chính thức `scripts/benchmark_agent_m4.py`:
+  ```powershell
+  .\.venv\Scripts\python.exe -m scripts.benchmark_agent_m4
+  ```
+- **Tiến trình Service (in-process):** Chạy đồng thời `AgentServiceCoordinator`, `LocalDNSProxy` (UDP loopback cục bộ), `AppBlocker` (quét tiến trình Windows thật), `TimeTracker`, `ClockGuard`, `NamedPipeServer` và `LocalCache` (SQLite WAL).
+  - **Chế độ Rảnh (Idle):** `35` mẫu cách nhau `1 giây`, mô phỏng trẻ rời máy (`idle_seconds = 120s`).
+  - **Chế độ Cao điểm (Peak):** `35` mẫu cách nhau `1 giây`, chịu tải đồng thời từ 2 luồng nền: **`1.612` truy vấn DNS UDP** (~46 truy vấn/giây, trộn tên miền bị chặn `tiktok.com`/`roblox.com`, `111.vn`, SafeSearch `www.google.com`, DoH canary `use-application-dns.net`) và **`168` lượt đồng bộ IPC + ghi SQLite WAL**.
+- **Tiến trình Tray UI (`agent/tray_app.py`):** Chạy thành tiến trình con thật (đo đúng tiến trình Python con qua `children(recursive=True)`, bỏ qua launcher stub của `.venv`), `35` mẫu hiển thị biểu tượng khay `pystray` + `Pillow`.
 - **Lưu ý quy ước CPU:** `CPU single-core (%)` theo chuẩn `psutil` (`100%` = kín 1 lõi logic); `CPU TaskMgr norm (%)` = chia cho `16` lõi logic (tương ứng số hiển thị trên Windows Task Manager).
 
 ### 3.2. Bảng tổng hợp số liệu thực nghiệm M4 (`demo/m4_agent_cpu_ram.json`)
 
-| Chỉ số | Chế độ | `n` | `min` | `mean` | **`p50`** | **`p95`** | `max` |
-| :--- | :---: | :-: | :---: | :---: | :---: | :---: | :---: |
-| **CPU đơn nhân (`%`, psutil)** | Rảnh (Idle) | 35 | 0.00 | 1.73 | **1.60** | **3.10** | 3.10 |
-| **CPU đơn nhân (`%`, psutil)** | Cao điểm (Peak) | 35 | 6.20 | 13.81 | **12.50** | **20.00** | 23.10 |
-| **CPU chuẩn hóa Task Manager (`%`)** | Rảnh (Idle) | 35 | 0.00 | 0.11 | **0.10** | **0.19** | 0.19 |
-| **CPU chuẩn hóa Task Manager (`%`)** | Cao điểm (Peak) | 35 | 0.39 | 0.86 | **0.78** | **1.25** | 1.44 |
-| **RAM RSS (`MB`)** | Rảnh (Idle) | 35 | 46.22 | 47.23 | **47.34** | **47.46** | 47.47 |
-| **RAM RSS (`MB`)** | Cao điểm (Peak) | 35 | 47.11 | 47.64 | **47.65** | **47.72** | 47.72 |
-| **RAM USS / Private (`MB`)** | Rảnh (Idle) | 35 | 33.50 | 37.53 | **39.02** | **39.14** | 39.14 |
-| **RAM USS / Private (`MB`)** | Cao điểm (Peak) | 35 | 38.90 | 39.31 | **39.32** | **39.38** | 39.38 |
-| **Số luồng (Threads)** | Rảnh / Cao điểm | 35 | 6 / 8 | 6.4 / 9.9 | **6 / 11** | **8 / 11** | 8 / 11 |
+| Chỉ số | Thành phần / Chế độ | `n` | `min` | `mean` | **`p50`** | **`p95`** | `max` |
+| :--- | :--- | :-: | :---: | :---: | :---: | :---: | :---: |
+| **CPU đơn nhân (`%`, psutil)** | Service — Rảnh (Idle) | 35 | 0.00 | 2.44 | **3.10** | **3.55** | 4.60 |
+| **CPU đơn nhân (`%`, psutil)** | Service — Cao điểm (Peak) | 35 | 4.60 | 16.96 | **16.90** | **21.62** | 23.40 |
+| **CPU đơn nhân (`%`, psutil)** | **Tray UI (`agent/tray_app.py`)** | 35 | 0.00 | 0.00 | **0.00** | **0.00** | 0.00 |
+| **CPU chuẩn hóa Task Manager (`%`)** | Service — Rảnh / Cao điểm | 35 | 0.00 / 0.29 | 0.15 / 1.06 | **0.19 / 1.06** | **0.22 / 1.35** | 0.29 / 1.46 |
+| **RAM RSS (`MB`)** | Service — Rảnh (Idle) | 35 | 45.34 | 46.15 | **46.30** | **46.41** | 46.41 |
+| **RAM RSS (`MB`)** | Service — Cao điểm (Peak) | 35 | 46.55 | 46.59 | **46.59** | **46.62** | 46.63 |
+| **RAM RSS (`MB`)** | **Tray UI (`agent/tray_app.py`)** | 35 | 35.79 | 35.80 | **35.80** | **35.83** | 35.83 |
+| **RAM RSS (`MB`)** | **Tổng hệ thống (Service Peak + Tray UI)** | 35 | 82.34 | 82.39 | **82.39** | **82.45** | 82.47 |
+| **RAM USS / Private (`MB`)** | Service Peak / Tray UI / **Tổng** | 35 | — | — | **32.82 / 20.12 / 52.93** | **32.84 / 20.15 / 52.99** | 32.86 / 20.15 / 53.01 |
+| **Số luồng (Threads)** | Service Peak / Tray UI / **Tổng** | 35 | 8 / 5 / 13 | 9.8 / 5.5 / 15.3 | **11 / 5 / 16** | **11 / 7 / 18** | 11 / 7 / 18 |
 
-**Nhận xét:** Mức tiêu thụ RAM rất ổn định (**`p95` RSS = `47.46 MB` rảnh, `47.72 MB` cao điểm**, độ lệch chỉ `+0.26 MB` qua `1.653` truy vấn DNS và `290` lượt ghi SQLite WAL — không có dấu hiệu rò rỉ bộ nhớ). CPU chuẩn hóa Task Manager chỉ **`0.10%` (`p50`) khi rảnh** và **`0.78%` (`p50`) / `1.25%` (`p95`) khi chịu tải cao**, hoàn toàn nhẹ cho máy tính học tập của trẻ em. Biểu đồ chi tiết xem tại `demo/m4_agent_cpu_ram_chart.png`.
+**Nhận xét:** Mức tiêu thụ RAM của cả hai tiến trình cực kỳ ổn định: riêng Service là **`p95` RSS = `46.62 MB`** (chỉ lệch `+0.21 MB` giữa rảnh và cao điểm), Tray UI chỉ **`p50` RSS = `35.80 MB`** (`0.00%` CPU khi rảnh), **tổng toàn hệ thống trên Task Manager chỉ `~82.4 MB` RSS (`52.9 MB` Private/USS)** và **`1.06%` CPU (`p50`) / `1.35%` (`p95`)** khi chịu tải cao. Biểu đồ chi tiết xem tại `demo/m4_agent_cpu_ram_chart.png`.
 
 ---
 
@@ -95,8 +101,8 @@ Tài liệu tổng hợp thiết kế kiến trúc, bảng so sánh kỹ thuật
 | :--- | :-: | :---: | :---: | :---: | :---: | :---: | :--- |
 | **Phục hồi trạng thái SQLite WAL (`bootstrap()`)** | 15 | 24.72 ms | 26.70 ms | **26.14 ms** | **30.65 ms** | 32.93 ms | Bảo toàn nguyên vẹn `policy_version=9`, `active_seconds=1845.5s`, `bonus_seconds=900s`, `20/20` sự kiện chờ |
 | **Mất kết nối quá `offline_max_days=1` (`fail_open`)** | 1 | — | — | — | — | — | `server_online = False`, `locked_count = 0` (giữ luật cache, không khóa học tập) |
-| **Mất kết nối quá `offline_max_days=1` (`fail_closed`)** | 1 | — | — | — | — | — | `server_online = False`, `locked_count = 1` (tự khóa ngay trong `0.00ms` logic nội bộ) |
-| **Khởi động lại tiến trình Service bị kill** | — | — | — | — | — | ≤ 5.000 ms (mục tiêu SCM) | Cấu hình `restart/5000` sẵn sàng đo nghiệm thu trực tiếp trên VM Windows 11 sạch (`[Bước 5]`) |
+| **Mất kết nối quá `offline_max_days=1` (`fail_closed`)** | 1 | — | — | — | — | — | `server_online = False`, `locked_count = 1` (tự khóa ngay `< 1 ms` — mô phỏng logic nội bộ in-process) |
+| **Hard-kill tiến trình `agent.service` & khởi động lại nguội** | 10 | 2.729 ms | 2.793 ms | **2.784 ms** | **2.866 ms** | 2.881 ms | Tổng thời gian hồi phục dự kiến qua SCM (`restart/5000` + khởi động nguội) ≈ **`7,8 giây`**; ảnh chụp VM 2 tài khoản (`demo/screenshots/`) bổ sung khi nghiệm thu VM Windows 11 |
 
 ---
 

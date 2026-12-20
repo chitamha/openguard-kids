@@ -1582,6 +1582,45 @@ def test_e2e_child_request_ws_response_and_safe_uninstall(
                 and corrupt_res.config_corrupted is True
             )
 
+            # [2B-3] HKLM chứa OGK_SERVER_SPKI_PIN sai định dạng -> fail-closed
+            bad_pin_res = verify_parent_and_record_uninstall(
+                p_email,
+                p_pwd,
+                data_dir=corrupt_dir,
+                machine_env={
+                    "OGK_SERVER_URL": "https://testserver",
+                    "OGK_SERVER_SPKI_PIN": "INVALID_PIN_VALUE",
+                },
+                hostname="Na-PC",
+                http_post=_post_adapter,
+                http_delete=_del_adapter,
+                http_get=_get_adapter,
+            )
+            assert (
+                bad_pin_res.authorized is False
+                and bad_pin_res.config_corrupted is True
+                and "OGK_SERVER_SPKI_PIN" in bad_pin_res.reason
+            )
+
+            # [2B-3] HKLM chứa OGK_SERVER_URL sai định dạng -> fallback default
+            bad_url_res = verify_parent_and_record_uninstall(
+                p_email,
+                p_pwd,
+                data_dir=corrupt_dir,
+                machine_env={
+                    "OGK_SERVER_URL": "ftp://bad",
+                    "OGK_SERVER_SPKI_PIN": "sha256/" + "A" * 43 + "=",
+                },
+                hostname="Na-PC",
+                http_post=_post_adapter,
+                http_delete=_del_adapter,
+                http_get=_get_adapter,
+            )
+            assert bad_url_res.config_corrupted is True
+
+            # Route /dashboard/child-view đã có sẵn trên origin/main -> 200 OK
+            assert client.get("/dashboard/child-view").status_code == 200
+
             # Env poison OGK_FAIL_MODE=broken_value KHÔNG làm corrupt config
             env_dir = tmp_path / "env_poison_un"
             env_mgr = AgentConfigManager(
@@ -1999,6 +2038,10 @@ def test_e2e_child_request_ws_response_and_safe_uninstall(
                 "setup_dns.ps1",
                 "-Mode Rollback",
                 "uninstall_audit.log",
+                "OGK_TLS_SPKI_PINS",
+                "OGK_TLS_PIN_MODE",
+                "OGK_VERIFY_TLS",
+                "OGK_POLICY_TZ_OFFSET",
             ):
                 assert token in bat_text
     finally:
