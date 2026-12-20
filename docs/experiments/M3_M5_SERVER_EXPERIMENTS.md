@@ -43,8 +43,8 @@ sắp tăng 30 mẫu. Không tính bắt tay TLS, thao tác trình duyệt hay t
 gian mở khóa Windows thực tế. Không cộng hai hàng vì ACK đã bao gồm
 chặng chuyển lệnh. Đây là phép đo riêng với số liệu DNS của TV2.
 
-[Mẫu gốc theo thứ tự gửi](../demo/m4_ws_latency.json) ·
-[Công cụ đo](../scripts/measure_ws.py)
+[Mẫu gốc theo thứ tự gửi](../../demo/m4_ws_latency.json) ·
+[Công cụ đo](../../scripts/measure_ws.py)
 
 Để đo lại, dùng tài khoản và thiết bị thử riêng đã ghép đôi, không có
 Agent khác kết nối cùng ID. Đặt OGK_SERVER_URL (HTTPS), M4_PARENT_TOKEN,

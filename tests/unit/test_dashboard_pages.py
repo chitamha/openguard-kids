@@ -11,6 +11,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -25,6 +26,7 @@ from server.app.main import app
 from server.app.models.device import Device
 from server.app.models.event import Event
 from server.app.models.user import User
+from server.app.seeds import seed_data
 
 
 @pytest.fixture
@@ -93,6 +95,60 @@ def _create_user_token(
     assert login.status_code == 200
     client.cookies.clear()
     return str(login.json()["access_token"])
+
+
+def test_demo_seed_rerun_and_dashboard_data(
+    dash_env: tuple[TestClient, sessionmaker[Session]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    client, factory = dash_env
+    monkeypatch.setattr(seed_data, "SessionLocal", factory)
+    monkeypatch.setattr(seed_data, "initialize_database", lambda: None)
+    now = utc_now()
+    monkeypatch.setattr(seed_data, "utc_now", lambda: now)
+    seed_data.main()
+    credentials = dict(
+        line.split()
+        for line in capsys.readouterr().out.splitlines()
+        if "@" in line
+    )
+    seed_data.main()
+    assert "Existing demo accounts" in capsys.readouterr().out
+    # Simulate an account or device name collision in a separate installation.
+    with monkeypatch.context() as patch:
+        patch.setattr(seed_data, "CHILD_EMAIL", "other@example.com")
+        with pytest.raises(ValueError, match="Thiết bị demo"):
+            seed_data.main()
+        patch.setattr(seed_data, "DEVICE_ID", "other-device")
+        with pytest.raises(ValueError, match="Email demo"):
+            seed_data.main()
+    for email in (seed_data.PARENT_EMAIL, seed_data.CHILD_EMAIL):
+        client.cookies.clear()
+        login = client.post(
+            "/api/v1/auth/login",
+            json={"email": email, "password": credentials[email]},
+        )
+        assert login.status_code == 200
+        headers = {"Authorization": "Bearer " + login.json()["access_token"]}
+
+        def get(path: str) -> Any:
+            response = client.get("/api/v1/" + path, headers=headers)
+            assert response.status_code == 200
+            return response.json()
+
+        (child,) = get("policy/children")
+        cid = child["id"]
+        assert get(f"policy/{cid}")["safesearch_enforced"]
+        assert get(f"domains/categories?child_id={cid}")["total_rules"] >= 217
+        assert get(f"events/children/{cid}")["total_events"] == 49
+        report = get(f"reports/children/{cid}?target_date={now.date()}")
+        assert all(day["active_seconds"] > 0 for day in report["daily_usage"])
+        assert report["total_blocked"] == 14
+        assert get(f"requests?child_id={cid}")["total"] == 4
+        assert get(f"audit?child_id={cid}")["total"] >= 2
+        if email == seed_data.PARENT_EMAIL:
+            assert len(get(f"enroll/devices?child_id={cid}")) == 1
 
 
 def test_all_seven_dashboard_pages_routes_and_navigation(

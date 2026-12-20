@@ -3,7 +3,7 @@
 Tài liệu do **TV1 (Thức)** biên soạn theo phân công `[Bước 3a]` (19/12/2026) để bàn giao nguyên vẹn cho:
 - **TV3 (Tâm)** ghép vào `docs/PRIVACY.md` và `docs/THREATMODEL.md` ở **`[Bước 4b]`** (TV1 không sửa trực tiếp 2 tệp do TV3 chủ biên để tránh conflict nhánh).
 - **TV3 (Tâm) / cả nhóm** ghép vào **Chương Module Agent & Windows System** trong `docs/BaoCao.docx` ở Tuần 5.
-- Các số liệu đo thực tế tham chiếu trực tiếp từ `docs/M5_M6_AGENT_EXPERIMENTS.md`, `demo/m4_agent_cpu_ram.json` và `demo/m4_agent_cpu_ram_chart.png`.
+- Các số liệu đo thực tế tham chiếu trực tiếp từ `docs/experiments/M5_M6_AGENT_EXPERIMENTS.md`, `demo/m4_agent_cpu_ram.json` và `demo/m4_agent_cpu_ram_chart.png`.
 
 ---
 

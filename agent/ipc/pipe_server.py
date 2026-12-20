@@ -182,6 +182,7 @@ class NamedPipeServer:
         cache: LocalCache | None = None,
         status_provider: Callable[[], Mapping[str, Any]] | None = None,
         on_user_idle: Callable[[float], None] | None = None,
+        on_foreground_app: Callable[[str], None] | None = None,
         on_lock_ack: Callable[[str, bool], None] | None = None,
         on_child_request: Callable[[dict[str, Any]], None] | None = None,
         win32_backend: tuple[Any, Any, Any, Any] | None = None,
@@ -196,6 +197,7 @@ class NamedPipeServer:
         self._cache = cache
         self._status_provider = status_provider
         self._on_user_idle = on_user_idle
+        self._on_foreground_app = on_foreground_app
         self._on_lock_ack = on_lock_ack
         self._on_child_request = on_child_request
         self._win32_backend = win32_backend
@@ -324,6 +326,9 @@ class NamedPipeServer:
         except (TypeError, ValueError):
             return {"ok": False, "error": "Invalid idle_seconds value."}
 
+        if self._on_foreground_app is not None:
+            app = payload.get("foreground_app")
+            self._on_foreground_app(app if isinstance(app, str) else "")
         if self._on_user_idle is not None:
             self._on_user_idle(idle_sec)
 

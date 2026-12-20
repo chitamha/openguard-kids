@@ -1,51 +1,74 @@
-# CHÍNH SÁCH QUYỀN RIÊNG TƯ & TỐI THIỂU HÓA DỮ LIỆU (PRIVACY BY DESIGN)
+# OpenGuard Kids · Quyền riêng tư và dữ liệu gia đình
 
-**Phiên bản:** 1.0 (Tuân thủ Nghị định 13/2023/NĐ-CP & Luật Trẻ em 2016)  
-**Nguyên tắc cốt lõi:** **NT2 (Data Minimization)** • **NT3 (Child Voice)** • **NT5 (Bi-directional Transparency)** • **NT6 (Emergency Whitelist 111)**
+**Bước 4b · 20/12/2026 · Chủ biên: Tâm (TV3)**
 
----
+Phạm vi gồm Agent Windows, Dashboard và Server. Các nguyên tắc áp dụng gồm bảo mật (F5), thu thập tối thiểu (NT2), tiếng nói của trẻ (NT3), minh bạch hai chiều (NT5) và miễn chặn tên miền trợ giúp (NT6).
 
-## 1. Triết lý "Bảo vệ — Không rình rập" (Anti-Stalkerware Commitment)
+## 1. Dành cho em
 
-OpenGuard Kids được xây dựng nhằm giúp cha mẹ thiết lập ranh giới lành mạnh cho thiết bị học tập và giải trí của con, **không phải phần mềm gián điệp (stalkerware)**. Hệ thống tuyệt đối **KHÔNG** thu thập, lưu trữ hay truyền tải:
-- Nội dung tin nhắn, lịch sử tìm kiếm, URL đường dẫn đầy đủ (`/watch?v=...`, `?q=...`).
-- Tiêu đề cửa sổ ứng dụng (`Window Title`), nội dung văn bản đang soạn thảo, dữ liệu clipboard.
-- Nhật ký gõ phím (`Keylogger`), ảnh chụp màn hình (`Screenshot`), webcam hay micro.
-- Số serial phần cứng thô (CPU ID, Mainboard Serial, Disk Serial luôn được băm một chiều **SHA-256** trước khi rời máy trạm).
+**Máy tính kể gì với ba mẹ?** Khi em dùng máy, ứng dụng có thể ghi tên phần mềm ở phía trước màn hình, thời gian sử dụng và những lần bị chặn. Nếu ứng dụng chỉ biết em đã dùng máy bao lâu, báo cáo sẽ cộng khoảng thời gian đó vào tổng số phút.
 
----
+Máy tính cũng tra cứu tên trang web, ví dụ `vi.wikipedia.org`. Một trang có thể tự tra cứu nhiều tên khác nhau. Vì vậy, một lượt tra cứu chưa chắc là một lần em tự mở trang. Ba mẹ có thể xem tên miền trong nhật ký. Ứng dụng không đọc nội dung trang, tin nhắn hay bài làm, không ghi phím em gõ, chụp màn hình, thu âm hoặc quay phim.
 
-## 2. Bảng kiểm kê Dữ liệu Thu thập (Data Inventory — 4 Cột)
+- **Xem thông tin của em.** Bấm biểu tượng chiếc khiên ở khay hệ thống, chọn **Xem báo cáo & nhật ký của em** hoặc vào `/dashboard/child-view`. Em có thể xem thời gian đã dùng, hạn mức, các lần bị chặn và thay đổi quy tắc của mình.
+- **Hỏi ba mẹ.** Chọn **Xin thêm giờ** hoặc **Báo chặn nhầm**. Ba mẹ đọc được lời nhắn em gửi. Chỉ cần viết lý do ngắn, ví dụ “Con cần thêm 15 phút để nộp bài”. Em có thể xem câu trả lời trong mục yêu cầu.
+- **Khi em cần giúp đỡ.** Bộ lọc dành riêng bảy địa chỉ bên dưới để em tìm trợ giúp. Nếu máy bị khóa, mất mạng hoặc em thấy việc theo dõi khiến mình lo lắng, hãy nói với một người lớn em tin tưởng.
 
-| Loại dữ liệu | Mục đích thu thập | Thời gian lưu trữ | Cơ sở pháp lý / Đồng ý |
-| :--- | :--- | :--- | :--- |
-| **Tài khoản phụ huynh** (`email`, `full_name`, `password_hash` Argon2id) | Xác thực đăng nhập đa thiết bị và quản lý hồ sơ gia đình (F5). | Cho đến khi phụ huynh xóa tài khoản. | Sự đồng ý rõ ràng của cha mẹ/người giám hộ khi đăng ký (Đ.11 NĐ 13/2023/NĐ-CP). |
-| **Hồ sơ trẻ em** (`name`/biệt danh, `age` 6–17) | Áp dụng chính sách thời lượng và bộ lọc web mặc định phù hợp độ tuổi (F1, F2). | Cho đến khi phụ huynh xóa hồ sơ trẻ hoặc nhấn *"Xóa toàn bộ dữ liệu của con tôi"*. | Cha mẹ/người giám hộ thực hiện quyền đại diện theo Đ.20 NĐ 13/2023/NĐ-CP & Luật Trẻ em. |
-| **Định danh thiết bị băm** (`device_id` UUID, `fingerprint_hash` SHA-256, `hostname`, `os_version`) | Chống ghép đôi trái phép hoặc giả mạo token thiết bị; giữ trạng thái đồng bộ chính sách (F4, F5). | Trong suốt thời gian thiết bị còn ghép đôi (xóa ngay khi hủy ghép đôi). | Lợi ích an toàn hệ thống và xác thực thiết bị thuộc gia đình. |
-| **Chính sách & luật lọc web** (`policies`, `domain_rules` FQDN thuần, `hmac_signature`) | Thực thi giới hạn thời lượng, ma trận 7x48 và DNS lọc web cục bộ ngay cả khi mất mạng (F1, F2, M5). | Theo vòng đời hồ sơ trẻ; cập nhật phiên bản lịch sử để kiểm toán. | Do phụ huynh cấu hình trực tiếp và hiển thị minh bạch cho trẻ qua `audit_logs` (NT5). |
-| **Sự kiện hoạt động tối giản NT2** (`event_type`, `subject` dạng `chrome.exe` hoặc `tiktok.com`, `duration_sec`, `timestamp`) | Tổng hợp thời lượng sử dụng ngày/tuần, Top 10 app/domain, cảnh báo bypass DNS/Clock (F3). | **Tự động xóa sau tối đa 90 ngày** (`run_periodic_cleanup`), hoặc xóa tức thì theo yêu cầu. | Tuân thủ nguyên tắc tối thiểu hóa dữ liệu (NT2) và giữ lại tối thiểu theo NĐ 13/2023/NĐ-CP. |
-| **Hộp thư trao đổi & kiểm toán** (`child_requests` NT3, `audit_logs` NT5) | Cho phép trẻ xin thêm giờ/báo chặn nhầm và cho cả hai phía xem lịch sử thay đổi luật. | **90 ngày** hoặc xóa ngay khi xóa dữ liệu trẻ. | Minh bạch hai chiều & tôn trọng quyền lắng nghe ý kiến của trẻ (NT3, NT5). |
+| Các tên miền được miễn chặn theo NT6 |
+|---|
+| `111.vn`, `tongdai111.vn`, `hoctructuyen.tongdai111.vn`, `bocongan.gov.vn`, `moh.gov.vn`, `khonggianmang.vn`, `unicef.org` |
 
----
+## 2. Dữ liệu đi đâu và ai được xem?
 
-## 3. Quyền kiểm soát dữ liệu của Phụ huynh & Trẻ em
+Tray chạy trong phiên Windows của trẻ. Tray chuyển tên tệp thực thi và số giây không tương tác qua Named Pipe cho Service. Service đo thời gian, lọc DNS, lưu tạm vào SQLite rồi đồng bộ với Server. Dashboard đọc dữ liệu qua API. Khi triển khai Cloud, Agent sử dụng HTTPS và WSS với cấu hình ghim chứng chỉ. Truy vấn gửi đến DNS chuyển tiếp đi theo kênh riêng.
 
-1. **Quyền xóa dữ liệu tức thời ("Xóa toàn bộ dữ liệu của con tôi" — F3):**
-   - API `DELETE /api/v1/events/children/{child_id}` (và nút trên Dashboard) xóa sạch sự kiện, batch idempotency và yêu cầu của trẻ trên Cloud DB, đồng thời phát lệnh WebSocket `PURGE_LOCAL_DATA` xuống Windows Agent để dọn hàng đợi SQLite cục bộ.
-2. **Quyền được báo cáo chính xác & minh bạch (NT5):**
-   - Cả phụ huynh lẫn máy trạm của trẻ đều có thể truy cập nhật ký `audit_logs` (`GET /api/v1/policy/{child_id}/audit-logs`) và báo cáo sử dụng (`GET /api/v1/reports/children/{child_id}`).
-3. **Kênh liên lạc khẩn cấp bất biến (NT6):**
-   - 7 tên miền cứu trợ trẻ em (`111.vn`, `tongdai111.vn`, `hoctructuyen.tongdai111.vn`, `bocongan.gov.vn`, `moh.gov.vn`, `khonggianmang.vn`, `unicef.org`) không bao giờ bị chặn hoặc xóa, ngay cả khi hết giờ hay mất kết nối Cloud.
+**Phạm vi quyền xem trong các bảng** — “Phụ huynh” là người sở hữu hồ sơ. “Trẻ” là tài khoản `child-view` liên kết với hồ sơ đó. Thiết bị đã ghép đôi có quyền riêng theo API và hồ sơ gắn với thiết bị. Tài khoản `admin` có quyền rộng hơn ở các API hỗ trợ quản trị. Người có quyền đọc trực tiếp tệp máy chủ, bản sao lưu hoặc tệp Windows có thể tiếp cận dữ liệu ngoài giao diện.
 
----
+### Tài khoản, hồ sơ và hoạt động trên Server
 
-## 4. Phiên bản Dễ hiểu dành cho Trẻ em (NT3 & NT5)
+| Trường dữ liệu | Mục đích | Thời hạn lưu và cách xóa | Ai được xem |
+|---|---|---|---|
+| `users` — email, họ tên, vai trò, `linked_child_id`, mật khẩu băm Argon2id | Đăng nhập và giới hạn quyền theo hồ sơ | Theo vòng đời tài khoản. Chưa có tác vụ xóa tài khoản sau 90 ngày | Chủ tài khoản xem thông tin của mình. Server dùng giá trị băm để xác minh mật khẩu |
+| `children` — ID, tên hoặc biệt danh, tuổi, ID phụ huynh | Chọn hồ sơ và giới hạn mặc định theo tuổi | Đến khi xóa hồ sơ | Phụ huynh và trẻ được liên kết |
+| `devices` — ID, tên máy, hệ điều hành, dấu vân tay SHA-256, lần liên lạc cuối | Ghép máy, nhận diện và đồng bộ | Đến khi hủy ghép đôi hoặc xóa hồ sơ. Nhật ký hủy ghép có thể giữ tên và ID máy | Phụ huynh quản lý máy. Agent và Server dùng dấu vân tay để xác thực |
+| `policies`, `domain_rules` — phiên bản, phút được dùng, lịch 7 × 48, mã băm ứng dụng, tên miền, nhóm, chế độ, ghi chú, SafeSearch, chữ ký HMAC | Áp dụng và kiểm tra quy tắc | Chính sách theo hồ sơ. Luật có thể xóa riêng. Luật chung của phụ huynh có phạm vi riêng | Phụ huynh quản lý. Trẻ xem quy tắc của mình. Agent nhận chính sách cần thực thi |
+| `events` — ID trẻ và máy, loại, `subject`, số giây, mốc UTC | Tính thời lượng, Top 10, nhật ký chặn và cảnh báo đổi giờ hoặc DNS | **90 ngày mặc định** tính từ `timestamp`, hoặc xóa sớm theo yêu cầu | Phụ huynh, trẻ và thiết bị của hồ sơ qua API báo cáo và sự kiện |
+| `event_batches` — khóa chống trùng, ID máy và trẻ, số bản ghi, giờ nhận | Gửi lại lô khi mất xác nhận mà không cộng trùng | **90 ngày mặc định** tính từ `created_at`, hoặc xóa cùng hoạt động | Server xử lý, Agent nhận kết quả đồng bộ |
+| `child_requests` — lý do, tên miền hoặc ứng dụng, số phút xin và được cấp, quyết định, phản hồi, thời điểm | Xin thêm giờ và báo chặn nhầm | Đến khi xóa dữ liệu hoạt động hoặc hồ sơ. Chưa tự dọn sau 90 ngày | Phụ huynh, trẻ và thiết bị của hồ sơ |
+| `audit_logs` — người thực hiện, email, IP, hành động, hồ sơ, giá trị trước và sau, thời điểm | Tra cứu ai thay đổi quy tắc, xử lý yêu cầu hay gửi lệnh | Chưa có thời hạn tự dọn trong mã. Lệnh xóa hoạt động ghi thêm bản kiểm toán | Phụ huynh xem thao tác của mình và hồ sơ quản lý. Trẻ và thiết bị xem bản ghi gắn với hồ sơ. API có thể trả cả IP và email |
 
-> **Chào bạn nhỏ! OpenGuard Kids theo dõi và KHÔNG theo dõi những gì?**
->
-> - **Ứng dụng CHỈ biết:** Bạn dùng máy tính bao nhiêu phút hôm nay, bạn đang mở phần mềm gì (ví dụ `word.exe`), hoặc máy có truy cập trang web nào (ví dụ `youtube.com`) hay trang đó có bị ba mẹ chặn chưa.
-> - **Ứng dụng KHÔNG BAO GIỜ biết:** Bạn đang gõ gì trên bàn phím, bạn tìm kiếm từ khóa gì trên Google, bạn xem video nào cụ thể trên YouTube, tin nhắn của bạn với bạn bè ra sao, hay hình ảnh trên màn hình bạn.
-> - **Quyền của bạn trên OpenGuard Kids:**
->   1. Nếu bạn đang làm bài tập mà hết giờ hoặc bị chặn nhầm trang học tập, hãy nhấn nút **"Xin thêm giờ / Báo chặn nhầm"** ngay trên biểu tượng khay hệ thống (System Tray) để gửi tin nhắn cho ba mẹ (Nguyên tắc **NT3**).
->   2. Mỗi khi ba mẹ tăng/giảm giờ hoặc chặn thêm trang mới, bạn đều xem được lý do và thời gian thay đổi trong bảng nhật ký minh bạch (**NT5**).
->   3. Trang **Tổng đài Quốc gia Bảo vệ Trẻ em (`111.vn`)** luôn luôn mở để bạn có thể tìm trợ giúp bất kỳ lúc nào (**NT6**).
+**Cách đọc báo cáo.** `app_usage` ghi thời gian của ứng dụng ở phía trước. `device_usage` ghi khoảng thời gian không xác định được ứng dụng, chẳng hạn khi Tray mất liên lạc. Khoảng này chỉ cộng vào tổng. `domain_query` ghi một lượt tra cứu địa chỉ thành công với thời lượng 0 giây. Dữ liệu `web_usage` có thời lượng riêng vẫn được hỗ trợ. Tên miền con được gộp trước khi xếp hạng. Lượt bị chặn được đếm riêng.
+
+**Giới hạn NT2.** API sự kiện từ chối trường chứa URL đầy đủ, đường dẫn, chuỗi truy vấn, tiêu đề cửa sổ, nội dung bàn phím, clipboard và ảnh màn hình. Tên miền con vẫn có thể tiết lộ dịch vụ đang dùng. Lý do, phản hồi và ghi chú là nội dung do người dùng nhập. Tránh đưa mật khẩu hoặc dữ liệu riêng tư vào các ô này.
+
+### Máy Windows, trình duyệt và lưu lượng mạng
+
+| Trường dữ liệu | Mục đích | Thời hạn lưu và cách xóa | Ai được xem |
+|---|---|---|---|
+| Tray → Service — `idle_seconds`, `foreground_app`, xác nhận khóa | Tạm dừng đếm khi nhàn rỗi, xác định ứng dụng và xử lý lệnh | Mẫu hiện tại trong RAM. Thời lượng đã tính theo vòng đời sự kiện | Tray và Service trong máy |
+| `config.json` — URL, cấu hình CA, token, bí mật HMAC, mã băm khôi phục | Kết nối và xác thực khi gỡ. Các trường bí mật được mã hóa AES-GCM, khóa được bảo vệ bằng DPAPI | Đến khi thay cấu hình hoặc gỡ bằng trình gỡ chính thức | Service và quản trị viên Windows theo ACL. Dashboard không hiển thị bí mật |
+| `agent.db` — chính sách đệm, bộ đếm, mốc giờ, hàng đợi sự kiện và yêu cầu | Hoạt động ngoại tuyến, phục hồi sau khởi động lại | Lô sự kiện được xóa khi xác nhận. Yêu cầu đã gửi được đánh dấu `synced=1`. Xóa hàng đợi hoặc gỡ cài đặt để dọn theo phạm vi | Service và quản trị viên Windows theo ACL |
+| `uninstall_audit.log` — thời điểm, email phụ huynh, ID máy, kết quả gỡ | Đối chiếu việc gỡ Agent | Trình gỡ giữ lại tệp này. Chưa có lịch tự dọn | Người có quyền đọc nhật ký trên máy |
+| DNS — tên miền đầy đủ, loại truy vấn và phản hồi | Lọc luật, SafeSearch, miễn chặn NT6, chuyển tiếp truy vấn hợp lệ | Xử lý gói trong RAM. `web_blocked` và `domain_query` theo vòng đời sự kiện. Nhật ký vận hành tùy cấu hình | Proxy cục bộ, máy phân giải nhận truy vấn chuyển tiếp, người xem sự kiện theo hồ sơ |
+| HTTPS — PIN, dấu vân tay đã băm, token, chính sách và lô sự kiện | Ghép đôi, đồng bộ thời gian, luật và hoạt động | PIN 8 số dùng một lần, mặc định 10 phút trong RAM. Token truy cập 15 phút, token làm mới 7 ngày, phiên phụ huynh 12 giờ theo mặc định. Đây là hạn hiệu lực | Phụ huynh tạo PIN, Agent và Server xử lý xác thực |
+| WSS — thông tin xác thực, `PING/PONG`, lệnh, mã lệnh, xác nhận, độ trễ | Khóa, mở khóa, cộng giờ, đồng bộ chính sách, dọn dữ liệu | Khung tin theo kết nối. Thao tác được ghi kiểm toán theo vòng đời `audit_logs` | Server, bên gửi có quyền và thiết bị đích. Người có quyền xem nhật ký thấy hành động |
+| Trình duyệt — cookie phiên, token trong `sessionStorage`, ID trẻ và ghi chú mã ứng dụng trong `localStorage` | Duy trì đăng nhập, chọn hồ sơ, nhớ ghi chú cục bộ | Theo hạn phiên hoặc tab. Dữ liệu cục bộ có thể tồn tại đến khi xóa dữ liệu trang | Người dùng cùng hồ sơ trình duyệt và mã chạy trong trang theo quyền truy cập của trình duyệt |
+| CSV, PDF và tệp đo thử như `capture_m1_wireshark.pcapng`, `m4_dns_latency.json` | Tải báo cáo hoặc đối chiếu thực nghiệm | Lưu tại nơi tải hoặc sao chép đến khi chủ tệp xóa. Ngoài lịch dọn Server | Phụ huynh có quyền xuất và người được chia sẻ tệp. Nhóm dự án quản lý tệp đo |
+
+Dashboard lấy Chart.js từ jsDelivr. Khi tải tài nguyên, trình duyệt kết nối đến CDN và để lộ địa chỉ IP nguồn cho CDN. Máy phân giải DNS, CDN và nơi lưu bản sao có chính sách lưu riêng.
+
+## 3. Xem, sửa và xóa
+
+1. **Xem và đối chiếu.** Mở Báo cáo, Dòng thời gian và Nhật ký hoặc trang của trẻ. Đối chiếu đúng hồ sơ và ngày UTC. Phụ huynh xử lý lời nhắn ở mục Yêu cầu.
+2. **Xóa hoạt động của một trẻ.** `DELETE /api/v1/events/children/{child_id}` xóa sự kiện, khóa chống trùng và yêu cầu của hồ sơ. Thêm `?delete_profile=true` khi cần xóa cả hồ sơ và dữ liệu liên kết theo quan hệ cơ sở dữ liệu.
+3. **Xóa hoạt động của cả gia đình.** `DELETE /api/v1/events/my-data` áp dụng cho các hồ sơ thuộc phụ huynh. Server gửi `PURGE_LOCAL_DATA` với phạm vi `queues_only` khi xóa hoạt động hoặc `all` khi xóa hồ sơ. Máy đang ngoại tuyến có thể bỏ lỡ lệnh. Cần kiểm tra hàng đợi trên máy trước khi đồng bộ lại.
+4. **Kiểm tra các bản còn lại.** Nhật ký kiểm toán, dữ liệu trình duyệt, bản tải xuống, bản sao lưu và tệp kiểm toán gỡ cài đặt có vòng đời riêng. Hủy ghép đôi và gỡ phần mềm là hai thao tác riêng.
+
+**Mốc 90 ngày.** Server đang chạy dọn dữ liệu theo chu kỳ mặc định một giờ. Ngưỡng tuổi và chu kỳ lần lượt do `OGK_EVENT_RETENTION_DAYS` và `OGK_CLEANUP_INTERVAL_SECONDS` điều khiển. Bản ghi quá hạn được xóa ở lần dọn thành công tiếp theo. Thời gian Server ngừng hoạt động có thể làm chậm việc xóa.
+
+## 4. Đối chiếu mã nguồn
+
+- [Kiểm tra dữ liệu NT2](../server/app/schemas/event.py) · [Đo sử dụng](../agent/service.py) · [Lọc DNS](../agent/network/dns_proxy.py) · [Hàng đợi cục bộ](../agent/storage/local_cache.py)
+- [Quyền xem nhật ký](../server/app/api/v1/audit.py) · [Tổng hợp báo cáo](../server/app/api/v1/reports.py) · [Quyền xuất tệp](../server/app/api/v1/export.py)
+- [Thời hạn mặc định](../server/app/core/config.py) · [Tác vụ dọn dữ liệu](../server/app/core/cleanup_tasks.py) · [Xóa theo yêu cầu](../server/app/api/v1/events.py) · [Gỡ Agent](../agent/installer/uninstall_service.bat)
+- [Đóng góp TV1](drafts/TV1_STEP3A_PRIVACY_THREAT_DRAFT.md) · [Đóng góp TV2](drafts/TV2_STEP4A_PRIVACY_THREAT_DRAFT.md) · [Mô hình đe dọa](THREATMODEL.md)

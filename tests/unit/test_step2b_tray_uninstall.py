@@ -900,13 +900,15 @@ def test_tray_icon_failsafe_and_controller(
         poll_interval_sec=0.01,
     )
     monkeypatch.setattr(wd_tray, "is_visible", lambda: False)
-    monkeypatch.setattr(
-        wd_tray,
-        "run",
-        lambda startup_status=None, on_ready=None: (
-            on_ready() if on_ready else None
-        ),
-    )
+
+    def run_until_watchdog_stops(
+        *, startup_status: Any, on_ready: Any
+    ) -> None:
+        # Like the real tray loop, stay alive until the watchdog stops it.
+        on_ready()
+        assert wd_ctrl._stop_event.wait(timeout=3)
+
+    monkeypatch.setattr(wd_tray, "run", run_until_watchdog_stops)
     assert wd_ctrl.run(max_polls=1) == 1
     err_pipe = NamedPipeClient(
         transport=lambda _b: (_ for _ in ()).throw(OSError("pipe offline"))

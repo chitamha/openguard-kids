@@ -460,6 +460,29 @@ class LocalCache:
                 return 0
             return int(row[0])
 
+    def enqueue_domain_queries(
+        self, domains: list[str], timestamp: str
+    ) -> None:
+        """Ghi các truy vấn của một chu kỳ vào cùng giao dịch SQLite."""
+        rows = [
+            (domain, timestamp, timestamp)
+            for domain in domains
+            if _FQDN_PATTERN.fullmatch(domain)
+        ]
+        if not rows:
+            return
+        with self._lock, contextlib.closing(
+            sqlite3.connect(self._db_path, timeout=5.0)
+        ) as conn, conn:
+            conn.executemany(
+                """
+                INSERT INTO event_queue
+                    (event_type, subject, timestamp, created_at)
+                VALUES ('domain_query', ?, ?, ?)
+                """,
+                rows,
+            )
+
     def enqueue_event(
         self,
         event_type: str,
@@ -469,6 +492,7 @@ class LocalCache:
         timestamp: str | None = None,
         sha256: str | None = None,
         extra_fields: Mapping[str, Any] | None = None,
+        merge_usage: bool = False,
     ) -> int:
         """Kiểm định chuẩn NT2 và đẩy một sự kiện vào hàng đợi gửi theo lô."""
         clean_type = event_type.strip()
@@ -488,6 +512,27 @@ class LocalCache:
         with self._lock, contextlib.closing(
             sqlite3.connect(self._db_path, timeout=5.0)
         ) as conn, conn:
+            # Never modify a batch already reserved for upload or retry.
+            if merge_usage and clean_type in ("app_usage", "device_usage"):
+                updated = conn.execute(
+                    """
+                    UPDATE event_queue SET duration_sec = duration_sec + ?
+                    WHERE id = (SELECT MAX(id) FROM event_queue)
+                      AND batch_key IS NULL AND event_type = ? AND subject = ?
+                      AND substr(timestamp, 1, 16) = ?
+                      AND duration_sec + ? <= 86400
+                    RETURNING id
+                    """,
+                    (
+                        duration_sec,
+                        clean_type,
+                        clean_subject,
+                        event_ts[:16],
+                        duration_sec,
+                    ),
+                ).fetchone()
+                if updated:
+                    return int(updated[0])
             cursor = conn.execute(
                 """
                 INSERT INTO event_queue (

@@ -192,6 +192,16 @@ def ensure_child_requests_schema_migration(db_engine: Engine) -> None:
         )
 
 
+def initialize_database() -> None:
+    """Create tables and upgrade existing installations for API and CLI."""
+    from server.app.models import Base
+
+    Base.metadata.create_all(bind=engine)
+    ensure_domain_rules_migration(engine)
+    ensure_users_schema_migration(engine)
+    ensure_child_requests_schema_migration(engine)
+
+
 def get_db():
     """Dùng để cấp và đóng session DB cho từng API request."""
     db = SessionLocal()

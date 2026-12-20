@@ -1,4 +1,4 @@
-{% extends "base.html" %}
+{% extends "layouts/base.html" %}
 {% block head %}<link rel="stylesheet" href="/dashboard/static/css/family.css">{% endblock %}
 {% set active_nav = 'overview' %}
 
@@ -976,7 +976,7 @@
             }
             const durMin = Math.max(0, Number(ev.duration_sec) || 0) / 60;
             const isWeb = ['web_usage', 'domain_query', 'web_blocked', 'blocked_domain'].includes(ev.event_type);
-            const isActive = ['app_usage', 'app_active', 'app_stop', 'web_usage', 'domain_query'].includes(ev.event_type);
+            const isActive = ['app_usage', 'app_active', 'app_stop', 'web_usage', 'domain_query', 'device_usage'].includes(ev.event_type);
             const isBlocked = ['app_blocked', 'blocked_app', 'web_blocked', 'blocked_domain'].includes(ev.event_type);
 
             if (isActive && dailySplitMap.has(evDate)) {

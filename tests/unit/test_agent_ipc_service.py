@@ -245,6 +245,51 @@ class _FakeHttpResponse:
         return self._payload
 
 
+def test_foreground_binary_and_usage_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ctypes
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(ctypes, "windll", None, raising=False)
+    assert pipe_client_mod.foreground_executable() == ""
+    dll = Mock()
+    monkeypatch.setattr(ctypes, "windll", dll)
+    dll.user32.GetForegroundWindow.return_value = 0
+    assert pipe_client_mod.foreground_executable() == ""
+    dll.user32.GetForegroundWindow.return_value = 42
+
+    def set_pid(hwnd: Any, output: Any) -> None:
+        ctypes.cast(output, ctypes.POINTER(ctypes.c_ulong))[0] = 321
+
+    dll.user32.GetWindowThreadProcessId.side_effect = set_pid
+    process = Mock()
+    monkeypatch.setattr(pipe_client_mod.psutil, "Process", process)
+    process.return_value.name.return_value = "Code.exe"
+    assert pipe_client_mod.foreground_executable() == "Code.exe"
+    process.assert_called_once_with(321)
+    process.side_effect = pipe_client_mod.psutil.AccessDenied(321)
+    assert pipe_client_mod.foreground_executable() == ""
+
+    cache = LocalCache(tmp_path / "usage.db")
+
+    def record_tick(second: int) -> int:
+        return cache.enqueue_event(
+            "app_usage",
+            "Code.exe",
+            duration_sec=1,
+            timestamp=f"2026-12-12T10:30:{second:02d}Z",
+            merge_usage=True,
+        )
+
+    first = record_tick(1)
+    assert record_tick(2) == first
+    reserved = cache.peek_pending_batch()
+    assert reserved and reserved[1][0]["duration_sec"] == 2
+    assert record_tick(3) != first
+    assert cache.peek_pending_batch() == reserved
+
+
 def test_ipc_named_pipe_bidirectional_nt1_nt3_nt4_and_validation(
     tmp_path: Path,
 ) -> None:
@@ -1336,6 +1381,12 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
     assert logged[0][2] == (SERVICE_NAME, "")
 
     # Kiểm tra CLI main(): --configure-url, --once và --console
+    # Keep the temporary CLI directory accessible to the pytest user.
+    monkeypatch.setattr(
+        service_mod,
+        "apply_directory_acl",
+        lambda d: AclResult(True, str(d), ("cmd",), 0, "ok"),
+    )
     cfg_dir = tmp_path / "cli_cfg"
     monkeypatch.setenv("OGK_SERVER_URL", "https://ambient.ogk.vn")
     monkeypatch.setenv("OGK_FAIL_MODE", "fail_closed")
@@ -1366,11 +1417,6 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
         service_mod.requests,
         "get",
         lambda _u, **_kw: _FakeHttpResponse(200, {"status": "healthy"}),
-    )
-    monkeypatch.setattr(
-        service_mod,
-        "apply_directory_acl",
-        lambda d: AclResult(True, str(d), ("cmd",), 0, "ok"),
     )
     assert (
         service_mod.main(

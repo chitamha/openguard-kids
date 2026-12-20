@@ -1,4 +1,4 @@
-{% extends "base.html" %}
+{% extends "layouts/base.html" %}
 {% set active_nav = 'domains' %}
 
 {% block title %}Ứng dụng &amp; Tên miền — OpenGuard Kids{% endblock %}
@@ -878,7 +878,7 @@
         clearTimeout(searchTimer);
         searchTimer = setTimeout(loadRules, 220);
     });
-    statusFilter.addEventListener('change', loadRules);
+    statusFilter.addEventListener('change', () => loadRules());
     ssChildSelect.addEventListener('change', async () => {
         clearTimeout(searchTimer);
         childSwitchSeq += 1;

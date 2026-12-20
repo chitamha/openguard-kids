@@ -40,7 +40,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from dnslib import AAAA, QTYPE, RCODE, RR, A, DNSHeader, DNSRecord
+from dnslib import AAAA, QTYPE, RCODE, RR, A, DNSBuffer, DNSHeader, DNSRecord
 
 from agent.enforcers.doh_blocker import DoHBlocker
 from agent.network.domain_matcher import DomainMatcher, normalize_domain
@@ -337,6 +337,7 @@ class LocalDNSProxy:
         self._blocked_events: deque[BlockedDomainEvent] = deque(
             maxlen=max_blocked_events
         )
+        self._allowed_queries: deque[str] = deque(maxlen=max_blocked_events)
 
         resolver = (
             self.resolve_target_records if resolve_safesearch_target else None
@@ -517,6 +518,13 @@ class LocalDNSProxy:
             self._schedule_matcher.add_many(
                 domains, True, include_subdomains=True
             )
+
+    def drain_allowed_queries(self) -> list[str]:
+        """Successful address lookups, without inferring website dwell time."""
+        with self._lock:
+            queries = list(self._allowed_queries)
+            self._allowed_queries.clear()
+            return queries
 
     def drain_blocked_events(self) -> list[BlockedDomainEvent]:
         """Lấy và làm sạch hàng đợi sự kiện web_blocked để gửi theo lô."""
@@ -898,7 +906,7 @@ class LocalDNSProxy:
                 qtype_name,
                 self.upstream,
             )
-            return self.forward_upstream(raw_data, req)
+            return self._allowed_response(domain, req, raw_data)
 
         # 2. Chặn Canary Domain DoH (NXDOMAIN) & DoH Resolvers
         doh_resp = self.doh_blocker.handle_query(req)
@@ -926,8 +934,6 @@ class LocalDNSProxy:
 
         # 4. Cưỡng chế SafeSearch bằng CNAME Rewrite
         safesearch_resp = self.safesearch.handle_query(req)
-        if safesearch_resp is not None:
-            return safesearch_resp
 
         # 5. Tên miền thông thường hợp lệ: Forward upstream
         logger.info(
@@ -936,7 +942,28 @@ class LocalDNSProxy:
             qtype_name,
             self.upstream,
         )
-        return self.forward_upstream(raw_data, req)
+        return self._allowed_response(domain, req, raw_data, safesearch_resp)
+
+    def _allowed_response(
+        self,
+        domain: str,
+        req: DNSRecord,
+        raw_data: bytes,
+        response: bytes | None = None,
+    ) -> bytes:
+        if response is None:
+            response = self.forward_upstream(raw_data, req)
+        if (
+            req.q.qtype in (QTYPE.A, QTYPE.AAAA)
+            and "." in domain
+            and not self.is_server_exempt(domain)
+            and len(response) >= 12
+        ):
+            header = DNSHeader.parse(DNSBuffer(response))
+            if header.rcode == RCODE.NOERROR and header.a and not header.tc:
+                with self._lock:
+                    self._allowed_queries.append(domain)
+        return response
 
     @classmethod
     def from_seed_file(
