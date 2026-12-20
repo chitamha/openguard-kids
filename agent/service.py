@@ -361,6 +361,7 @@ class AgentServiceCoordinator:
         self._lock = threading.RLock()
         self._config: AgentConfig | None = None
         self._latest_user_idle_sec: float = 0.0
+        self._foreground_app = ""
         self._user_session_active: bool = False
         self._last_user_sync_mono: float | None = None
         self._server_online: bool = False
@@ -404,6 +405,7 @@ class AgentServiceCoordinator:
                 cache=self._cache,
                 status_provider=self.get_status_snapshot,
                 on_user_idle=self._update_user_idle,
+                on_foreground_app=self._update_foreground_app,
                 on_lock_ack=self._handle_user_lock_ack,
                 on_child_request=self._on_child_request_enqueued,
             )
@@ -447,6 +449,14 @@ class AgentServiceCoordinator:
         """Đọc thời gian nhàn rỗi gần nhất do User Session báo cáo."""
         with self._lock:
             return self._latest_user_idle_sec
+
+    def _update_foreground_app(self, name: str) -> None:
+        try:
+            subject = normalize_app_subject(name) if name else ""
+        except ValueError:
+            subject = ""
+        with self._lock:
+            self._foreground_app = subject
 
     def _update_user_idle(self, idle_seconds: float) -> None:
         """Cập nhật thời gian nhàn rỗi và gia hạn TTL phiên User Session."""
@@ -1298,6 +1308,24 @@ class AgentServiceCoordinator:
                 )
         return len(blocked_events)
 
+    def _record_usage(self, elapsed: int) -> None:
+        """Ghi thời lượng đúng một lần, kể cả khi Tray mất kết nối."""
+        timestamp = self._effective_utc_iso()
+        if elapsed > 0:
+            with self._lock:
+                alive = self._is_user_session_alive()
+                app = self._foreground_app if alive else ""
+            self._cache.enqueue_event(
+                "app_usage" if app else "device_usage",
+                app or "device",
+                duration_sec=min(elapsed, 86400),
+                timestamp=timestamp,
+                merge_usage=True,
+            )
+        self._cache.enqueue_domain_queries(
+            self._dns_proxy.drain_allowed_queries(), timestamp
+        )
+
     def run_once(self) -> dict[str, Any]:
         """Chạy một chu kỳ giám sát đồng hồ, thời lượng, app & DNS Proxy."""
         clock_res = self._clock_guard.check()
@@ -1319,6 +1347,8 @@ class AgentServiceCoordinator:
                     self._sync_daily_limit_for_day(cached)
                 self._flush_runtime_state(force=True)
 
+        # Difference of cumulative whole seconds retains fractional ticks.
+        previous_seconds = int(self._time_tracker.active_seconds)
         snapshot = self._time_tracker.tick()
         now_local = self._clock_guard.effective_local_now()
         self._dns_proxy.set_quota_exceeded(snapshot.is_limit_exceeded)
@@ -1345,6 +1375,7 @@ class AgentServiceCoordinator:
 
         blocked_apps = self._collect_app_violations()
         self._collect_dns_blocked_events()
+        self._record_usage(int(snapshot.active_seconds) - previous_seconds)
 
         return {
             "clock_tampered": clock_res.tampered,
@@ -1476,6 +1507,9 @@ class AgentServiceCoordinator:
                 .strip()
                 .lower()
             )
+            if scope in ("all", "queues_only"):
+                self._dns_proxy.drain_allowed_queries()
+                self._dns_proxy.drain_blocked_events()
             if scope == "all":
                 self._cache.purge_all_data()
                 self._time_tracker.reset_daily()

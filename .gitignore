@@ -38,6 +38,9 @@ server/data/*.db*
 data/*.db*
 
 # Testing & coverage
+.cache/
+.mypy_cache/
+.ruff_cache/
 .pytest_cache/
 .coverage
 htmlcov/
@@ -49,8 +52,7 @@ htmlcov/
 .idea/
 *.iml
 
-# Test coverage & local runtime data
-.coverage
+# Local runtime data
 server/data/
 server/certs/
 .agents/

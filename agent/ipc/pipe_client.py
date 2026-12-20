@@ -13,10 +13,13 @@ Tuân thủ:
 
 from __future__ import annotations
 
+import ctypes
 import importlib
 import json
 import logging
 from typing import Any, Callable, Mapping, Sequence
+
+import psutil
 
 from agent.core.time_tracker import get_idle_seconds
 from agent.enforcers.lock import lock_workstation
@@ -31,6 +34,26 @@ from agent.ipc.pipe_server import (
 logger = logging.getLogger("OGK-PipeClient")
 
 ERROR_PIPE_BUSY: int = 231
+
+
+def foreground_executable() -> str:
+    """Read only the binary name in the interactive desktop session."""
+    dll = getattr(ctypes, "windll", None)
+    if dll is None:
+        return ""
+    try:
+        window = dll.user32.GetForegroundWindow
+        window.restype = ctypes.c_void_p
+        hwnd = window()
+        if not hwnd:
+            return ""
+        pid = ctypes.c_ulong()
+        dll.user32.GetWindowThreadProcessId(
+            ctypes.c_void_p(hwnd), ctypes.byref(pid)
+        )
+        return psutil.Process(pid.value).name() if pid.value else ""
+    except (OSError, psutil.Error):
+        return ""
 
 
 def _load_win32_client_modules() -> tuple[Any, Any, Any]:
@@ -166,6 +189,7 @@ class NamedPipeClient:
             {
                 "action": "SYNC_USER_STATE",
                 "idle_seconds": float(idle_seconds),
+                "foreground_app": foreground_executable(),
                 "executed_locks": [dict(item) for item in executed_locks],
             }
         )

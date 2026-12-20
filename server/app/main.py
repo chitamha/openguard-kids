@@ -47,24 +47,14 @@ from server.app.core.security import (
     is_https_request,
     is_same_origin_request,
 )
-from server.app.db.base import Base
-from server.app.db.session import (
-    engine,
-    ensure_child_requests_schema_migration,
-    ensure_domain_rules_migration,
-    ensure_users_schema_migration,
-    get_db,
-)
+from server.app.db.session import get_db, initialize_database
 
 DASHBOARD_DIR = ROOT_DIR / "dashboard"
 TEMPLATES_DIR = DASHBOARD_DIR / "templates"
 STATIC_DIR = DASHBOARD_DIR / "static"
 
 # Ensure all database tables exist and upgrade legacy schema
-Base.metadata.create_all(bind=engine)
-ensure_domain_rules_migration(engine)
-ensure_users_schema_migration(engine)
-ensure_child_requests_schema_migration(engine)
+initialize_database()
 
 
 @asynccontextmanager

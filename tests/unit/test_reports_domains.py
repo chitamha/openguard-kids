@@ -24,6 +24,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
+from dnslib import A, QTYPE, RR, DNSRecord
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 import pytest
@@ -58,7 +59,11 @@ from agent.comm.tls_pinning import (
     find_pinned_root_certs_der,
     resolve_default_tls_config,
 )
+from agent.core.clock_guard import ClockGuard
 from agent.core.config import AgentConfig, AgentConfigManager
+from agent.core.time_tracker import TimeTracker
+from agent.ipc.pipe_client import NamedPipeClient
+from agent.service import AgentServiceCoordinator
 from agent.storage.local_cache import LocalCache
 from server.app.api.v1.auth import login_rate_limiter
 from server.app.api.v1.export import (
@@ -1132,6 +1137,7 @@ def test_reports_blocked_only_mixed_sld_ranking_and_idempotent_sync(
         dict[str, str],
     ],
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Kiểm thử tách sự kiện chặn, gộp SLD trước Top 10 & đồng bộ Agent."""
     client, session_factory, h1, _h2 = reports_env
@@ -1305,18 +1311,50 @@ def test_reports_blocked_only_mixed_sld_ranking_and_idempotent_sync(
         client, h1, "Bé Đồng Bộ", 11, "2" * 64
     )
     cache = LocalCache(tmp_path / "sync_usage.db")
-    cache.enqueue_event(
-        "app_usage",
-        "code.exe",
-        duration_sec=600,
-        timestamp="2026-12-12T09:00:00Z",
+    start = datetime(2026, 12, 12, 9, tzinfo=UTC).timestamp()
+    elapsed = 0.0
+    idle = 0.0
+    service = AgentServiceCoordinator(
+        data_dir=tmp_path,
+        cache=cache,
+        clock_guard=ClockGuard(
+            monotonic_clock=lambda: elapsed, wall_clock=lambda: start + elapsed
+        ),
+        time_tracker=TimeTracker(
+            idle_provider=lambda: idle, clock=lambda: elapsed
+        ),
+        mono_clock=lambda: elapsed,
     )
-    cache.enqueue_event(
-        "web_usage",
-        "lms.hcmus.edu.vn",
-        duration_sec=300,
-        timestamp="2026-12-12T09:10:00Z",
+    pipe = NamedPipeClient(transport=service.pipe_server.handle_raw_message)
+    monkeypatch.setattr(
+        "agent.ipc.pipe_client.foreground_executable", lambda: "code.exe"
     )
+    query = DNSRecord.question("lms.hcmus.edu.vn")
+    reply = query.reply()
+    reply.add_answer(RR(query.q.qname, QTYPE.A, rdata=A("192.0.2.1")))
+    monkeypatch.setattr(
+        service.dns_proxy, "forward_upstream", lambda *_: bytes(reply.pack())
+    )
+    service.dns_proxy.handle_packet(bytes(query.pack()))
+    for elapsed in (599.5, 600.0):
+        assert pipe.sync_user_state(0)["ok"]
+        service.run_once()
+    # Invalid names and stale tray samples must not appear in Top Apps.
+    monkeypatch.setattr(
+        "agent.ipc.pipe_client.foreground_executable", lambda: "bad/path.exe"
+    )
+    assert pipe.sync_user_state(0)["ok"]
+    elapsed = 601.0
+    service.run_once()
+    monkeypatch.setattr(
+        "agent.ipc.pipe_client.foreground_executable", lambda: "stale.exe"
+    )
+    assert pipe.sync_user_state(0)["ok"]
+    elapsed = 900.0
+    service.run_once()
+    idle = 301.0
+    elapsed = 1201.0
+    service.run_once()
     peeked = cache.peek_pending_batch(limit=10)
     assert peeked is not None
     batch_key, batch_events = peeked
@@ -1350,7 +1388,8 @@ def test_reports_blocked_only_mixed_sld_ranking_and_idempotent_sync(
         http_post=_bridge_post,
     )
     flushed = hb.flush_events()
-    assert flushed.events_acked == 2 and flushed.stopped_on_error is False
+    assert flushed.events_acked == len(batch_events)
+    assert not flushed.stopped_on_error
 
     # Gửi lại cùng lô (idempotency_key) -> không được cộng trùng thời lượng
     replay = client.post(
@@ -1376,7 +1415,15 @@ def test_reports_blocked_only_mixed_sld_ranking_and_idempotent_sync(
     assert rep_day["total_active_seconds"] == 900
     assert rep_wk["total_active_seconds"] == 900
     assert rep_day["top_domains"][0]["subject"] == "hcmus.edu.vn"
-    assert rep_day["top_domains"][0]["total_minutes"] == 5.0
+    assert rep_day["top_domains"][0]["event_count"] == 1
+    assert rep_day["top_domains"][0]["total_minutes"] == 0
+    assert [item["subject"] for item in rep_day["top_apps"]] == ["code.exe"]
+    assert rep_day["top_apps"][0]["total_seconds"] == 600
+    export = client.get(
+        f"/api/v1/export/children/{sync_child}/csv?target_date=2026-12-12",
+        headers=h1,
+    )
+    assert "SUMMARY,total_active_minutes,15.0," in export.text
 
 
 def test_tls_pinning_env_defaults_strict_peer_and_all_three_clients(

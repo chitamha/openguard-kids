@@ -47,6 +47,16 @@ Giữ cửa sổ này mở. Server phục vụ luôn giao diện web và tự kh
 
 Nhấn `Ctrl+C` để dừng Server. Trên Linux hoặc macOS, dùng `python3 -m venv .venv`, thay đường dẫn Python bằng `.venv/bin/python` và đặt biến môi trường bằng `export`.
 
+### Dữ liệu demo cho 7 trang Dashboard
+
+Sau khi đặt các biến môi trường ở mục 1, chạy lệnh sau từ thư mục gốc trong cùng cửa sổ PowerShell trước khi khởi động Server. Dùng cùng `OGK_SECRET_KEY` và `OGK_DB_PATH` cho cả hai lệnh để Server xác minh được chữ ký chính sách.
+
+```powershell
+python -m server.app.seeds.seed_data
+```
+
+Lưu hai mật khẩu ngẫu nhiên được in ở lần chạy đầu. Đăng nhập bằng `parent.demo@example.com` để xem báo cáo, quản lý luật và duyệt yêu cầu. Dùng `child.demo@example.com` để xem giao diện của Minh An. Lệnh tạo một thiết bị mẫu, lịch tuần, luật tên miền, hoạt động 7 ngày, yêu cầu và nhật ký. Chạy lại sẽ bổ sung ngày còn thiếu và giữ mật khẩu cũ.
+
 ## 2. Ghép máy Windows của trẻ
 
 Chỉ thực hiện trên máy được phép quản lý. Trình cài đặt tạo dịch vụ Windows tự khởi động với quyền hệ thống. Agent có thể thay đổi cấu hình DNS và áp dụng giới hạn sử dụng máy.
@@ -108,6 +118,21 @@ Phương án này dùng [Docker Compose](docker-compose.yml) và [Caddy](deploy/
 Mở `https://ogk.example.com/dashboard` với tên miền đã cấu hình. Khi cần chẩn đoán, chạy `docker compose logs --tail=100 openguard-server caddy`. Dữ liệu SQLite được lưu trong `server/data/` trên VPS.
 
 Các phương án triển khai khác có sẵn [mẫu dịch vụ systemd](deploy/systemd/openguard-server.service), [cấu hình Nginx](deploy/nginx/openguard.conf) và [công cụ tạo chứng chỉ cho môi trường thử nghiệm](server/app/core/tls.py).
+
+## Cấu trúc thư mục
+
+| Thư mục | Nội dung |
+| --- | --- |
+| [agent/](agent/) | Dịch vụ Windows, Tray, IPC, mạng, đồng bộ và bộ cài |
+| [server/app/](server/app/) | API, cấu hình, cơ sở dữ liệu, mô hình, schema và dữ liệu mẫu trong `seeds/` |
+| [dashboard/templates/](dashboard/templates/) | Các trang HTML, khung trang trong `layouts/` và thành phần nhúng trong `partials/` |
+| [dashboard/static/](dashboard/static/) | CSS và JavaScript của Dashboard |
+| [tests/](tests/) | Kiểm thử đơn vị, tích hợp và thử nghiệm nguyên mẫu |
+| [scripts/](scripts/) và [demo/](demo/) | Công cụ đo, tạo PDF và các tệp kết quả đo |
+| [deploy/](deploy/) | Cấu hình Caddy, Nginx và systemd |
+| [docs/](docs/) | Tài liệu chính thức, [thực nghiệm M1–M6](docs/experiments/) và [bản thảo bàn giao](docs/drafts/) |
+
+Các công cụ pytest, coverage, mypy và Ruff ghi dữ liệu tạm vào `.cache/`. Server lưu dữ liệu SQLite mặc định trong `server/data/`.
 
 ## Tài liệu đồ án
 

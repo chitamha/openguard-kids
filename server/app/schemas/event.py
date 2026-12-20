@@ -22,6 +22,7 @@ from server.app.core.security import normalize_sha256_hex
 ALLOWED_EVENT_TYPES: frozenset[str] = frozenset(
     {
         "app_usage",
+        "device_usage",
         "app_active",
         "app_start",
         "app_stop",
@@ -41,7 +42,14 @@ ALLOWED_EVENT_TYPES: frozenset[str] = frozenset(
     }
 )
 ACTIVE_EVENT_TYPES: frozenset[str] = frozenset(
-    {"app_usage", "app_active", "app_stop", "web_usage", "domain_query"}
+    {
+        "app_usage",
+        "app_active",
+        "app_stop",
+        "web_usage",
+        "domain_query",
+        "device_usage",
+    }
 )
 APP_EVENT_TYPES: frozenset[str] = frozenset(
     {

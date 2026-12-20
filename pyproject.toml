@@ -1,18 +1,21 @@
 [tool.ruff]
+cache-dir = ".cache/ruff"
 line-length = 79
 target-version = "py311"
-exclude = [".venv", ".agents"]
+exclude = [".venv", ".agents", ".cache"]
 
 [tool.ruff.format]
 quote-style = "double"
 indent-style = "space"
 
 [tool.mypy]
+cache_dir = ".cache/mypy"
 explicit_package_bases = true
 ignore_missing_imports = true
-exclude = ["^\\.venv/", "^\\.agents/"]
+exclude = ["^\\.venv/", "^\\.agents/", "^\\.cache/"]
 
 [tool.coverage.run]
+data_file = ".cache/.coverage"
 omit = [
     ".venv/*",
     "*/.venv/*",
@@ -27,7 +30,8 @@ exclude_lines = [
 ]
 
 [tool.pylint.main]
-ignore = [".venv", ".agents"]
+ignore = [".venv", ".agents", ".cache"]
 
 [tool.pytest.ini_options]
-norecursedirs = [".git", ".venv", ".agents", "__pycache__"]
+cache_dir = ".cache/pytest"
+norecursedirs = [".git", ".venv", ".agents", ".cache", "__pycache__"]

@@ -1,4 +1,4 @@
-{% extends "base.html" %}
+{% extends "layouts/base.html" %}
 {% block head %}<link rel="stylesheet" href="/dashboard/static/css/family.css">{% endblock %}
 {% set active_nav = 'child_view' %}
 
@@ -11,7 +11,7 @@
     <section class="card child-hero-card">
         <div class="child-hero-top">
             <div class="child-hero-identity">
-                {% include 'may.html' %}
+                {% include 'partials/may.html' %}
                 <div>
                     <h1 id="cv-greeting-title">Chào em! Hôm nay em đã dùng gì?</h1>
                     <p class="subtle-text">Em và ba mẹ cùng xem chung một bộ số liệu trung thực.</p>
@@ -267,13 +267,14 @@
 
     const EVENT_KID_TEXT = {
         app_usage: 'Em đã dùng phần mềm',
+        device_usage: 'Em đã dùng máy tính',
         app_active: 'Em đang mở phần mềm',
         app_start: 'Em bắt đầu mở phần mềm',
         app_stop: 'Em đã đóng phần mềm',
         app_blocked: 'Phần mềm đang được ba/mẹ tạm khóa',
         blocked_app: 'Phần mềm đang được ba/mẹ tạm khóa',
         web_usage: 'Em đã vào trang web',
-        domain_query: 'Máy tính đã mở trang web',
+        domain_query: 'Máy tính đã tra cứu tên miền',
         web_blocked: 'Trang web đang được ba/mẹ tạm khóa',
         blocked_domain: 'Trang web đang được ba/mẹ tạm khóa',
         quota_warning: 'Thông báo sắp hết thời gian sử dụng',

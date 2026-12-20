@@ -27,6 +27,7 @@ import struct
 import threading
 import time
 from typing import Any
+from xml.sax.saxutils import escape
 
 from dnslib import QTYPE, RCODE, RR, A, DNSRecord
 from reportlab.graphics.shapes import Drawing, Line, Rect, String
@@ -442,15 +443,32 @@ def _build_section_table(
     header_bg: str = "#1e3a8a",
 ) -> Table:
     """Tạo bảng thống nhất định dạng cho các mục M2–M6."""
-    tbl = Table(rows, colWidths=col_widths, repeatRows=1)
+    header = ParagraphStyle(
+        "SectionHeader",
+        fontName=font_bold,
+        fontSize=7.8,
+        leading=10,
+        textColor=colors.white,
+    )
+    body = ParagraphStyle(
+        "SectionCell",
+        fontName=font_reg,
+        fontSize=7.8,
+        leading=10,
+        textColor=colors.HexColor("#2D3748"),
+    )
+    wrapped = [
+        [
+            Paragraph(escape(str(cell)), header if i == 0 else body)
+            for cell in row
+        ]
+        for i, row in enumerate(rows)
+    ]
+    tbl = Table(wrapped, colWidths=col_widths, repeatRows=1)
     tbl.setStyle(
         TableStyle(
             [
                 ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(header_bg)),
-                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-                ("FONTNAME", (0, 0), (-1, 0), font_bold),
-                ("FONTNAME", (0, 1), (-1, -1), font_reg),
-                ("FONTSIZE", (0, 0), (-1, -1), 7.8),
                 ("GRID", (0, 0), (-1, -1), 0.45, colors.HexColor("#cbd5e1")),
                 (
                     "ROWBACKGROUNDS",
@@ -1115,8 +1133,8 @@ def build_pdf(
     story.append(Spacer(1, 6))
     story.append(
         Paragraph(
-            "So sánh giải pháp can thiệp Hệ điều hành Windows (tư liệu TV1 "
-            "— Bước 3a, <code>docs/M5_M6_AGENT_EXPERIMENTS.md</code>):",
+            "So sánh giải pháp trên Windows (TV1, Bước 3a, "
+            "<code>docs/experiments/M5_M6_AGENT_EXPERIMENTS.md</code>):",
             body_style,
         )
     )
@@ -1217,19 +1235,13 @@ def build_pdf(
             "LocalDNSProxy chặn tên miền gốc và chặn tên relay khi cập nhật "
             "luật (0.0.0.0)",
             "Lab (test_ip_and_fixed_web_proxy): IP thô & relay chưa chặn trả "
-            "HTTP 200 (giới hạn DNS); thêm relay vào danh sách -> 0.0.0.0",
-        ],
-    ]
-    m3_wrapped = [
-        m3_rows[0],
-        *[
-            [Paragraph(str(cell), body_style) for cell in row]
-            for row in m3_rows[1:]
+            "HTTP 200 (giới hạn tầng DNS); thêm relay vào danh sách "
+            "-> 0.0.0.0",
         ],
     ]
     story.append(
         _build_section_table(
-            m3_wrapped, [95, 125, 195, 125], font_reg, font_bold, "#991b1b"
+            m3_rows, [95, 125, 195, 125], font_reg, font_bold, "#991b1b"
         )
     )
     story.append(Spacer(1, 8))
@@ -1508,16 +1520,9 @@ def build_pdf(
             "Cloud UTC+7 offset = 0.0s",
         ],
     ]
-    m56_wrapped = [
-        m56_rows[0],
-        *[
-            [Paragraph(str(cell), body_style) for cell in row]
-            for row in m56_rows[1:]
-        ],
-    ]
     story.append(
         _build_section_table(
-            m56_wrapped, [34, 130, 220, 156], font_reg, font_bold, "#0f172a"
+            m56_rows, [34, 130, 220, 156], font_reg, font_bold, "#0f172a"
         )
     )
     story.append(Spacer(1, 8))
