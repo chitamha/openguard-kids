@@ -14,9 +14,12 @@ Tuân thủ:
 from __future__ import annotations
 
 import base64
+import binascii
 import ctypes
 from dataclasses import dataclass
 from datetime import timedelta, timezone
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -29,6 +32,7 @@ import urllib.parse
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from agent.storage.acl_manager import apply_directory_acl
 from agent.storage.local_cache import default_data_dir
 
 logger = logging.getLogger("OGK-Config")
@@ -38,11 +42,30 @@ ENV_FAIL_MODE: str = "OGK_FAIL_MODE"
 ENV_OFFLINE_MAX_DAYS: str = "OGK_OFFLINE_MAX_DAYS"
 ENV_POLICY_TZ_OFFSET: str = "OGK_POLICY_TZ_OFFSET"
 ENV_MASTER_KEY: str = "OGK_MASTER_KEY"
+ENV_SERVER_SPKI_PIN: str = "OGK_SERVER_SPKI_PIN"
+ENV_TLS_SPKI_PINS: str = "OGK_TLS_SPKI_PINS"
+ENV_CA_BUNDLE: str = "OGK_CA_BUNDLE"
+ENV_TLS_PIN_MODE: str = "OGK_TLS_PIN_MODE"
+ENV_VERIFY_TLS: str = "OGK_VERIFY_TLS"
 
 DEFAULT_SERVER_URL: str = "http://127.0.0.1:8000"
 DEFAULT_OFFLINE_MAX_DAYS: int = 7
 DEFAULT_POLICY_TZ_OFFSET_HOURS: int = 7
+DEFAULT_TLS_PIN_MODE: str = "ca_or_peer"
 VALID_FAIL_MODES: tuple[str, ...] = ("fail_open", "fail_closed")
+VALID_TLS_PIN_MODES: tuple[str, ...] = ("ca_or_peer", "strict_peer")
+FAIL_MODE_RATIONALE: dict[str, str] = {
+    "fail_open": (
+        "Sau khi quá hạn offline_max_days, giữ nguyên chính sách đệm gần nhất "
+        "và báo cảnh báo cho trẻ/phụ huynh để không làm gián đoạn việc học "
+        "khi máy tính mất mạng dài ngày hoặc Server bảo trì."
+    ),
+    "fail_closed": (
+        "Sau khi quá hạn offline_max_days (hoặc chưa có chính sách đệm), "
+        "tự động khóa màn hình để ngăn trẻ cố tình ngắt mạng nhằm vô hiệu "
+        "hóa cập nhật luật mới."
+    ),
+}
 
 CRYPTPROTECT_UI_FORBIDDEN: int = 0x01
 CRYPTPROTECT_LOCAL_MACHINE: int = 0x04
@@ -51,6 +74,16 @@ AESGCM_DPAPI_PREFIX: str = "aesgcm_dpapi:"
 AESGCM_ENV_PREFIX: str = "aesgcm_env:"
 _AES_KEY_BYTES: int = 32
 _AES_NONCE_BYTES: int = 12
+_AES_TAG_BYTES: int = 16
+_MAX_WRAPPED_DEK_BYTES: int = 0xFFFF
+RECOVERY_HASH_PREFIX: str = "pbkdf2_sha256$"
+_RECOVERY_PBKDF2_ITERATIONS: int = 200_000
+_RECOVERY_SALT_BYTES: int = 16
+_MIN_RECOVERY_CODE_LENGTH: int = 8
+_SECONDS_PER_DAY: float = 86_400.0
+_HEX_CHARS: frozenset[str] = frozenset("0123456789abcdef")
+_TRUE_STRINGS: frozenset[str] = frozenset({"1", "true", "yes", "on"})
+_FALSE_STRINGS: frozenset[str] = frozenset({"0", "false", "no", "off"})
 
 
 class DATA_BLOB(ctypes.Structure):
@@ -62,9 +95,25 @@ class DATA_BLOB(ctypes.Structure):
     ]
 
 
+class _Win32DpapiLibs:
+    """Bọc WinDLL(crypt32/kernel32, use_last_error=True) chuẩn Win64."""
+
+    _use_ctypes_last_error: bool = True
+
+    def __init__(self, crypt32: Any, kernel32: Any) -> None:
+        self.crypt32 = crypt32
+        self.kernel32 = kernel32
+
+
 def _get_windll() -> Any:
-    """Trả về ctypes.windll trên Windows hoặc None ở hệ điều hành khác."""
-    return getattr(ctypes, "windll", None)
+    """Trả về cặp WinDLL(use_last_error=True) trên Windows hoặc None."""
+    win_dll = getattr(ctypes, "WinDLL", None)
+    if win_dll is None:
+        return None
+    return _Win32DpapiLibs(
+        crypt32=win_dll("crypt32", use_last_error=True),
+        kernel32=win_dll("kernel32", use_last_error=True),
+    )
 
 
 def _configure_dpapi_prototypes(dll: Any) -> None:
@@ -110,10 +159,35 @@ def _bytes_to_blob(data: bytes) -> tuple[DATA_BLOB, Any]:
     return blob, buf
 
 
+def _clear_last_error(dll: Any) -> None:
+    """Đặt lại mã lỗi Win32 của thread trước khi gọi API DPAPI."""
+    if bool(getattr(dll, "_use_ctypes_last_error", False)):
+        set_err = getattr(ctypes, "set_last_error", None)
+        if callable(set_err):
+            set_err(0)
+
+
+def _format_dpapi_error(op_name: str, dll: Any) -> str:
+    """Đính kèm mã lỗi Win32 LastError chính xác khi gọi DPAPI thất bại."""
+    code = 0
+    if bool(getattr(dll, "_use_ctypes_last_error", False)):
+        get_ctypes_err = getattr(ctypes, "get_last_error", None)
+        if callable(get_ctypes_err):
+            code = int(get_ctypes_err())
+    else:
+        get_err = getattr(getattr(dll, "kernel32", None), "GetLastError", None)
+        if callable(get_err):
+            code = int(get_err())
+    if code != 0:
+        return f"Win32 {op_name} failed (winerror={code})."
+    return f"Win32 {op_name} failed."
+
+
 def dpapi_protect(
     plaintext: bytes,
     *,
     local_machine: bool = True,
+    entropy: bytes | None = None,
     windll: Any | None = None,
 ) -> bytes:
     """Mã hóa dữ liệu nhạy cảm bằng Windows DPAPI (CryptProtectData)."""
@@ -127,12 +201,18 @@ def dpapi_protect(
         flags |= CRYPTPROTECT_LOCAL_MACHINE
 
     in_blob, _buf = _bytes_to_blob(plaintext)
+    if entropy is not None:
+        ent_blob, _ent_buf = _bytes_to_blob(entropy)
+        ent_ref: Any = ctypes.byref(ent_blob)
+    else:
+        ent_ref = None
     out_blob = DATA_BLOB()
+    _clear_last_error(dll)
     ok = int(
         dll.crypt32.CryptProtectData(
             ctypes.byref(in_blob),
             None,
-            None,
+            ent_ref,
             None,
             None,
             flags,
@@ -140,7 +220,7 @@ def dpapi_protect(
         )
     )
     if ok == 0:
-        raise OSError("Win32 CryptProtectData failed.")
+        raise OSError(_format_dpapi_error("CryptProtectData", dll))
 
     try:
         protected = ctypes.string_at(out_blob.pbData, out_blob.cbData)
@@ -153,6 +233,7 @@ def dpapi_protect(
 def dpapi_unprotect(
     ciphertext: bytes,
     *,
+    entropy: bytes | None = None,
     windll: Any | None = None,
 ) -> bytes:
     """Giải mã dữ liệu đã bảo vệ bởi Windows DPAPI (CryptUnprotectData)."""
@@ -162,12 +243,18 @@ def dpapi_unprotect(
     _configure_dpapi_prototypes(dll)
 
     in_blob, _buf = _bytes_to_blob(ciphertext)
+    if entropy is not None:
+        ent_blob, _ent_buf = _bytes_to_blob(entropy)
+        ent_ref: Any = ctypes.byref(ent_blob)
+    else:
+        ent_ref = None
     out_blob = DATA_BLOB()
+    _clear_last_error(dll)
     ok = int(
         dll.crypt32.CryptUnprotectData(
             ctypes.byref(in_blob),
             None,
-            None,
+            ent_ref,
             None,
             None,
             CRYPTPROTECT_UI_FORBIDDEN,
@@ -175,7 +262,7 @@ def dpapi_unprotect(
         )
     )
     if ok == 0:
-        raise OSError("Win32 CryptUnprotectData failed.")
+        raise OSError(_format_dpapi_error("CryptUnprotectData", dll))
 
     try:
         plaintext = ctypes.string_at(out_blob.pbData, out_blob.cbData)
@@ -185,11 +272,123 @@ def dpapi_unprotect(
     return plaintext
 
 
+def hash_uninstall_recovery_code(
+    raw_code: str,
+    *,
+    iterations: int = _RECOVERY_PBKDF2_ITERATIONS,
+) -> str:
+    """Băm mã khôi phục gỡ cài đặt offline bằng PBKDF2-HMAC-SHA256."""
+    cleaned = raw_code.strip()
+    if len(cleaned) < _MIN_RECOVERY_CODE_LENGTH:
+        raise ValueError(
+            "Recovery code must be at least "
+            f"{_MIN_RECOVERY_CODE_LENGTH} characters."
+        )
+    if iterations < 1:
+        raise ValueError("PBKDF2 iterations must be >= 1.")
+    salt = os.urandom(_RECOVERY_SALT_BYTES)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256",
+        cleaned.encode("utf-8"),
+        salt,
+        int(iterations),
+    )
+    salt_b64 = base64.b64encode(salt).decode("ascii")
+    digest_b64 = base64.b64encode(digest).decode("ascii")
+    return f"{RECOVERY_HASH_PREFIX}{int(iterations)}${salt_b64}${digest_b64}"
+
+
+def verify_uninstall_recovery_code(
+    raw_code: str,
+    stored_hash: str | None,
+) -> bool:
+    """Kiểm tra constant-time mã khôi phục gỡ cài đặt offline."""
+    cleaned = raw_code.strip()
+    if not cleaned or not stored_hash:
+        return False
+    parts = stored_hash.strip().split("$")
+    if len(parts) != 4 or f"{parts[0]}$" != RECOVERY_HASH_PREFIX:
+        return False
+    try:
+        iterations = int(parts[1])
+        salt = base64.b64decode(parts[2].encode("ascii"), validate=True)
+        expected = base64.b64decode(parts[3].encode("ascii"), validate=True)
+    except (binascii.Error, ValueError, UnicodeEncodeError):
+        return False
+    if iterations < 1 or not salt or not expected:
+        return False
+    actual = hashlib.pbkdf2_hmac(
+        "sha256",
+        cleaned.encode("utf-8"),
+        salt,
+        iterations,
+    )
+    return hmac.compare_digest(actual, expected)
+
+
+def _b64decode_strict(raw_b64: str, label: str) -> bytes:
+    """Giải mã Base64 nghiêm ngặt (từ chối ký tự rác ngoài bảng Base64)."""
+    try:
+        return base64.b64decode(raw_b64.encode("ascii"), validate=True)
+    except (binascii.Error, ValueError, UnicodeEncodeError) as exc:
+        raise ValueError(f"Invalid base64 encoding for {label}.") from exc
+
+
 def _coerce_int_option(raw: Any, field_name: str) -> int:
     """Chuyển đổi cấu hình số nguyên từ JSON/ENV và từ chối kiểu bool."""
     if isinstance(raw, bool):
         raise ValueError(f"{field_name} must not be a boolean.")
     return int(raw)
+
+
+def _coerce_bool_option(raw: Any, field_name: str) -> bool:
+    """Chuyển đổi cấu hình boolean từ JSON/ENV an toàn."""
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        cleaned = raw.strip().lower()
+        if cleaned in _TRUE_STRINGS:
+            return True
+        if cleaned in _FALSE_STRINGS:
+            return False
+    raise ValueError(f"{field_name} must be a boolean.")
+
+
+def normalize_spki_pin_value(raw: str) -> str:
+    """Chuẩn hóa SPKI pin SHA-256 về dạng RFC 7469 'sha256/<base64>'."""
+    cleaned = raw.strip()
+    if cleaned.lower().startswith("sha256/"):
+        b64_part = cleaned[7:].strip()
+        try:
+            decoded = base64.b64decode(b64_part, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError(f"Invalid base64 SPKI pin: {raw!r}") from exc
+        if len(decoded) != _AES_KEY_BYTES:
+            raise ValueError("SPKI SHA-256 pin must decode to 32 bytes.")
+        return "sha256/" + base64.b64encode(decoded).decode("ascii")
+
+    hex_part = (
+        cleaned[7:].strip()
+        if cleaned.lower().startswith("sha256:")
+        else cleaned
+    )
+    hex_lower = hex_part.lower()
+    if len(hex_lower) == 64 and all(ch in _HEX_CHARS for ch in hex_lower):
+        digest = bytes.fromhex(hex_lower)
+        return "sha256/" + base64.b64encode(digest).decode("ascii")
+    raise ValueError(f"Unsupported SPKI SHA-256 pin format: {raw!r}")
+
+
+def parse_spki_pins(raw: str | None) -> tuple[str, ...]:
+    """Tách, chuẩn hóa và khử trùng chuỗi SPKI pin ngăn cách dấu phẩy."""
+    if raw is None:
+        return ()
+    normalized = [
+        normalize_spki_pin_value(part)
+        for part in str(raw).split(",")
+        if part.strip()
+    ]
+    return tuple(dict.fromkeys(normalized))
 
 
 def _parse_master_key(raw: str) -> bytes:
@@ -283,11 +482,16 @@ class AgentConfig:
     fail_mode: str = "fail_open"
     offline_max_days: int = DEFAULT_OFFLINE_MAX_DAYS
     policy_timezone_offset_hours: int = DEFAULT_POLICY_TZ_OFFSET_HOURS
+    server_spki_pin: str | None = None
+    ca_bundle_path: str | None = None
+    tls_pin_mode: str = DEFAULT_TLS_PIN_MODE
+    verify_tls: bool = True
+    uninstall_recovery_hash: str | None = None
 
     def __post_init__(self) -> None:
-        """Chuẩn hóa URL máy chủ, fail_mode, offline_max_days và múi giờ."""
+        """Chuẩn hóa URL máy chủ, fail_mode, offline_max_days và TLS pin."""
         self.server_url = normalize_server_url(self.server_url)
-        mode = self.fail_mode.strip().lower()
+        mode = self.fail_mode.strip().lower().replace("-", "_")
         if mode not in VALID_FAIL_MODES:
             raise ValueError(
                 f"fail_mode must be one of {VALID_FAIL_MODES}."
@@ -311,10 +515,71 @@ class AgentConfig:
             )
         self.policy_timezone_offset_hours = tz_hours
 
+        pins = parse_spki_pins(self.server_spki_pin)
+        self.server_spki_pin = ",".join(pins) if pins else None
+
+        if self.ca_bundle_path is not None:
+            cleaned_ca = self.ca_bundle_path.strip()
+            self.ca_bundle_path = cleaned_ca or None
+
+        pin_mode = self.tls_pin_mode.strip().lower()
+        if pin_mode not in VALID_TLS_PIN_MODES:
+            raise ValueError(
+                f"tls_pin_mode must be one of {VALID_TLS_PIN_MODES}."
+            )
+        self.tls_pin_mode = pin_mode
+        self.verify_tls = _coerce_bool_option(self.verify_tls, "verify_tls")
+        if self.uninstall_recovery_hash is not None:
+            cleaned_rec = self.uninstall_recovery_hash.strip()
+            self.uninstall_recovery_hash = cleaned_rec or None
+
     @property
     def policy_timezone(self) -> timezone:
         """Trả về múi giờ cố định áp dụng cho ScheduleMatrix (chống lách)."""
         return timezone(timedelta(hours=self.policy_timezone_offset_hours))
+
+    @property
+    def server_spki_pins(self) -> tuple[str, ...]:
+        """Trả về tuple các pin SPKI SHA-256 đã chuẩn hóa."""
+        return parse_spki_pins(self.server_spki_pin)
+
+    @property
+    def fail_mode_rationale(self) -> str:
+        """Trả về lý giải bảo mật của chính sách hết hạn offline hiện hành."""
+        return FAIL_MODE_RATIONALE[self.fail_mode]
+
+    @property
+    def has_tls_pinning_settings(self) -> bool:
+        """True nếu config khai báo rõ CA/SPKI/mode hoặc tắt verify_tls."""
+        return (
+            not self.verify_tls
+            or bool(self.server_spki_pin)
+            or bool(self.ca_bundle_path)
+            or self.tls_pin_mode != DEFAULT_TLS_PIN_MODE
+        )
+
+    def is_offline_policy_expired(
+        self,
+        last_online_utc: float | None,
+        now_utc: float,
+    ) -> bool:
+        """Kiểm tra chính sách đệm đã quá offline_max_days hay chưa."""
+        if last_online_utc is None:
+            return False
+        max_offline_sec = float(self.offline_max_days) * _SECONDS_PER_DAY
+        return (float(now_utc) - float(last_online_utc)) > max_offline_sec
+
+    def to_tls_env_overrides(self) -> dict[str, str]:
+        """Xuất dict biến môi trường OGK_* tương thích tls_pinning.py."""
+        env_map: dict[str, str] = {
+            ENV_VERIFY_TLS: "true" if self.verify_tls else "false",
+            ENV_TLS_PIN_MODE: self.tls_pin_mode,
+        }
+        if self.ca_bundle_path:
+            env_map[ENV_CA_BUNDLE] = self.ca_bundle_path
+        if self.server_spki_pin:
+            env_map[ENV_TLS_SPKI_PINS] = self.server_spki_pin
+        return env_map
 
     @property
     def api_base_url(self) -> str:
@@ -343,6 +608,20 @@ class AgentConfig:
         )
 
 
+def _default_acl_applier_for(
+    config_path: Path,
+    *,
+    os_name: str | None = None,
+) -> Callable[[str | Path], Any] | None:
+    """Mặc định khóa ACL NTFS khi lưu vào default_data_dir() trên Windows."""
+    eff_os = os.name if os_name is None else os_name
+    if eff_os == "nt" and config_path.parent.resolve() == (
+        default_data_dir().resolve()
+    ):
+        return apply_directory_acl
+    return None
+
+
 class AgentConfigManager:
     """Nạp và lưu cấu hình Agent xuống JSON có mã hóa AES-GCM + DPAPI."""
 
@@ -353,6 +632,8 @@ class AgentConfigManager:
         protect_fn: Callable[[bytes], bytes] | None = None,
         unprotect_fn: Callable[[bytes], bytes] | None = None,
         env: Mapping[str, str] | None = None,
+        allow_legacy_plaintext: bool = False,
+        acl_applier: Callable[[str | Path], Any] | None = None,
     ) -> None:
         """Khởi tạo trình quản lý cấu hình với file đích và hàm DPAPI."""
         self._config_path: Path = (
@@ -367,6 +648,12 @@ class AgentConfigManager:
             dpapi_unprotect if unprotect_fn is None else unprotect_fn
         )
         self._env: Mapping[str, str] = os.environ if env is None else env
+        self._allow_legacy_plaintext = bool(allow_legacy_plaintext)
+        self._acl_applier = (
+            _default_acl_applier_for(self._config_path)
+            if acl_applier is None
+            else acl_applier
+        )
         self._lock = threading.RLock()
 
     @property
@@ -398,6 +685,8 @@ class AgentConfigManager:
         dek = os.urandom(_AES_KEY_BYTES)
         cipher = AESGCM(dek).encrypt(nonce, plaintext, aad)
         wrapped_dek = self._protect_fn(dek)
+        if not 0 < len(wrapped_dek) <= _MAX_WRAPPED_DEK_BYTES:
+            raise ValueError("Invalid DPAPI wrapped DEK length.")
         envelope = (
             struct.pack(">H", len(wrapped_dek)) + wrapped_dek + nonce + cipher
         )
@@ -410,7 +699,7 @@ class AgentConfigManager:
         *,
         field_name: str = "",
     ) -> str | None:
-        """Giải mã aesgcm_dpapi:/aesgcm_env:/dpapi: hoặc trả plaintext cũ."""
+        """Giải mã aesgcm_dpapi:/aesgcm_env:/dpapi:; chặn plaintext cũ."""
         if stored_value is None:
             return None
         text = str(stored_value)
@@ -420,11 +709,11 @@ class AgentConfigManager:
 
         if text.startswith(AESGCM_DPAPI_PREFIX):
             raw_b64 = text[len(AESGCM_DPAPI_PREFIX):]
-            envelope = base64.b64decode(raw_b64.encode("ascii"))
+            envelope = _b64decode_strict(raw_b64, "aesgcm_dpapi secret")
             if len(envelope) < 2:
                 raise ValueError("Corrupted aesgcm_dpapi envelope header.")
             (wrap_len,) = struct.unpack(">H", envelope[:2])
-            min_len = 2 + wrap_len + _AES_NONCE_BYTES + 1
+            min_len = 2 + wrap_len + _AES_NONCE_BYTES + _AES_TAG_BYTES
             if wrap_len == 0 or len(envelope) < min_len:
                 raise ValueError("Corrupted aesgcm_dpapi envelope payload.")
             wrapped_dek = envelope[2:2 + wrap_len]
@@ -449,8 +738,8 @@ class AgentConfigManager:
                 )
             key = _parse_master_key(raw_key)
             raw_b64 = text[len(AESGCM_ENV_PREFIX):]
-            blob = base64.b64decode(raw_b64.encode("ascii"))
-            if len(blob) <= _AES_NONCE_BYTES:
+            blob = _b64decode_strict(raw_b64, "aesgcm_env secret")
+            if len(blob) < _AES_NONCE_BYTES + _AES_TAG_BYTES:
                 raise ValueError("Corrupted aesgcm_env payload.")
             try:
                 plain = AESGCM(key).decrypt(
@@ -464,13 +753,18 @@ class AgentConfigManager:
 
         if text.startswith(DPAPI_PREFIX):
             raw_b64 = text[len(DPAPI_PREFIX):]
-            cipher = base64.b64decode(raw_b64.encode("ascii"))
+            cipher = _b64decode_strict(raw_b64, "dpapi secret")
             return self._unprotect_fn(cipher).decode("utf-8")
 
+        label = field_name or "secret"
+        if not self._allow_legacy_plaintext:
+            raise ValueError(
+                f"Unencrypted legacy secret rejected for '{label}'."
+            )
         logger.warning(
             "Loaded unencrypted legacy secret for '%s'; call save() to "
             "upgrade to AES-GCM.",
-            field_name or "secret",
+            label,
         )
         return text
 
@@ -535,6 +829,43 @@ class AgentConfigManager:
             tz_raw, "policy_timezone_offset_hours"
         )
 
+        env_spki = (
+            (
+                self._env.get(ENV_SERVER_SPKI_PIN, "").strip()
+                or self._env.get(ENV_TLS_SPKI_PINS, "").strip()
+            )
+            if apply_env
+            else ""
+        )
+        raw_pin = data.get("server_spki_pin")
+        server_spki_pin = env_spki or (
+            str(raw_pin).strip() if raw_pin else None
+        )
+
+        env_ca = (
+            self._env.get(ENV_CA_BUNDLE, "").strip() if apply_env else ""
+        )
+        raw_ca = data.get("ca_bundle_path")
+        ca_bundle_path = env_ca or (str(raw_ca).strip() if raw_ca else None)
+
+        env_pin_mode = (
+            self._env.get(ENV_TLS_PIN_MODE, "").strip() if apply_env else ""
+        )
+        tls_pin_mode = env_pin_mode or str(
+            data.get("tls_pin_mode") or DEFAULT_TLS_PIN_MODE
+        )
+
+        env_verify = (
+            self._env.get(ENV_VERIFY_TLS, "").strip() if apply_env else ""
+        )
+        raw_verify = data.get("verify_tls")
+        verify_raw: Any = (
+            env_verify
+            if env_verify
+            else (True if raw_verify is None else raw_verify)
+        )
+        verify_tls = _coerce_bool_option(verify_raw, "verify_tls")
+
         device_raw = data.get("device_id")
         device_id = str(device_raw).strip() if device_raw else None
 
@@ -553,7 +884,83 @@ class AgentConfigManager:
             fail_mode=fail_mode,
             offline_max_days=offline_max_days,
             policy_timezone_offset_hours=policy_tz_offset,
+            server_spki_pin=server_spki_pin,
+            ca_bundle_path=ca_bundle_path,
+            tls_pin_mode=tls_pin_mode,
+            verify_tls=verify_tls,
+            uninstall_recovery_hash=self._decrypt_secret(
+                data.get("uninstall_recovery_hash"),
+                field_name="uninstall_recovery_hash",
+            ),
         )
+
+    def read_public_disk_config(self) -> tuple[AgentConfig, bool]:
+        """Đọc an toàn các trường không mã hóa trên đĩa (bỏ qua DPAPI/ENV)."""
+        with self._lock:
+            try:
+                data = self._read_disk_dict()
+            except (OSError, ValueError, json.JSONDecodeError):
+                return AgentConfig(), True
+
+        corrupted = False
+        defaults: dict[str, Any] = {
+            "server_url": DEFAULT_SERVER_URL,
+            "device_id": None,
+            "fail_mode": "fail_open",
+            "offline_max_days": DEFAULT_OFFLINE_MAX_DAYS,
+            "policy_timezone_offset_hours": DEFAULT_POLICY_TZ_OFFSET_HOURS,
+            "server_spki_pin": None,
+            "ca_bundle_path": None,
+            "tls_pin_mode": DEFAULT_TLS_PIN_MODE,
+            "verify_tls": True,
+        }
+        resolved: dict[str, Any] = dict(defaults)
+
+        for field_name, default_val in defaults.items():
+            raw = data.get(field_name)
+            if raw is None:
+                continue
+            try:
+                if field_name == "server_url":
+                    resolved[field_name] = normalize_server_url(str(raw))
+                elif field_name == "device_id":
+                    resolved[field_name] = str(raw).strip() or None
+                elif field_name == "fail_mode":
+                    mode = str(raw).strip().lower().replace("-", "_")
+                    if mode not in VALID_FAIL_MODES:
+                        raise ValueError("invalid fail_mode")
+                    resolved[field_name] = mode
+                elif field_name == "offline_max_days":
+                    days = _coerce_int_option(raw, "offline_max_days")
+                    if days < 1:
+                        raise ValueError("invalid offline_max_days")
+                    resolved[field_name] = days
+                elif field_name == "policy_timezone_offset_hours":
+                    tz_val = _coerce_int_option(
+                        raw, "policy_timezone_offset_hours"
+                    )
+                    if not -12 <= tz_val <= 14:
+                        raise ValueError("invalid policy_tz")
+                    resolved[field_name] = tz_val
+                elif field_name == "server_spki_pin":
+                    pins = parse_spki_pins(str(raw))
+                    resolved[field_name] = ",".join(pins) if pins else None
+                elif field_name == "ca_bundle_path":
+                    resolved[field_name] = str(raw).strip() or None
+                elif field_name == "tls_pin_mode":
+                    pm = str(raw).strip().lower()
+                    if pm not in VALID_TLS_PIN_MODES:
+                        raise ValueError("invalid tls_pin_mode")
+                    resolved[field_name] = pm
+                elif field_name == "verify_tls":
+                    resolved[field_name] = _coerce_bool_option(
+                        raw, "verify_tls"
+                    )
+            except (ValueError, TypeError):
+                corrupted = True
+                resolved[field_name] = default_val
+
+        return AgentConfig(**resolved), corrupted
 
     def load(self, *, apply_env: bool = True) -> AgentConfig:
         """Đọc cấu hình từ đĩa, tùy chọn áp dụng ghi đè từ ENV."""
@@ -580,12 +987,29 @@ class AgentConfigManager:
             "policy_timezone_offset_hours": (
                 config.policy_timezone_offset_hours
             ),
+            "server_spki_pin": config.server_spki_pin,
+            "ca_bundle_path": config.ca_bundle_path,
+            "tls_pin_mode": config.tls_pin_mode,
+            "verify_tls": config.verify_tls,
+            "uninstall_recovery_hash": self._encrypt_secret(
+                config.uninstall_recovery_hash,
+                field_name="uninstall_recovery_hash",
+            ),
         }
         serialized = json.dumps(payload, indent=2, ensure_ascii=False)
         with self._lock:
             self._config_path.parent.mkdir(parents=True, exist_ok=True)
+            if self._acl_applier is not None:
+                acl_res = self._acl_applier(self._config_path.parent)
+                if getattr(acl_res, "applied", True) is False:
+                    logger.warning(
+                        "ACL not applied to %s: %s",
+                        self._config_path.parent,
+                        getattr(acl_res, "message", "unknown"),
+                    )
             tmp_path = self._config_path.with_suffix(".json.tmp")
             tmp_path.write_text(serialized, encoding="utf-8")
+            os.chmod(tmp_path, 0o600)
             os.replace(tmp_path, self._config_path)
         return self._config_path
 

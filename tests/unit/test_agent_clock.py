@@ -47,7 +47,9 @@ from agent.core.config import (
     dpapi_protect,
     dpapi_unprotect,
     extract_server_hostname,
+    hash_uninstall_recovery_code,
     normalize_server_url,
+    verify_uninstall_recovery_code,
 )
 from agent.core.time_tracker import TimeSnapshot, TimeTracker
 from agent.enforcers.lock import LockResult, ScreenLocker
@@ -222,6 +224,17 @@ def test_local_cache_policy_nt2_events_requests_and_purge(
         sanitize_subject_for_request("  ")
     with pytest.raises(ValueError, match="Cannot extract domain"):
         sanitize_subject_for_request("http:///no-host")
+    assert sanitize_subject_for_request("youtube.com:443") == "youtube.com"
+    with pytest.raises(ValueError, match="NT2"):
+        sanitize_subject_for_request("youtube.com:badport")
+    with pytest.raises(ValueError, match="forbidden"):
+        validate_nt2_subject("foo..bar")
+    with pytest.raises(ValueError, match="forbidden"):
+        validate_nt2_subject("user@example.com")
+    with pytest.raises(ValueError, match="255"):
+        validate_nt2_subject("a" * 256)
+    with pytest.raises(ValueError, match="valid FQDN or executable"):
+        validate_nt2_subject("-bad.example.com")
 
     # Kiểm tra nâng cấp schema cũ chưa có cột child_id (ALTER TABLE)
     legacy_db = tmp_path / "legacy.db"
@@ -743,6 +756,37 @@ def test_config_urls_dpapi_and_manager_persistence(
     with pytest.raises(OSError, match="CryptUnprotectData"):
         dpapi_unprotect(cipher, windll=fake_dll)
 
+    # Kiểm thử đính kèm winerror từ kernel32.GetLastError
+    kernel32.GetLastError = lambda: 5  # type: ignore[attr-defined]
+    crypt32.protect_ok = 0
+    with pytest.raises(OSError, match="winerror=5"):
+        dpapi_protect(secret_bytes, local_machine=True, windll=fake_dll)
+    crypt32.protect_ok = 1
+    crypt32.unprotect_ok = 1
+
+    # Kiểm thử băm & xác minh PBKDF2 mã khôi phục offline
+    with pytest.raises(ValueError, match="at least"):
+        hash_uninstall_recovery_code("short")
+    with pytest.raises(ValueError, match="iterations"):
+        hash_uninstall_recovery_code("SafeCode1234", iterations=0)
+    rec_hash = hash_uninstall_recovery_code("SafeCode1234", iterations=1000)
+    assert verify_uninstall_recovery_code("SafeCode1234", rec_hash) is True
+    assert verify_uninstall_recovery_code("WrongCode123", rec_hash) is False
+    assert verify_uninstall_recovery_code("", rec_hash) is False
+    assert verify_uninstall_recovery_code("SafeCode1234", "bad$fmt") is False
+    assert (
+        verify_uninstall_recovery_code(
+            "SafeCode1234", "pbkdf2_sha256$10$!!!$###"
+        )
+        is False
+    )
+    assert (
+        verify_uninstall_recovery_code(
+            "SafeCode1234", "pbkdf2_sha256$0$AA==$AA=="
+        )
+        is False
+    )
+
     monkeypatch.setattr(config_mod, "_get_windll", lambda: None)
     with pytest.raises(OSError, match="windll"):
         dpapi_protect(secret_bytes)
@@ -896,17 +940,66 @@ def test_config_urls_dpapi_and_manager_persistence(
     with pytest.raises(ValueError, match="Missing OGK_MASTER_KEY"):
         env_mgr.load()
 
-    # Tương thích ngược dpapi:, plaintext legacy (ghi cảnh báo) & JSON lỗi
+    # Tương thích ngược dpapi:, mặc định chặn plaintext legacy, JSON lỗi
     raw_obj = json.loads(cfg_path.read_text(encoding="utf-8"))
     legacy_b64 = base64.b64encode(b"ENC:" + b"old_tok"[::-1]).decode("ascii")
     raw_obj["access_token"] = f"dpapi:{legacy_b64}"
     raw_obj["hmac_secret"] = "legacy_plain"
     raw_obj["refresh_token"] = ""
     cfg_path.write_text(json.dumps(raw_obj), encoding="utf-8")
-    legacy = manager.load()
+    with pytest.raises(ValueError, match="legacy secret rejected"):
+        manager.load()
+
+    legacy_mgr = AgentConfigManager(
+        cfg_path,
+        protect_fn=lambda data: b"ENC:" + data[::-1],
+        unprotect_fn=lambda data: data[4:][::-1],
+        env=env_map,
+        allow_legacy_plaintext=True,
+    )
+    legacy = legacy_mgr.load()
     assert legacy.access_token == "old_tok"
     assert legacy.hmac_secret == "legacy_plain"
     assert legacy.refresh_token is None
+
+    # Từ chối Base64 chứa ký tự rác & wrapped_dek vượt 65535
+    bad_b64_obj = dict(raw_obj)
+    bad_b64_obj["hmac_secret"] = f"{AESGCM_DPAPI_PREFIX}!!!abc###"
+    cfg_path.write_text(json.dumps(bad_b64_obj), encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid base64"):
+        manager.load()
+
+    acl_calls: list[Path] = []
+    big_mgr = AgentConfigManager(
+        tmp_path / "cfg" / "big.json",
+        protect_fn=lambda _data: b"Z" * 70_000,
+        unprotect_fn=lambda data: data,
+        env={},
+        acl_applier=lambda d: acl_calls.append(Path(d)),
+    )
+    with pytest.raises(ValueError, match="DEK length"):
+        big_mgr.save(AgentConfig(access_token="tok"))
+    assert acl_calls == []
+
+    ok_acl_mgr = AgentConfigManager(
+        tmp_path / "cfg" / "acl_ok.json",
+        protect_fn=lambda data: b"ENC:" + data[::-1],
+        unprotect_fn=lambda data: data[4:][::-1],
+        env={},
+        acl_applier=lambda d: acl_calls.append(Path(d)),
+    )
+    ok_acl_mgr.save(AgentConfig(access_token="tok_ok"))
+    assert len(acl_calls) == 1
+
+    # Bản mã 1 byte bị từ chối sớm theo ngưỡng nonce + 16-byte tag
+    short_env = struct.pack(">H", 3) + b"ENC" + (b"N" * 12) + b"X"
+    short_obj = dict(raw_obj)
+    short_obj["hmac_secret"] = (
+        f"{AESGCM_DPAPI_PREFIX}" + base64.b64encode(short_env).decode("ascii")
+    )
+    cfg_path.write_text(json.dumps(short_obj), encoding="utf-8")
+    with pytest.raises(ValueError, match="payload"):
+        manager.load()
 
     # Từ chối bool ngay cả khi sửa trực tiếp thành true trong JSON
     raw_obj["offline_max_days"] = True

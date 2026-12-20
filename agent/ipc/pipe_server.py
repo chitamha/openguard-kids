@@ -367,11 +367,12 @@ class NamedPipeServer:
             return {"ok": False, "error": "Invalid requested_minutes."}
 
         reason = str(payload.get("reason", "")).strip()
-        if not reason or not 1 <= minutes <= 180:
+        if not reason or len(reason) > 255 or not 1 <= minutes <= 180:
             return {
                 "ok": False,
                 "error": (
-                    "Yêu cầu cần lý do hợp lệ và số phút từ 1 đến 180."
+                    "Yêu cầu cần lý do hợp lệ (<= 255 ký tự) "
+                    "và số phút từ 1 đến 180."
                 ),
             }
 
@@ -406,10 +407,13 @@ class NamedPipeServer:
         """Lưu yêu cầu 'Báo chặn nhầm' tuân thủ NT2 & NT3."""
         raw_subject = str(payload.get("target_subject", "")).strip()
         reason = str(payload.get("reason", "")).strip()
-        if not raw_subject or not reason:
+        if not raw_subject or not reason or len(reason) > 255:
             return {
                 "ok": False,
-                "error": "Thiếu tên miền/ứng dụng hoặc lý do giải thích.",
+                "error": (
+                    "Thiếu tên miền/ứng dụng hoặc lý do không hợp lệ "
+                    "(<= 255 ký tự)."
+                ),
             }
 
         try:
