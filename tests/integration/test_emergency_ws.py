@@ -11,6 +11,9 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
+
+import pytest
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -24,6 +27,7 @@ from agent.network.dns_proxy import LocalDNSProxy
 from agent.service import AgentServiceCoordinator
 from agent.storage.acl_manager import AclResult
 from agent.storage.local_cache import LocalCache
+from scripts.measure_ws import measure
 from server.app.api.v1.auth import login_rate_limiter
 from server.app.db.base import Base
 from server.app.db.session import get_db, set_sqlite_pragma
@@ -203,6 +207,25 @@ def test_integration_ws_emergency_commands_and_purge_flow(
                     "SYNC_POLICY",
                 } <= audit_actions
 
+                class SocketAdapter:
+                    def __init__(self, socket: Any) -> None:
+                        self.send = socket.send_text
+                        self.socket = socket
+
+                    def recv(self, timeout: int) -> str:
+                        return self.socket.receive_text()
+
+                metrics = measure(
+                    SocketAdapter(dash_ws),
+                    SocketAdapter(agent_ws),
+                    coord,
+                    device_id,
+                )
+                for metric in ("delivery_ms", "ack_ms"):
+                    values = sorted(metrics[metric]["samples"])
+                    assert len(values) == 30
+                    assert metrics[metric]["p95"] == values[28]
+
                 # DELETE /api/v1/events/children/{id} -> phát PURGE_LOCAL_DATA
                 erase_res = client.delete(
                     f"/api/v1/events/children/{child_id}",
@@ -218,3 +241,27 @@ def test_integration_ws_emergency_commands_and_purge_flow(
         login_rate_limiter.clear()
         app.dependency_overrides.pop(get_db, None)
         engine.dispose()
+
+
+def test_measure_rejects_wrong_command_and_failed_ack() -> None:
+    dashboard = Mock()
+    agent = Mock()
+    coord = Mock()
+    agent.recv.return_value = "{}"
+    with pytest.raises(ValueError, match="Unexpected device command"):
+        measure(dashboard, agent, coord, "test")
+    coord.handle_remote_command.assert_not_called()
+
+    def receive(timeout: int) -> str:
+        frame = json.loads(dashboard.send.call_args.args[0])
+        frame["command_id"] = frame["params"]["command_id"]
+        return json.dumps(frame)
+
+    agent.recv.side_effect = receive
+    coord.handle_remote_command.return_value = {}
+    dashboard.recv.side_effect = [
+        '{"type":"DISPATCH_RESULT","data":{"status":"AGENT_OFFLINE"}}',
+        '{"type":"AGENT_ACK","status":"FAILED"}',
+    ]
+    with pytest.raises(ValueError, match="Invalid dispatch or ACK"):
+        measure(dashboard, agent, coord, "test")
