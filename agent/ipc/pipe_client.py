@@ -89,7 +89,10 @@ def session_not_confirmed_locked(wts: Any = None) -> bool:
     Read only the prefix of WTSINFOEXW, never the user names or timestamps.
     """
     if wts is None:
-        wts = ctypes.windll.wtsapi32
+        dll = getattr(ctypes, "windll", None)
+        if dll is None:
+            return True
+        wts = dll.wtsapi32
     buffer = ctypes.c_void_p()
     size = ctypes.c_uint32()
     if not wts.WTSQuerySessionInformationW(
