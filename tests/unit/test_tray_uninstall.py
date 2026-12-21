@@ -1282,6 +1282,9 @@ def test_e2e_child_request_ws_response_and_safe_uninstall(
                 manage_comm=True,
                 device_fingerprint=fp,
             )
+            # Load the paired config before IPC so the first request cannot
+            # trigger a live WebSocket connection to the in-process server.
+            coord.bootstrap()
             pipe_cli = NamedPipeClient(
                 transport=coord.pipe_server.handle_raw_message
             )
@@ -1325,6 +1328,7 @@ def test_e2e_child_request_ws_response_and_safe_uninstall(
 
             # 2) WS client -> handle_server_event -> Pipe -> Tray popup
             assert isinstance(coord._get_ws_client(), _ServiceWebSocketClient)
+            assert not coord._get_ws_client().is_running
             ws_events: list[dict[str, Any]] = []
             ws_cli = _ServiceWebSocketClient(
                 cfg_mgr,

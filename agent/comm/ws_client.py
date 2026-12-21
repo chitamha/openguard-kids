@@ -82,7 +82,10 @@ def compute_backoff_seconds(
     """Tính thời gian chờ nối lại theo exponential backoff bị chặn trần."""
     if attempt < 0:
         raise ValueError("attempt must be non-negative.")
-    delay = base_delay * (factor**attempt)
+    try:
+        delay = base_delay * (factor**attempt)
+    except OverflowError:
+        return float(max_delay)
     return float(min(delay, max_delay))
 
 
@@ -165,6 +168,7 @@ class AgentWebSocketClient:
         self._thread: threading.Thread | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread_stop_event: asyncio.Event | None = None
+        self._stop_requested = False
 
     @property
     def status(self) -> str:
@@ -409,6 +413,8 @@ class AgentWebSocketClient:
         with self._lock:
             self._loop = loop
             self._thread_stop_event = stop_evt
+            if self._stop_requested:
+                stop_evt.set()
         try:
             loop.run_until_complete(self.run(stop_event=stop_evt))
         finally:
@@ -422,6 +428,7 @@ class AgentWebSocketClient:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return
+            self._stop_requested = False
             self._thread = threading.Thread(
                 target=self._run_thread,
                 name="OGK-WSClient",
@@ -435,8 +442,9 @@ class AgentWebSocketClient:
             loop = self._loop
             stop_evt = self._thread_stop_event
             thread = self._thread
-            self._thread = None
-        if loop is not None and stop_evt is not None and not loop.is_closed():
-            loop.call_soon_threadsafe(stop_evt.set)
+            # A stop may arrive before the worker publishes its event loop.
+            self._stop_requested = True
+            if loop is not None and stop_evt is not None:
+                loop.call_soon_threadsafe(stop_evt.set)
         if thread is not None and thread.is_alive():
             thread.join(timeout=timeout_sec)

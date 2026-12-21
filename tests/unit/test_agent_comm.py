@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 import sys
+import threading
 import time
 import types
 from collections.abc import Iterator, Mapping
@@ -741,6 +742,7 @@ def test_ws_client_backoff_commands_ack_and_thread(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Kiểm tra WSS/WS xuyên NAT, backoff nối lại, PONG UTC & ACK < 5s."""
+    assert compute_backoff_seconds(1024, max_delay=10.0) == 10.0
     assert compute_backoff_seconds(0, base_delay=1.0, max_delay=10.0) == 1.0
     assert compute_backoff_seconds(2, base_delay=1.0, max_delay=10.0) == 4.0
     assert compute_backoff_seconds(5, base_delay=1.0, max_delay=10.0) == 10.0
@@ -946,6 +948,7 @@ def test_ws_client_backoff_commands_ack_and_thread(
     assert any('"ACK"' in f and '"cs"' in f for f in sent_frames)
 
     # Background thread start/stop
+    reconnecting = threading.Event()
     bg_client = AgentWebSocketClient(
         cfg_mgr,
         lambda _m: {"status": "EXECUTED"},
@@ -953,13 +956,51 @@ def test_ws_client_backoff_commands_ack_and_thread(
         ping_interval_sec=0.05,
         backoff_base_sec=0.05,
         backoff_max_sec=0.1,
+        on_status_change=lambda status: (
+            reconnecting.set() if status == "RECONNECTING" else None
+        ),
     )
     bg_client.start()
     bg_client.start()
     assert bg_client.is_running is True
-    time.sleep(0.03)
-    bg_client.stop(timeout_sec=1.0)
+    try:
+        assert reconnecting.wait(5)
+    finally:
+        bg_client.stop(timeout_sec=5.0)
     assert bg_client.is_running is False
+
+
+def test_ws_stop_during_loop_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    creating = threading.Event()
+    release = threading.Event()
+    new_loop = asyncio.new_event_loop
+
+    def delayed_loop() -> asyncio.AbstractEventLoop:
+        creating.set()
+        release.wait(5)
+        return new_loop()
+
+    monkeypatch.setattr(asyncio, "new_event_loop", delayed_loop)
+    statuses: list[str] = []
+    client = AgentWebSocketClient(
+        _make_cfg_manager(tmp_path),
+        lambda _: {},
+        on_status_change=statuses.append,
+    )
+    client.start()
+    try:
+        assert creating.wait(5)
+        client.stop(timeout_sec=0)
+        assert client.is_running
+    finally:
+        release.set()
+    worker = client._thread
+    assert worker is not None
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert statuses == ["DISCONNECTED"]
 
 
 def test_ws_client_jwt_refresh_on_auth_rejection(tmp_path: Path) -> None:

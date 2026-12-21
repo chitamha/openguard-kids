@@ -245,6 +245,17 @@ class _FakeHttpResponse:
         return self._payload
 
 
+def test_missing_windll_never_confirms_a_session_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delattr(pipe_client_mod.ctypes, "windll", raising=False)
+    assert not pipe_client_mod.interactive_desktop()
+    assert pipe_client_mod.session_not_confirmed_locked()
+    assert not pipe_client_mod.confirmed_lock(
+        lock_fn=lambda: True, sleep_fn=lambda _: None, polls=1
+    )
+
+
 def test_foreground_binary_and_usage_retry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
