@@ -1393,6 +1393,8 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
         servicemanager_mod=fake_mgr,
     )
     assert svc_cls._svc_name_ == SERVICE_NAME
+    assert svc_cls._exe_name_ == sys.executable
+    assert svc_cls._exe_args_ == f'-I -B "{Path(service_mod.__file__).resolve()}" --scm'
     svc_inst = svc_cls(["ogk"])
     svc_inst._runner = WindowsServiceRunner(coord_bg)
     monkeypatch.setattr(svc_inst._runner, "run", lambda: 1)
@@ -1496,6 +1498,21 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
     assert service_mod.main(["install"]) == 1
     with pytest.raises(OSError, match="pywin32 service modules"):
         create_win32_service_class()
+
+
+def test_scm_dispatches_registered_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent import service
+
+    calls = []
+    manager = types.SimpleNamespace(
+        Initialize=lambda: calls.append("init"),
+        PrepareToHostSingle=calls.append,
+        StartServiceCtrlDispatcher=lambda: calls.append("dispatch"),
+    )
+    monkeypatch.setitem(sys.modules, "servicemanager", manager)
+    monkeypatch.setattr(service, "OpenGuardKidsService", object)
+    assert service.main(["--scm"]) == 0
+    assert calls == ["init", object, "dispatch"]
 
 
 def test_install_service_bat_contains_required_scm_and_acl_rules() -> None:

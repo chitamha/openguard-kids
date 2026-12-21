@@ -106,11 +106,16 @@ def _fake_tk_bundle(
 ) -> tuple[Any, Any, Any, list[str]]:
     events: list[str] = []
     str_queue = list(ask_strs or [])
+    status_updated = threading.Event()
 
     class _FakeWidget:
         def __init__(self, *_args: Any, **_kwargs: Any) -> None:
             events.append("widget")
             self.command = _kwargs.get("command")
+
+        def configure(self, *, text: str) -> None:
+            events.append(text)
+            status_updated.set()
 
         def pack(self, *_args: Any, **_kwargs: Any) -> None:
             pass
@@ -178,6 +183,7 @@ def _fake_tk_bundle(
             "Tk": _FakeRoot,
             "Toplevel": _FakeToplevel,
             "Label": _FakeWidget,
+            "status_updated": status_updated,
             "Frame": _FakeWidget,
             "Button": _FakeWidget,
         },
@@ -379,6 +385,15 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
     full_content = build_transparency_content(
         {"remaining_seconds": 900, "policy_version": 3, "server_online": True}
     )
+    assert "Đã dùng hôm nay" not in full_content.status_summary
+    for elapsed, expected in [
+        (0, "0 phút"), (29, "29 giây"), (90, "2 phút"), (6761, "1 giờ 53 phút")
+    ]:
+        usage = build_transparency_content(
+            {"active_seconds": elapsed, "remaining_seconds": 900}
+        )
+        assert f"Đã dùng hôm nay trên máy này: {expected}" in usage.status_summary
+        assert "Thời gian còn lại hôm nay: 15 phút" in usage.status_summary
     assert "15 phút" in full_content.status_summary
     assert "v3" in full_content.status_summary
     curfew_content = build_transparency_content(
@@ -426,18 +441,19 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
         prompt_more_time_fn=lambda: (20, "Ôn thi"),
         prompt_false_block_fn=lambda: ("khanacademy.org", "Học toán"),
     )
+    snapshot: dict[str, Any] = {}
     win = TransparencyWindow(
         pipe_cli,
         dlg_mock,
-        status_provider=lambda: {
-            "remaining_seconds": 600,
-            "policy_version": 2,
-        },
+        status_provider=lambda: snapshot.copy(),
         ui_dispatcher=shared_disp,
     )
-    win.open(wait=True)
+    assert "chờ kết nối" in win.open(wait=True).status_summary
+    snapshot.update(active_seconds=6761, remaining_seconds=600, policy_version=2)
+    assert tk_mod.status_updated.wait(timeout=2)
     # Mở lần 2 khi cửa sổ đang mở sẽ lift/focus chứ không tạo Toplevel mới
     win.open(wait=True)
+    assert build_transparency_content(snapshot).status_summary in ev
     assert "toplevel" in ev and "lift" in ev and "focus" in ev
     assert ev.count("tk_root") == 1
     win._active_win.close_cb()

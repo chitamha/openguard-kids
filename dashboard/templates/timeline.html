@@ -1,7 +1,8 @@
 {% extends "layouts/base.html" %}
+{% block head %}<link rel="stylesheet" href="/dashboard/static/css/family.css">{% endblock %}
 {% set active_nav = 'timeline' %}
 
-{% block title %}Dòng thời gian — OpenGuard Kids{% endblock %}
+{% block title %}Dòng thời gian - OpenGuard Kids{% endblock %}
 
 {% block content %}
 <div class="dashboard-shell">
@@ -32,6 +33,7 @@
             <input id="tl-end-date" type="date" class="select-input date-input">
             <button type="button" id="tl-apply-btn" class="btn btn-primary btn-sm">Áp dụng</button>
         </div>
+
     </section>
 
     <div id="tl-empty-profile" class="card empty-state hidden">
@@ -81,6 +83,7 @@
                 <p class="muted small-text">Thử chọn ngày khác hoặc nhấn <strong>Làm mới</strong> khi máy tính của trẻ gửi nhật ký NT2 về.</p>
             </div>
 
+            <p class="small-text muted">Các sự kiện gần nhau được gộp theo số lượng. Chọn một ô để xem thời gian và chi tiết.</p>
             <div id="tl-scroll-wrap" class="timeline-scroll-wrap">
                 <div class="timeline-board" role="region" aria-label="Biểu đồ dòng thời gian 4 làn">
                     <div class="timeline-lane-row" data-lane="status">
@@ -131,13 +134,8 @@
 
         <!-- Thẻ chi tiết khi bấm khối trên Timeline -->
         <section id="tl-detail-card" class="card card-tint hidden">
-            <div class="card-header" style="margin-bottom: 0.4rem;">
-                <div>
-                    <h3 id="tl-detail-title">Chi tiết sự kiện</h3>
-                    <small id="tl-detail-meta" class="muted tabular-nums">--</small>
-                </div>
-                <span id="tl-detail-badge" class="pill pill-primary">--</span>
-            </div>
+            <h3 id="tl-detail-title">Chi tiết sự kiện</h3>
+            <ol id="tl-detail-list" aria-labelledby="tl-detail-title"></ol>
         </section>
     </div>
 </div>
@@ -158,7 +156,6 @@
         showToast,
         apiFetch,
         parseUtcDate,
-        formatTimestamp,
         formatShortDuration,
         initNavigationShell
     } = window.OGKCommon;
@@ -207,28 +204,101 @@
             sec < 5 ? 'Cập nhật lần cuối: vừa xong' : 'Cập nhật lần cuối: ' + sec + 's trước';
     }
 
-    function showBlockDetail(title, metaText, badgeText, badgeClass) {
-        const card = document.getElementById('tl-detail-card');
-        document.getElementById('tl-detail-title').textContent = title;
-        document.getElementById('tl-detail-meta').textContent = metaText;
-        const badge = document.getElementById('tl-detail-badge');
-        badge.className = 'pill ' + (badgeClass || 'pill-primary');
-        badge.textContent = badgeText;
-        card.classList.remove('hidden');
+    const detailCard = document.getElementById('tl-detail-card');
+    const detailList = document.getElementById('tl-detail-list');
+
+    function policySeconds(date) {
+        const clock = window.OGKCommon.policyClock(date);
+        return clock.getUTCHours() * 3600 + clock.getUTCMinutes() * 60 + clock.getUTCSeconds();
     }
 
-    function createBlockEl(leftPct, widthPct, bgColor, textColor, labelText, onClick) {
-        const el = document.createElement('button');
-        el.type = 'button';
-        el.className = 'timeline-block';
-        el.style.left = Math.max(0, Math.min(99.2, leftPct)).toFixed(2) + '%';
-        el.style.width = Math.max(0.9, Math.min(100 - leftPct, widthPct)).toFixed(2) + '%';
-        el.style.backgroundColor = bgColor;
-        el.style.color = textColor;
-        el.textContent = labelText;
-        el.title = labelText;
-        el.addEventListener('click', onClick);
-        return el;
+    function clockLabel(seconds) {
+        return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+            .map(n => String(n).padStart(2, '0')).join(':');
+    }
+
+    let selectedBlock;
+    function showDetails(button, items, heading) {
+        document.querySelectorAll('.timeline-block[aria-expanded="true"]').forEach(el => {
+            el.setAttribute('aria-expanded', 'false');
+        });
+        detailList.replaceChildren();
+        if (selectedBlock === button && !detailCard.classList.contains('hidden')) {
+            detailCard.classList.add('hidden');
+            return;
+        }
+        selectedBlock = button;
+        button.setAttribute('aria-expanded', 'true');
+        document.getElementById('tl-detail-title').textContent = heading;
+        for (const item of items) {
+            const row = document.createElement('li');
+            const time = document.createElement('time');
+            time.textContent = clockLabel(item.start);
+            const text = document.createElement('span');
+            text.textContent = item.label;
+            const meta = document.createElement('small');
+            meta.className = 'muted';
+            meta.textContent = item.meta;
+            row.append(time, text, meta);
+            detailList.append(row);
+        }
+        detailList.scrollTop = 0;
+        detailCard.classList.remove('hidden');
+    }
+
+    function drawLane(id, items) {
+        const track = document.getElementById(id);
+        const laneName = track.closest('.timeline-lane-row').querySelector('strong').textContent;
+        const groups = [];
+        // Reserve a readable hit area separately from the actual event duration.
+        const trackWidth = track.clientWidth;
+        const minWidth = 50;
+        const gap = 4;
+        const scale = trackWidth / 86400;
+        if (!scale) return;
+        for (const item of items.sort((a, b) => a.start - b.start)) {
+            const left = Math.min(item.start * scale, trackWidth - minWidth);
+            const right = Math.min(trackWidth, Math.max(left + minWidth, (item.start + item.duration) * scale));
+            const last = groups.at(-1);
+            if (last && left < last.left + minWidth + gap) {
+                last.items.push(item);
+                last.right = Math.max(last.right, right);
+            } else {
+                groups.push({ left, right, items: [item] });
+            }
+        }
+        for (const [index, group] of groups.entries()) {
+            const first = group.items[0];
+            const count = group.items.length;
+            const next = groups[index + 1];
+            const width = Math.min(group.right, next ? next.left - gap : trackWidth) - group.left;
+            const mixed = group.items.some(item => item.bg !== first.bg);
+            const isStatus = id === 'lane-status';
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'timeline-block';
+            button.style.left = group.left + 'px';
+            button.style.width = width + 'px';
+            button.style.backgroundColor = mixed ? 'var(--primary-soft)' : first.bg;
+            button.style.color = mixed ? 'var(--primary-ink)' : first.ink;
+            if (isStatus && mixed) {
+                button.style.backgroundColor = 'var(--bg-soft)';
+                button.style.color = 'var(--text-main)';
+            }
+            const summary = count > 1 ? count + ' mục' : first.label;
+            const compact = count > 1 ? '×' + count : clockLabel(first.start).slice(0, 5);
+            button.textContent = width >= 88 ? summary : compact;
+            if (mixed && isStatus && width >= 100) {
+                const active = group.items.reduce((sum, item) => sum + (item.active ? item.duration : 0), 0);
+                button.textContent = 'Dùng ' + formatShortDuration(active / 60);
+            }
+            button.title = laneName + ' · ' + clockLabel(first.start) + ' · ' + summary;
+            button.setAttribute('aria-label', button.title);
+            button.setAttribute('aria-controls', 'tl-detail-card');
+            button.setAttribute('aria-expanded', 'false');
+            button.addEventListener('click', () => showDetails(button, group.items, laneName + ' · ' + (count > 1 ? summary : 'Chi tiết')));
+            track.appendChild(button);
+        }
     }
 
     function populateDayOptions(startDate, endDate, counts) {
@@ -259,11 +329,11 @@
     }
 
     function renderSwimlanes() {
-        const laneStatus = document.getElementById('lane-status');
-        const laneApps = document.getElementById('lane-apps');
-        const laneDomains = document.getElementById('lane-domains');
-        const laneAlerts = document.getElementById('lane-alerts');
-        [laneStatus, laneApps, laneDomains, laneAlerts].forEach((el) => { el.textContent = ''; });
+        const lanes = { status: [], apps: [], domains: [], alerts: [] };
+        document.querySelectorAll('.timeline-track').forEach(track => track.replaceChildren());
+        selectedBlock = null;
+        detailCard.classList.add('hidden');
+        detailList.replaceChildren();
 
         const selectedLane = laneFilter.value;
         document.querySelectorAll('.timeline-lane-row').forEach((row) => {
@@ -300,82 +370,40 @@
             if (Number.isNaN(dt.getTime())) {
                 return;
             }
-            const startSec = window.OGKCommon.policyClock(dt).getUTCHours() * 3600 + dt.getUTCMinutes() * 60 + dt.getUTCSeconds();
-            const durSec = Math.max(60, Number(ev.duration_sec) || 120);
-            const leftPct = (startSec / SECONDS_PER_DAY) * 100;
-            const widthPct = (durSec / SECONDS_PER_DAY) * 100;
-            const etype = ev.event_type;
-            const isWeb = WEB_EVENT_TYPES.has(etype);
-            const isAlert = ALERT_EVENT_TYPES.has(etype);
-            const displaySubj = isWeb ? (toSecondLevelDomain(ev.subject) || ev.subject) : ev.subject;
-            const catKey = classifySubject(displaySubj, cachedDomainCatMap, isAlert);
-            const catMeta = CATEGORY_META[catKey] || CATEGORY_META.uncategorized;
+            const start = policySeconds(dt);
+            const duration = Math.max(0, Number(ev.duration_sec) || 0);
+            const type = ev.event_type;
+            const web = WEB_EVENT_TYPES.has(type);
+            const alert = ALERT_EVENT_TYPES.has(type);
+            const subject = (web && toSecondLevelDomain(ev.subject)) || ev.subject || type;
+            const key = classifySubject(subject, cachedDomainCatMap, alert);
+            const category = CATEGORY_META[key] || CATEGORY_META.uncategorized;
+            const entry = { start, duration, label: subject, bg: category.soft, ink: category.ink };
 
-            if (ACTIVE_EVENT_TYPES.has(etype) && ev.duration_sec > 0) {
-                activeIntervals.push([startSec, Math.min(SECONDS_PER_DAY, startSec + Number(ev.duration_sec))]);
+            if (ACTIVE_EVENT_TYPES.has(type) && duration > 0) {
+                activeIntervals.push([start, Math.min(SECONDS_PER_DAY, start + duration)]);
             }
-
-            if (APP_EVENT_TYPES.has(etype)) {
-                laneApps.appendChild(
-                    createBlockEl(leftPct, widthPct, catMeta.soft, catMeta.ink, displaySubj, () => {
-                        showBlockDetail(
-                            'Ứng dụng: ' + displaySubj,
-                            'Thời điểm: ' + formatTimestamp(ev.timestamp) + ' · Thời lượng: ' + formatShortDuration((ev.duration_sec || 0) / 60),
-                            catMeta.label,
-                            'cat-badge-' + catKey
-                        );
-                    })
-                );
-            } else if (isWeb && !isAlert) {
+            if (alert) {
+                lanes.alerts.push({ ...entry, meta: type, bg: '#FEE2E2', ink: '#991B1B' });
+            } else if (APP_EVENT_TYPES.has(type)) {
+                const elapsed = duration ? ' · ' + formatShortDuration(duration / 60) : '';
+                lanes.apps.push({ ...entry, meta: category.label + elapsed });
+            } else if (web) {
                 const count = ev.queryCount > 1 ? ' ×' + ev.queryCount : '';
-                laneDomains.appendChild(
-                    createBlockEl(leftPct, widthPct, catMeta.soft, catMeta.ink, displaySubj + count, () => {
-                        showBlockDetail(
-                            'Tên miền cấp hai: ' + displaySubj + count,
-                            'Thời điểm: ' + formatTimestamp(ev.timestamp) + ' · Loại: ' + etype,
-                            catMeta.label,
-                            'cat-badge-' + catKey
-                        );
-                    })
-                );
-            }
-
-            if (isAlert) {
-                laneAlerts.appendChild(
-                    createBlockEl(leftPct, Math.max(1.2, widthPct), '#FEE2E2', '#991B1B', etype + ': ' + displaySubj, () => {
-                        showBlockDetail(
-                            'Cảnh báo / Chặn: ' + displaySubj,
-                            'Loại sự kiện: ' + etype + ' · Thời điểm: ' + formatTimestamp(ev.timestamp),
-                            'Bị chặn / Cảnh báo',
-                            'pill-danger'
-                        );
-                    })
-                );
+                lanes.domains.push({ ...entry, label: subject + count, meta: category.label + ' · ' + type });
             }
         });
 
-        // ChildRequest events on Lane 4
-        dayRequests.forEach((reqItem) => {
-            const dt = parseUtcDate(reqItem.created_at);
-            if (Number.isNaN(dt.getTime())) {
-                return;
-            }
-            const startSec = window.OGKCommon.policyClock(dt).getUTCHours() * 3600 + dt.getUTCMinutes() * 60 + dt.getUTCSeconds();
-            const leftPct = (startSec / SECONDS_PER_DAY) * 100;
-            const title = reqItem.request_type === 'more_time'
-                ? 'unlock_request (+' + reqItem.requested_minutes + 'p)'
-                : 'unlock_request (' + toSecondLevelDomain(reqItem.target_subject) + ')';
-            laneAlerts.appendChild(
-                createBlockEl(leftPct, 1.8, '#EDE9FE', '#4C1D95', title, () => {
-                    showBlockDetail(
-                        'Yêu cầu NT3: ' + title,
-                        'Trạng thái: ' + reqItem.status + ' · Gửi lúc: ' + formatTimestamp(reqItem.created_at),
-                        reqItem.status === 'approved' ? 'Đã duyệt' : (reqItem.status === 'rejected' ? 'Từ chối' : 'Chờ duyệt'),
-                        reqItem.status === 'approved' ? 'pill-safe' : 'pill-primary'
-                    );
-                })
-            );
-        });
+        for (const req of dayRequests) {
+            const dt = parseUtcDate(req.created_at);
+            if (Number.isNaN(dt.getTime())) continue;
+            lanes.alerts.push({
+                start: policySeconds(dt), duration: 0, bg: '#EDE9FE', ink: '#4C1D95',
+                label: req.request_type === 'more_time' ? 'Xin thêm ' + req.requested_minutes + ' phút'
+                    : 'Xin mở ' + (toSecondLevelDomain(req.target_subject) || req.target_subject),
+                meta: req.status === 'approved' ? 'Đã duyệt' : req.status === 'rejected' ? 'Từ chối' : 'Chờ duyệt'
+            });
+        }
 
         // Merge Active Intervals for Lane 1 + render Idle/AFK gaps
         activeIntervals.sort((a, b) => a[0] - b[0]);
@@ -388,35 +416,28 @@
             }
         });
 
-        merged.forEach((iv, idx) => {
-            const leftPct = (iv[0] / SECONDS_PER_DAY) * 100;
-            const widthPct = ((iv[1] - iv[0]) / SECONDS_PER_DAY) * 100;
-            laneStatus.appendChild(
-                createBlockEl(leftPct, widthPct, '#4ADE80', '#14532D', 'Đang dùng', () => {
-                    showBlockDetail(
-                        'Trạng thái: Đang sử dụng máy',
-                        'Phiên hoạt động #' + (idx + 1) + ' · Kéo dài ~' + Math.max(1, Math.round((iv[1] - iv[0]) / 60)) + ' phút',
-                        'Hoạt động',
-                        'pill-safe'
-                    );
-                })
-            );
-            if (idx > 0 && iv[0] - merged[idx - 1][1] >= 600) {
-                const gapStart = merged[idx - 1][1];
-                const gapWidth = ((iv[0] - gapStart) / SECONDS_PER_DAY) * 100;
-                laneStatus.appendChild(
-                    createBlockEl((gapStart / SECONDS_PER_DAY) * 100, gapWidth, '#E2E8F0', '#475569', 'Nghỉ (AFK)', () => {
-                        showBlockDetail(
-                            'Khoảng nghỉ (AFK / Idle)',
-                            'Thời gian nghỉ giữa phiên: ' + Math.round((iv[0] - gapStart) / 60) + ' phút',
-                            'Nghỉ ngơi',
-                            'pill-neutral'
-                        );
-                    })
-                );
+        merged.forEach(([start, end], idx) => {
+            lanes.status.push({
+                start, duration: end - start, active: true, label: 'Đang dùng', bg: 'var(--active-bar)', ink: '#14532D',
+                meta: 'Đến ' + clockLabel(end)
+            });
+            const previousEnd = idx ? merged[idx - 1][1] : start;
+            if (start - previousEnd >= 600) {
+                lanes.status.push({
+                    start: previousEnd, duration: start - previousEnd, label: 'Nghỉ',
+                    bg: '#E2E8F0', ink: '#475569', meta: 'Đến ' + clockLabel(start)
+                });
             }
         });
+        for (const [name, items] of Object.entries(lanes)) drawLane('lane-' + name, items);
     }
+
+    let boardWidth = 0;
+    new ResizeObserver(([entry]) => {
+        const width = entry.contentRect.width;
+        if (width && boardWidth && width !== boardWidth) renderSwimlanes();
+        if (width) boardWidth = width;
+    }).observe(document.querySelector('.timeline-board'));
 
     let timelineLoadId = 0;
     async function loadTimelineData() {

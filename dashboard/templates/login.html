@@ -2,7 +2,8 @@
 {% block head %}<link rel="stylesheet" href="/dashboard/static/css/family.css">{% endblock %}
 {% set hide_primary_nav = true %}
 
-{% block title %}Đăng nhập Phụ huynh — OpenGuard Kids{% endblock %}
+{% block body_class %}auth-page{% endblock %}
+{% block title %}Đăng nhập - OpenGuard Kids{% endblock %}
 
 {% block header_actions %}
 <span class="pill pill-primary">Dành cho gia đình</span>
@@ -11,18 +12,36 @@
 {% block content %}
 <section class="auth-wrapper">
     <aside class="welcome">
-        <svg viewBox="0 0 300 175" aria-hidden="true">
-          <circle cx="227" cy="61" r="42" fill="#ffda87"/>
-          <path fill="#b5e9dc" d="M0 145Q60 67 154 130T300 108V175H0Z"/>
-          <path fill="white" d="M84 128a32 32 0 1 1 8-63 51 51 0 0 1 98 8 28 28 0 1 1 6 55Z"/>
-          <g fill="#34295f"><circle cx="121" cy="86" r="5"/><circle cx="161" cy="86" r="5"/></g>
-          <path d="M132 97q9 11 18 0" fill="none" stroke="#34295f" stroke-width="4" stroke-linecap="round"/>
+        <strong>Cùng con khám phá<br><span>thế giới số</span> <em>an toàn</em></strong>
+        <p>Đặt lịch dùng thiết bị, quản lý trang web và theo dõi hoạt động của con ở một nơi.</p>
+        <svg viewBox="0 0 500 244" aria-hidden="true">
+            <path fill="#edeaff" d="M30 178C19 96 136 114 211 45S382 28 395 76 500 146 454 200 46 258 30 178"/>
+            <circle cx="359" cy="86" r="62" fill="#ffda87"/>
+            <path d="M72 210Q117 131 249 197T452 171" fill="none" stroke="#91d7c5" stroke-width="4" stroke-linecap="round"/>
+            <ellipse cx="237" cy="213" rx="99" ry="9" fill="#b3ebda"/>
+            <g class="cloud-art">
+                <path fill="white" d="M167 186a46 46 0 1 1 8-91 70 70 0 0 1 135 10 41 41 0 1 1 6 81Z"/>
+                <g fill="#34295f"><circle cx="210" cy="126" r="6"/><circle cx="268" cy="126" r="6"/></g>
+                <path d="M227 141q12 15 24 0" fill="none" stroke="#34295f" stroke-width="5" stroke-linecap="round"/>
+                <g fill="#ffbdbe"><ellipse cx="195" cy="142" rx="11" ry="6"/><ellipse cx="283" cy="142" rx="11" ry="6"/></g>
+                <g transform="rotate(-12 89 96)">
+                    <rect x="47" y="54" width="84" height="84" rx="24" fill="var(--primary)"/>
+                    <path fill="white" d="M89 69l22 9v16q0 18-22 30-22-12-22-30V78Z"/>
+                    <path d="M79 95l7 7 14-16" fill="none" stroke="var(--primary)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+                </g>
+                <g transform="rotate(12 398 171)">
+                    <rect x="361" y="134" width="74" height="74" rx="22" fill="white"/>
+                    <circle cx="398" cy="171" r="24" fill="#edeaff" stroke="#49349e" stroke-width="4"/>
+                    <path d="M398 157v15l10 6" fill="none" stroke="#49349e" stroke-width="4" stroke-linecap="round"/>
+                </g>
+            </g>
+            <path fill="#ffac54" d="M150 22q2 14 15 16-13 2-15 16-2-14-15-16 13-2 15-16"/>
+            <path fill="var(--primary)" d="M455 75q2 16 17 18-15 2-17 18-2-16-17-18 15-2 17-18"/>
         </svg>
-        <strong>Cùng con khám phá thế giới số an toàn.</strong>
     </aside>
     <div class="card auth-card">
         <div class="auth-header">
-            <h1>Đồng hành cùng con mọi nơi</h1>
+            <h1>Tài khoản gia đình</h1>
             <p class="muted small-text">Dùng tài khoản của ba mẹ hoặc của con để tiếp tục.</p>
         </div>
 
@@ -48,7 +67,7 @@
                 <button type="button" class="reveal" aria-controls="login-password">Hiện mật khẩu</button>
             </div>
             <button type="submit" id="login-submit" class="btn btn-primary btn-pill btn-block">
-                Đăng nhập vào Dashboard
+                Đăng nhập
             </button>
         </form>
 
@@ -72,7 +91,7 @@
         </form>
 
         <div class="auth-footnote mt-1">
-            <small class="muted">Khóa tạm 15 phút nếu nhập sai quá 5 lần.</small>
+            <small class="muted">Tài khoản sẽ tạm khóa 15 phút nếu nhập sai quá 5 lần.</small>
         </div>
     </div>
 </section>

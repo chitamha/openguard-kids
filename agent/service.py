@@ -34,8 +34,7 @@ from typing import Any
 
 import requests
 
-# Đảm bảo thư mục gốc repo luôn nằm trong sys.path khi pythonservice.exe
-# của Windows SCM nạp trực tiếp tệp agent/service.py từ C:\Windows\System32.
+# SCM chạy trực tiếp service.py từ System32 với Python ở chế độ cô lập.
 if (_REPO_ROOT := str(Path(__file__).resolve().parents[1])) not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
@@ -2151,6 +2150,9 @@ def create_win32_service_class(
         _svc_name_ = SERVICE_NAME
         _svc_display_name_ = SERVICE_DISPLAY_NAME
         _svc_description_ = SERVICE_DESCRIPTION
+        # Dùng đúng môi trường đã cài pywin32, không phụ thuộc PATH của SYSTEM.
+        _exe_name_ = sys.executable
+        _exe_args_ = f'-I -B "{Path(__file__).resolve()}" --scm'
 
         def __init__(self, args: Any) -> None:
             """Khởi tạo ServiceFramework và bộ chạy WindowsServiceRunner."""
@@ -2196,6 +2198,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="OpenGuard Kids Windows Service Agent"
     )
+    parser.add_argument("--scm", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--console",
         action="store_true",
@@ -2250,6 +2253,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     args, remaining = parser.parse_known_args(
         list(argv) if argv is not None else None
     )
+
+    if args.scm:
+        manager = importlib.import_module("servicemanager")
+        manager.Initialize()
+        manager.PrepareToHostSingle(OpenGuardKidsService or create_win32_service_class())
+        manager.StartServiceCtrlDispatcher()
+        return 0
 
     if args.configure_url:
         cfg_dir = Path(args.data_dir) if args.data_dir else default_data_dir()

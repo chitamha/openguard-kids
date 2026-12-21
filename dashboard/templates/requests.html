@@ -2,10 +2,12 @@
 {% block head %}<link rel="stylesheet" href="/dashboard/static/css/family.css">{% endblock %}
 {% set active_nav = 'requests' %}
 
-{% block title %}Phê duyệt Yêu cầu — OpenGuard Kids{% endblock %}
+{% block title %}Phê duyệt Yêu cầu - OpenGuard Kids{% endblock %}
 
 {% block content %}
 <div class="dashboard-shell">
+    {% include 'partials/may_assistant_bar.html' %}
+
     <!-- Thanh bộ lọc hồ sơ & trạng thái -->
     <section class="card">
         <div class="child-bar-top">
@@ -112,6 +114,7 @@
 
 {% block scripts %}
 <script src="/dashboard/static/js/common.js"></script>
+<script src="/dashboard/static/js/may_assistant.js"></script>
 <script src="/dashboard/static/js/websocket.js"></script>
 <script>
 (function initRequestsPage() {
@@ -193,6 +196,13 @@
         document.getElementById('stat-req-approved').textContent = String(aCount);
         document.getElementById('stat-req-rejected').textContent = String(rCount);
         document.getElementById('stat-req-total').textContent = String(pCount + aCount + rCount);
+        if (window.OGKMay) {
+            window.OGKMay.updateContext({
+                pendingRequestsCount: pCount,
+                totalRequestsCount: pCount + aCount + rCount,
+                myRequestsCount: pCount + aCount + rCount
+            });
+        }
     }
 
     function createPill(className, text) {
@@ -469,6 +479,9 @@
         const devices = await devRes.json();
         if (selectedChild !== childSelect.value) return;
         if (!Array.isArray(devices) || devices.length === 0) {
+            if (window.OGKMay) {
+                window.OGKMay.updateContext({ devicesCount: 0, wsStatus: '' });
+            }
             if (wsBadge) {
                 wsBadge.className = 'pill pill-neutral';
                 wsBadge.textContent = 'Chưa ghép thiết bị';
@@ -476,11 +489,17 @@
             wsNote.textContent = '';
             return;
         }
+        if (window.OGKMay) {
+            window.OGKMay.updateContext({ devicesCount: devices.length });
+        }
         const activeDeviceId = devices[0].device_id;
         if (!wsClient) {
             wsClient = new window.OpenGuardWebSocketClient({
                 deviceId: activeDeviceId,
                 onStatusChange: (status, info) => {
+                    if (window.OGKMay) {
+                        window.OGKMay.updateContext({ wsStatus: String(status || '') });
+                    }
                     if (wsBadge) {
                         wsBadge.className = 'badge badge-' + String(status).toLowerCase();
                         wsBadge.textContent = status === 'CONNECTED' ? 'Trực tuyến' : status;
@@ -513,6 +532,9 @@
         }
         currentUser = await meRes.json();
         initNavigationShell(currentUser, () => wsClient);
+        if (window.OGKMay) {
+            window.OGKMay.init({ page: 'requests', user: currentUser });
+        }
 
         const childRes = await apiFetch('/api/v1/policy/children');
         if (childRes.ok) {
@@ -563,6 +585,12 @@
 
         updateCreateTypeFields();
         await Promise.all([refreshAll(), initRealtimeWebSocket()]);
+        if (window.OGKMay) {
+            window.OGKMay.updateContext({
+                dataReady: true,
+                childrenCount: childrenList.length
+            });
+        }
     }
 
     document.querySelectorAll('.seg-btn').forEach((btn) => {

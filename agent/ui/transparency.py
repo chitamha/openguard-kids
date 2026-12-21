@@ -73,6 +73,15 @@ class TransparencyContent:
     emergency_sites: tuple[str, ...]
 
 
+def _format_used_time(seconds: float) -> str:
+    """Match the dashboard's nearest-minute display for elapsed whole seconds."""
+    elapsed = max(0, int(seconds))
+    if 0 < elapsed < 60:
+        return f"{elapsed} giây"
+    hours, minutes = divmod((elapsed + 30) // 60, 60)
+    return f"{hours} giờ {minutes} phút" if hours else f"{minutes} phút"
+
+
 def build_transparency_content(
     status: Mapping[str, Any] | None = None,
 ) -> TransparencyContent:
@@ -90,8 +99,12 @@ def build_transparency_content(
             else "Đang chạy ngoại tuyến (offline)"
         )
         policy_ver = int(status.get("policy_version") or 0)
+        usage = ""
+        if status.get("active_seconds") is not None:
+            used = _format_used_time(status["active_seconds"])
+            usage = f"Đã dùng hôm nay trên máy này: {used}\n"
         summary = (
-            f"Thời gian còn lại hôm nay: {rem_text} | "
+            f"{usage}Thời gian còn lại hôm nay: {rem_text}\n"
             f"Phiên bản quy tắc: v{policy_ver} | {online_text}"
         )
     return TransparencyContent(
@@ -281,7 +294,6 @@ class TransparencyWindow:
             win = tk_mod.Toplevel(root)
             self._active_win = win
             win.title(content.title)
-            win.geometry("620x520")
 
             def _on_close() -> None:
                 self._active_win = None
@@ -295,12 +307,30 @@ class TransparencyWindow:
                 wraplength=580,
                 justify="left",
             ).pack(padx=16, pady=(14, 6), anchor="w")
-            tk_mod.Label(
+            status_label = tk_mod.Label(
                 win,
                 text=content.status_summary,
                 wraplength=580,
                 justify="left",
-            ).pack(padx=16, pady=(0, 10), anchor="w")
+                anchor="w",
+            )
+            status_label.pack(padx=16, pady=(0, 10), anchor="w")
+            provider = self._status_provider
+            if provider is not None:
+                # Read cached tray state without blocking Tk on IPC.
+                previous = content.status_summary
+
+                def refresh_status() -> None:
+                    nonlocal previous
+                    if self._active_win is not win:
+                        return
+                    latest = build_transparency_content(provider())
+                    if latest.status_summary != previous:
+                        previous = latest.status_summary
+                        status_label.configure(text=previous)
+                    root.after(1000, refresh_status)
+
+                root.after(1000, refresh_status)
 
             sections = (
                 ("Những gì ứng dụng ghi nhận:", content.what_we_record),

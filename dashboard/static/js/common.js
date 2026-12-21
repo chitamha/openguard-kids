@@ -520,7 +520,7 @@
         updateNavbarPendingBadge(childId);
     }
 
-    if (typeof document !== 'undefined') {
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
         if (document.readyState === 'loading') {
             document.addEventListener('DOMContentLoaded', initMobileDrawer);
         } else {
@@ -528,7 +528,33 @@
         }
     }
 
+    // Limit the initial view only. Filters and pagination still use the full result.
+    function renderCompactList(button, items, query, render) {
+        const limit = 10;
+        const canExpand = items.length > limit;
+        let expanded = canExpand && button.dataset.query === query &&
+            button.getAttribute('aria-expanded') === 'true';
+        button.dataset.query = query;
+        button.classList.toggle('hidden', !canExpand);
+
+        function update() {
+            button.setAttribute('aria-expanded', String(expanded));
+            if (canExpand) {
+                button.textContent = expanded ? 'Thu gọn' : 'Xem thêm ' + (items.length - limit) + ' mục';
+            }
+            render(expanded ? items : items.slice(0, limit));
+        }
+
+        button.onclick = () => {
+            expanded = !expanded;
+            update();
+            if (!expanded) button.scrollIntoView({ block: 'nearest' });
+        };
+        update();
+    }
+
     global.OGKCommon = {
+        renderCompactList,
         TOKEN_KEY,
         CHILD_STORAGE_KEY,
         CATEGORY_ORDER,

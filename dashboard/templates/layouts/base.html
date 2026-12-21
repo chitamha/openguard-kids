@@ -38,9 +38,11 @@
                     </span>
                     <span class="brand-title-row">
                         <strong>OpenGuard Kids</strong>
+                        {% if not hide_primary_nav | default(false) %}
                         <span id="nav-role-badge" class="role-pill {% if active_nav == 'child_view' %}role-child{% endif %}">
                             {% if active_nav == 'child_view' %}Góc của bé{% else %}Phụ huynh{% endif %}
                         </span>
+                        {% endif %}
                     </span>
                 </a>
             </div>
@@ -56,6 +58,7 @@
                     </a>
                     <a href="/dashboard/audit" class="nav-link {% if active_nav == 'audit' %}active{% endif %}" {% if active_nav == 'audit' %}aria-current="page"{% endif %} data-nav-role="all">Nhật ký</a>
                 </nav>
+
 
                 <details id="user-account-menu" class="user-menu">
                     <summary class="user-menu-trigger" aria-label="Tài khoản">
@@ -94,7 +97,9 @@
             </div>
             <div class="mobile-drawer-footer">
                 <span id="mobile-email-display" class="small-text muted"></span>
-                <button type="button" id="mobile-logout-btn" class="btn btn-outline btn-xs">Đăng xuất</button>
+                <div class="header-btn-group">
+                    <button type="button" id="mobile-logout-btn" class="btn btn-outline btn-xs">Đăng xuất</button>
+                </div>
             </div>
         </div>
         {% endif %}
@@ -108,14 +113,7 @@
 
     <!-- Footer tối giản, nhẹ mắt -->
     <footer class="footer">
-        <div class="container footer-inner">
-            <span>OpenGuard Kids · Tự động xóa nhật ký sau {{ retention_days | default(90) }} ngày</span>
-            <div class="footer-minimal-links">
-                <a href="/dashboard/child-view">Góc của bé</a>
-                <span aria-hidden="true">·</span>
-                <a href="https://111.vn" target="_blank" rel="noopener noreferrer">Tổng đài 111</a>
-            </div>
-        </div>
+        <div class="container">OpenGuard Kids</div>
     </footer>
 
     {% if not family_nav and not hide_primary_nav | default(false) %}

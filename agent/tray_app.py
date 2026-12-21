@@ -182,7 +182,7 @@ class TrayAppController:
             else TransparencyWindow(
                 self._pipe_client,
                 self._dialogs,
-                status_provider=lambda: self._last_status,
+                status_provider=lambda: self.last_status,
                 ui_dispatcher=self._ui_dispatcher,
             )
         )

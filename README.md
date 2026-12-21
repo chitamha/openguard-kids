@@ -4,11 +4,11 @@ OpenGuard Kids là đồ án môn Mạng máy tính giúp phụ huynh và trẻ 
 
 ## Hệ thống hoạt động như thế nào?
 
-| Thành phần | Vai trò |
-| --- | --- |
+| Thành phần           | Vai trò                                                                                                                                  |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | [Dashboard](dashboard/) | Quản lý hồ sơ và thiết bị, đặt giới hạn theo ngày và lịch tuần, xem báo cáo, xuất PDF/CSV và xem nhật ký thay đổi. |
-| [Server](server/) | Cung cấp API bằng FastAPI, lưu dữ liệu trong SQLite ở chế độ WAL và chuyển lệnh thời gian thực qua WebSocket. |
-| [Agent Windows](agent/) | Nhận chính sách, theo dõi thời lượng sử dụng, áp dụng giới hạn ứng dụng và lọc trang web qua DNS trên máy của trẻ. |
+| [Server](server/)       | Cung cấp API bằng FastAPI, lưu dữ liệu trong SQLite ở chế độ WAL và chuyển lệnh thời gian thực qua WebSocket.               |
+| [Agent Windows](agent/) | Nhận chính sách, theo dõi thời lượng sử dụng, áp dụng giới hạn ứng dụng và lọc trang web qua DNS trên máy của trẻ.   |
 
 **Để xem thử giao diện**, chỉ cần chạy Server và Dashboard theo mục 1. Để có dữ liệu hoạt động và điều khiển máy thật, tiếp tục với mục 2.
 
@@ -73,7 +73,6 @@ Chỉ thực hiện trên máy được phép quản lý. Trình cài đặt t�
    .\.venv\Scripts\python.exe -m pip install -r agent/requirements.txt
    $serverUrl = "http://127.0.0.1:8000"
    ```
-
 3. Trên Dashboard, vào **Cài đặt**, chọn đúng hồ sơ trẻ, nhập tên thiết bị và chọn **Tạo mã PIN**. Mã gồm 8 chữ số và mặc định có hiệu lực 10 phút.
 4. Nhập PIN trên máy của trẻ.
 
@@ -81,7 +80,6 @@ Chỉ thực hiện trên máy được phép quản lý. Trình cài đặt t�
    $pin = Read-Host "Nhap PIN tu Dashboard"
    .\.venv\Scripts\python.exe -m agent.service --server-url $serverUrl --pair $pin
    ```
-
 5. Khi kết quả trả về có `status` là `paired`, cài và kiểm tra dịch vụ.
 
    ```powershell
@@ -92,6 +90,12 @@ Chỉ thực hiện trên máy được phép quản lý. Trình cài đặt t�
 Trình cài đặt đăng ký Tray tự chạy khi đăng nhập và yêu cầu mở Tray ngay trong phiên hiện tại. Kiểm tra biểu tượng trước khi thử lọc mạng. Service chỉ chuyển DNS sang proxy khi Tray đã hiển thị và proxy đã sẵn sàng. Nếu không thể mở Tray, hãy khởi động lại Windows và đăng nhập bằng tài khoản của trẻ. Khi Service dừng, các card đang dùng DNS loopback được trả về DNS tự động. Nếu dùng DNS tĩnh, hãy lưu lại cấu hình trước khi cài.
 
 Kiểm tra dịch vụ ở trạng thái `RUNNING` và thiết bị xuất hiện trong **Cài đặt → Thiết bị đã ghép**. Nếu PIN hết hạn, tạo mã mới cho cùng hồ sơ và thực hiện lại bước ghép.
+
+### Mở nhanh Agent trên Windows sau khi cài đặt
+
+Mở **OpenGuard Kids** trên Desktop hoặc chạy `OpenGuard Kids.exe` trong thư mục gốc dự án. Nếu Windows hỏi quyền khởi động dịch vụ, chọn **Yes**. Trình mở dùng lại dịch vụ và biểu tượng khay hệ thống nếu chúng đang chạy. Agent áp dụng các chính sách đã lưu, kể cả khi ngoại tuyến.
+
+File EXE cần thư mục `.venv`, mã nguồn Agent và dịch vụ Windows đã cài trên máy. Giữ file tại thư mục gốc và dùng lối tắt trên Desktop. Để tạo lại EXE và lối tắt trên máy phát triển Windows 64-bit, chạy `.\agent\installer\build_launcher.ps1` sau bước cài dịch vụ. Trình mở không khởi động Server.
 
 ## 3. Triển khai Server trên VPS bằng Docker Compose
 
@@ -104,16 +108,14 @@ Phương án này dùng [Docker Compose](docker-compose.yml) và [Caddy](deploy/
    cp -n .env.example .env
    python3 -c "import secrets; print(secrets.token_hex(32))"
    ```
-
 3. Chỉnh các biến sau trong `.env`. Thay tên miền mẫu bằng tên miền thật và lưu khóa vừa sinh vào `OGK_SECRET_KEY`. Server sẽ từ chối khóa giữ chỗ bắt đầu bằng `CHANGE_ME_`. Giữ khóa ổn định giữa các lần khởi động và không đưa `.env` lên Git.
 
-   | Biến | Giá trị |
-   | --- | --- |
-   | `OGK_DOMAIN` | `ogk.example.com` |
-   | `OGK_CORS_ORIGINS` | `https://ogk.example.com` |
-   | `OGK_SECRET_KEY` | Khóa ngẫu nhiên vừa tạo |
-   | `OGK_COOKIE_SECURE` | `true` |
-
+   | Biến                 | Giá trị                    |
+   | --------------------- | ---------------------------- |
+   | `OGK_DOMAIN`        | `ogk.example.com`          |
+   | `OGK_CORS_ORIGINS`  | `https://ogk.example.com`  |
+   | `OGK_SECRET_KEY`    | Khóa ngẫu nhiên vừa tạo |
+   | `OGK_COOKIE_SECURE` | `true`                     |
 4. Khởi động và kiểm tra dịch vụ.
 
    ```bash
@@ -128,16 +130,16 @@ Các phương án triển khai khác có sẵn [mẫu dịch vụ systemd](deplo
 
 ## Cấu trúc thư mục
 
-| Thư mục | Nội dung |
-| --- | --- |
-| [agent/](agent/) | Dịch vụ Windows, Tray, IPC, mạng, đồng bộ và bộ cài |
-| [server/app/](server/app/) | API, cấu hình, cơ sở dữ liệu, mô hình, schema và dữ liệu mẫu trong `seeds/` |
-| [dashboard/templates/](dashboard/templates/) | Các trang HTML, khung trang trong `layouts/` và thành phần nhúng trong `partials/` |
-| [dashboard/static/](dashboard/static/) | CSS và JavaScript của Dashboard |
-| [tests/](tests/) | Kiểm thử đơn vị, tích hợp và thử nghiệm nguyên mẫu |
-| [scripts/](scripts/) và [demo/](demo/) | Công cụ đo, tạo PDF và các tệp kết quả đo |
-| [deploy/](deploy/) | Cấu hình Caddy, Nginx và systemd |
-| [docs/](docs/) | Tài liệu chính thức, [thực nghiệm M1–M6](docs/experiments/) và [bản thảo bàn giao](docs/drafts/) |
+| Thư mục                                   | Nội dung                                                                                                 |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| [agent/](agent/)                             | Dịch vụ Windows, Tray, IPC, mạng, đồng bộ và bộ cài                                              |
+| [server/app/](server/app/)                   | API, cấu hình, cơ sở dữ liệu, mô hình, schema và dữ liệu mẫu trong `seeds/`                 |
+| [dashboard/templates/](dashboard/templates/) | Các trang HTML, khung trang trong `layouts/` và thành phần nhúng trong `partials/`               |
+| [dashboard/static/](dashboard/static/)       | CSS và JavaScript của Dashboard                                                                         |
+| [tests/](tests/)                             | Kiểm thử đơn vị, tích hợp và thử nghiệm nguyên mẫu                                            |
+| [scripts/](scripts/) và [demo/](demo/)       | Công cụ đo, tạo PDF và các tệp kết quả đo                                                       |
+| [deploy/](deploy/)                           | Cấu hình Caddy, Nginx và systemd                                                                       |
+| [docs/](docs/)                               | Tài liệu chính thức, [thực nghiệm M1–M6](docs/experiments/) và [bản thảo bàn giao](docs/drafts/) |
 
 Các công cụ pytest, coverage, mypy và Ruff ghi dữ liệu tạm vào `.cache/`. Server lưu dữ liệu SQLite mặc định trong `server/data/`.
 

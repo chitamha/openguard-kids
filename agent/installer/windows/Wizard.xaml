@@ -1,0 +1,127 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="OpenGuard Kids" Width="900" Height="620" MinWidth="640" MinHeight="440"
+    WindowStartupLocation="CenterScreen" Background="White" Foreground="#202942" FontSize="14"
+    FontFamily="./fonts/#Be Vietnam Pro, Segoe UI" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Background" Value="#6146CE"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="Height" Value="46"/>
+            <Setter Property="Template">
+                <Setter.Value><ControlTemplate TargetType="Button">
+                    <Border x:Name="ButtonBox" CornerRadius="10" Background="{TemplateBinding Background}" Padding="12,0">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ButtonBox" Property="Opacity" Value=".88"/></Trigger>
+                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="ButtonBox" Property="Opacity" Value=".73"/></Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="ButtonBox" Property="Opacity" Value=".55"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate></Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="field" TargetType="Control">
+            <Setter Property="Height" Value="44"/>
+            <Setter Property="Foreground" Value="#202942"/>
+            <Setter Property="Background" Value="#FAFBFE"/>
+            <Setter Property="BorderBrush" Value="#CBD5E1"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Padding" Value="11,0"/>
+            <Setter Property="Template">
+                <Setter.Value><ControlTemplate TargetType="Control">
+                    <Border x:Name="Box" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" Background="{TemplateBinding Background}" CornerRadius="9">
+                        <ScrollViewer x:Name="PART_ContentHost" Padding="{TemplateBinding Padding}" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter TargetName="Box" Property="BorderBrush" Value="#7057E8"/>
+                            <Setter TargetName="Box" Property="Background" Value="#F7F5FF"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate></Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+    <Viewbox Stretch="Uniform">
+    <Grid Width="884" Height="580">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="372"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <Border Margin="14" Background="#F0EDFF" CornerRadius="22">
+        <Grid>
+            <StackPanel Margin="28,32,24,0">
+                <StackPanel Orientation="Horizontal">
+                    <Border Background="#6146CE" CornerRadius="11" Width="40" Height="40">
+                        <Canvas Width="24" Height="24">
+                            <Path Data="M12 2 L3.5 5.5 V11.5 Q4 19 12 22 Q20 19 20.5 11.5 V5.5Z" Stroke="White" StrokeThickness="2" Fill="#40FFFFFF"/>
+                            <Path Data="M8 12 L11 15 16 9" Stroke="White" StrokeThickness="2"/>
+                        </Canvas>
+                    </Border>
+                    <TextBlock FontSize="19" FontWeight="Bold" VerticalAlignment="Center" Margin="10,0,0,0">OpenGuard Kids</TextBlock>
+                </StackPanel>
+                <TextBlock FontSize="29" FontWeight="Bold" Margin="0,52,0,0" LineHeight="40" LineStackingStrategy="BlockLineHeight">Cùng con khám phá<LineBreak/><Run Foreground="#6146CE">thế giới số</Run> an toàn</TextBlock>
+                <TextBlock FontSize="14" Foreground="#485471" TextWrapping="Wrap" Margin="0,14,4,0" LineHeight="23">Đặt lịch dùng thiết bị, quản lý trang web và theo dõi thời gian sử dụng của con.</TextBlock>
+            </StackPanel>
+            <Viewbox Margin="9,0,9,58" VerticalAlignment="Bottom">
+                <Canvas Width="340" Height="194">
+                    <Ellipse Fill="#E2DDFF" Width="282" Height="128" Canvas.Left="25" Canvas.Top="53"/>
+                    <Ellipse Fill="#FFDA87" Width="94" Height="94" Canvas.Left="212" Canvas.Top="13"/>
+                    <Ellipse Fill="#BAB0F2" Width="166" Height="14" Canvas.Left="82" Canvas.Top="161"/>
+                    <Path Fill="White" Data="M99 148 C34 147 44 67 98 77 C108 10 218 8 220 79 C279 72 280 148 230 148Z"/>
+                    <Ellipse Fill="#34295F" Width="10" Height="11" Canvas.Left="132" Canvas.Top="96"/>
+                    <Ellipse Fill="#34295F" Width="10" Height="11" Canvas.Left="178" Canvas.Top="96"/>
+                    <Ellipse Fill="#FFBFCB" Width="18" Height="9" Canvas.Left="117" Canvas.Top="114"/>
+                    <Ellipse Fill="#FFBFCB" Width="18" Height="9" Canvas.Left="186" Canvas.Top="114"/>
+                    <Path Data="M150 113 Q160 126 170 113" StrokeThickness="4" Stroke="#34295F" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                    <Path Fill="#F8A444" Data="M61 17 Q62 31 76 32 Q62 33 61 47 Q60 33 46 32 Q60 31 61 17Z"/>
+                    <Path Fill="#7057E8" Data="M301 85 Q302 97 314 98 Q302 99 301 111 Q300 99 288 98 Q300 97 301 85Z"/>
+                    <Border Width="59" Height="59" CornerRadius="17" Canvas.Top="75" Canvas.Left="15" Background="#6146CE" RenderTransformOrigin=".5,.5">
+                        <Border.RenderTransform><RotateTransform Angle="-12"/></Border.RenderTransform>
+                        <Canvas Width="34" Height="40">
+                            <Path Fill="White" Data="M17 1 L1 7 V18 Q2 31 17 39 Q32 31 33 18 V7Z"/>
+                            <Path Stroke="#6146CE" StrokeThickness="4" Data="M9 18 L15 24 25 13"/>
+                        </Canvas>
+                    </Border>
+                    <Border Background="White" CornerRadius="17" Width="58" Height="58" Canvas.Left="246" Canvas.Top="117" RenderTransformOrigin=".5,.5">
+                        <Border.RenderTransform><RotateTransform Angle="13"/></Border.RenderTransform>
+                        <Canvas Width="38" Height="38">
+                            <Ellipse StrokeThickness="3" Stroke="#49349E" Fill="#EDEAFF" Width="38" Height="38"/>
+                            <Path StrokeThickness="3" Stroke="#49349E" Data="M19 7 V19 L27 24"/>
+                        </Canvas>
+                    </Border>
+                </Canvas>
+            </Viewbox>
+            <TextBlock x:Name="Platform" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,25" Foreground="#625B85" FontSize="12">OpenGuard Kids  •  Windows 64-bit</TextBlock>
+        </Grid>
+        </Border>
+        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="32,0,46,0">
+            <Border Background="#EFEBFF" Padding="12,6" CornerRadius="14" HorizontalAlignment="Left">
+                <TextBlock x:Name="Badge" FontSize="12" Foreground="#5335BC" FontWeight="Bold">Máy tính của con</TextBlock>
+            </Border>
+            <TextBlock x:Name="Heading" Margin="0,13,0,6" FontWeight="Bold" FontSize="27">Cài đặt OpenGuard Kids</TextBlock>
+            <TextBlock x:Name="Lead" TextWrapping="Wrap" LineHeight="22" Foreground="#58657A">Trên trang quản lý của phụ huynh, vào Cài đặt, chọn hồ sơ của con rồi nhấn Tạo mã PIN.</TextBlock>
+            <StackPanel x:Name="Fields">
+                <TextBlock x:Name="ServerLabel" Margin="0,21,0,7" FontWeight="Bold">Địa chỉ máy chủ</TextBlock>
+                <TextBox x:Name="Server" AutomationProperties.Name="Địa chỉ máy chủ" Style="{StaticResource field}" MaxLength="512" Text="https://openguard-kids.duckdns.org"/>
+                <TextBlock x:Name="PinLabel" Margin="0,15,0,7" FontWeight="Bold">Mã PIN ghép nối</TextBlock>
+                <PasswordBox x:Name="Pin" AutomationProperties.Name="Mã PIN ghép nối" Style="{StaticResource field}" FontSize="18" MaxLength="8"/>
+                <TextBlock x:Name="Hint" Margin="0,7,0,0" Foreground="#58657A" FontSize="12">Mã gồm 8 chữ số và có hiệu lực trong 10 phút.</TextBlock>
+                <StackPanel x:Name="Offline" Visibility="Collapsed">
+                    <TextBlock FontSize="13" Margin="0,10,0,5">Mã khôi phục nếu máy đang ngoại tuyến</TextBlock>
+                    <PasswordBox x:Name="Recovery" Style="{StaticResource field}" MaxLength="256"/>
+                </StackPanel>
+                <CheckBox x:Name="Consent" Margin="0,19,0,0" VerticalContentAlignment="Top">
+                    <TextBlock Margin="5,0,0,0" Width="399" TextWrapping="Wrap" Foreground="#485471" LineHeight="20" FontSize="13">Tôi có quyền quản lý máy này và đồng ý để Agent tự chạy cùng Windows, lọc DNS và áp dụng giới hạn sử dụng máy.</TextBlock>
+                </CheckBox>
+            </StackPanel>
+            <TextBlock x:Name="Status" Foreground="#B42334" TextWrapping="Wrap" FontSize="13" Margin="0,10,0,0" LineHeight="18"/>
+            <ProgressBar x:Name="Progress" IsIndeterminate="True" Visibility="Collapsed" Height="5" Margin="0,10" Foreground="#6146CE"/>
+            <Grid Margin="0,13,0,0">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="105"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <Button x:Name="Cancel" Background="#F1F3F8" Foreground="#485471" IsCancel="True">Hủy</Button>
+                <Button x:Name="Action" Grid.Column="2" IsDefault="True">Cài đặt và ghép nối</Button>
+            </Grid>
+        </StackPanel>
+    </Grid>
+    </Viewbox>
+</Window>

@@ -1,11 +1,18 @@
 {% extends "layouts/base.html" %}
+{% block head %}<link rel="stylesheet" href="/dashboard/static/css/family.css">{% endblock %}
 {% set active_nav = 'block' %}
 
-{% block title %}Thông báo tạm khóa — OpenGuard Kids{% endblock %}
+{% block title %}Thông báo tạm khóa - OpenGuard Kids{% endblock %}
 
 {% block content %}
 <section class="block-screen-stage" aria-label="Thông báo tạm khóa thân thiện">
     <article class="block-card">
+        <div class="may-block-companion">
+            {% include 'partials/may.html' %}
+            <p id="may-block-speech" class="may-block-bubble" aria-live="polite">
+                Đã đến lúc cho đôi mắt nghỉ ngơi một chút! Em có thể vươn vai uống nước hoặc gửi lời nhắn lễ phép bên dưới cho ba mẹ nhé.
+            </p>
+        </div>
         <div class="block-brand-eyebrow">OPENGUARD KIDS</div>
         <h1 id="blk-title" class="block-title">youtube.com đang tạm khóa</h1>
 
@@ -40,6 +47,10 @@
             </div>
             <div class="form-group">
                 <label for="blk-more-reason">Lý do gửi ba mẹ</label>
+                <div class="polite-reason-chips mb-1" role="group" aria-label="Gợi ý lý do xin thêm giờ">
+                    <button type="button" class="reason-chip" data-blk-target="blk-more-reason" data-reason-text="Em cần làm nốt bài tập nhóm ạ" aria-pressed="false">📚 Làm nốt bài tập ạ</button>
+                    <button type="button" class="reason-chip" data-blk-target="blk-more-reason" data-reason-text="Cho em thêm ít phút để lưu bài đang làm dở ạ" aria-pressed="false">💾 Lưu bài đang dở ạ</button>
+                </div>
                 <input id="blk-more-reason" type="text" maxlength="255" placeholder="Ví dụ: Em cần làm nốt bài tập nhóm" required>
             </div>
             <button type="submit" class="btn btn-primary btn-sm btn-pill">Gửi xin thêm giờ</button>
@@ -53,6 +64,10 @@
             </div>
             <div class="form-group">
                 <label for="blk-unblock-reason">Vì sao em cần mở trang / ứng dụng này?</label>
+                <div class="polite-reason-chips mb-1" role="group" aria-label="Gợi ý lý do báo chặn nhầm">
+                    <button type="button" class="reason-chip" data-blk-target="blk-unblock-reason" data-reason-text="Đây là trang học trực tuyến của lớp em ạ" aria-pressed="false">🏫 Trang học của lớp ạ</button>
+                    <button type="button" class="reason-chip" data-blk-target="blk-unblock-reason" data-reason-text="Em cần tài liệu này để làm bài tập thầy cô giao ạ" aria-pressed="false">📖 Tài liệu bài tập ạ</button>
+                </div>
                 <input id="blk-unblock-reason" type="text" maxlength="255" placeholder="Ví dụ: Đây là trang học trực tuyến của lớp em" required>
             </div>
             <button type="submit" class="btn btn-primary btn-sm btn-pill">Gửi báo chặn nhầm</button>
@@ -72,6 +87,7 @@
 
 {% block scripts %}
 <script src="/dashboard/static/js/common.js"></script>
+<script src="/dashboard/static/js/may_assistant.js"></script>
 <script>
 (function initBlockScreen() {
     'use strict';
@@ -108,6 +124,9 @@
     document.getElementById('blk-used-val').textContent = params.get('used') || '1g 30p';
 
     let activeChildId = null;
+    if (window.OGKMay) {
+        window.OGKMay.init({ page: 'block', remainingMinutes: 0, isCurfew: true });
+    }
 
     const moreTimeForm = document.getElementById('blk-form-more-time');
     const unblockForm = document.getElementById('blk-form-unblock');
@@ -142,6 +161,22 @@
         });
     });
 
+    document.querySelectorAll('[data-blk-target]').forEach((chip) => {
+        chip.addEventListener('click', () => {
+            const targetId = chip.getAttribute('data-blk-target');
+            const input = document.getElementById(targetId);
+            if (!input) {
+                return;
+            }
+            input.value = chip.getAttribute('data-reason-text') || '';
+            document.querySelectorAll('[data-blk-target="' + targetId + '"]').forEach((c) => {
+                c.setAttribute('aria-pressed', String(c === chip));
+            });
+            input.focus();
+        });
+    });
+
+    let sentTimer;
     async function submitBlockRequest(payload) {
         if (!activeChildId) {
             showStatus('Chưa xác định hồ sơ trẻ (cần đăng nhập trước khi gửi yêu cầu thật tới ba mẹ).', true);
@@ -159,6 +194,11 @@
         showStatus('Đã gửi lời nhắn tới ba mẹ! Khi ba mẹ đồng ý, thiết bị sẽ tự động mở lại ngay.', false);
         moreTimeForm.classList.add('hidden');
         unblockForm.classList.add('hidden');
+        if (window.OGKMay) {
+            window.OGKMay.updateContext({ justSentRequest: true });
+            clearTimeout(sentTimer);
+            sentTimer = setTimeout(() => window.OGKMay.updateContext({ justSentRequest: false }), 4500);
+        }
     }
 
     moreTimeForm.addEventListener('submit', (ev) => {
@@ -196,6 +236,9 @@
             }
             const me = await res.json();
             initNavigationShell(me);
+            if (window.OGKMay) {
+                window.OGKMay.updateContext({ user: me });
+            }
             if (me.role === 'child-view') {
                 activeChildId = me.linked_child_id || null;
             } else {
@@ -206,14 +249,37 @@
                     activeChildId = (kids.find((kid) => kid.id === savedId) || kids[0]).id;
                 }
             }
-            if (activeChildId && !params.get('used')) {
-                const rRes = await apiFetch('/api/v1/reports/children/' + encodeURIComponent(activeChildId) + '?period=day');
+            await refreshBlockQuota();
+        } catch {
+            // Keep the public block screen available without a signed-in session.
+        }
+    }
+
+    async function refreshBlockQuota() {
+        try {
+            if (activeChildId && !params.get('used') && !document.hidden) {
+                const [rRes, policyRes] = await Promise.all([
+                    apiFetch('/api/v1/reports/children/' + activeChildId + '?period=day&tz_offset_minutes=' + window.OGKCommon.policyOffset),
+                    apiFetch('/api/v1/policy/' + activeChildId)
+                ]);
                 if (rRes.ok) {
                     const report = await rRes.json();
-                    const day = window.OGKCommon.policyClock().getUTCDay();
+                    const policy = policyRes.ok ? await policyRes.json() : null;
+                    const clock = window.OGKCommon.policyClock();
+                    const day = clock.getUTCDay();
+                    const slot = ((day + 6) % 7) * 48 + clock.getUTCHours() * 2 + Math.floor(clock.getUTCMinutes() / 30);
                     const limit = (day === 0 || day === 6) ? report.weekend_limit_minutes : report.daily_limit_minutes;
+                    const used = Number(report.total_active_minutes || 0);
+                    const remaining = Math.max(0, Number(limit || 0) - used);
                     document.getElementById('blk-limit-val').textContent = formatShortDuration(limit);
-                    document.getElementById('blk-used-val').textContent = formatShortDuration(report.total_active_minutes);
+                    document.getElementById('blk-used-val').textContent = formatShortDuration(used);
+                    if (window.OGKMay) {
+                        window.OGKMay.updateContext({
+                            remainingMinutes: remaining,
+                            usedMinutes: used,
+                            isCurfew: remaining <= 0 || policy?.schedule_matrix?.[slot] === '0'
+                        });
+                    }
                 }
             }
         } catch (_err) {
@@ -222,6 +288,7 @@
     }
 
     loadLiveContextIfSignedIn();
+    setInterval(refreshBlockQuota, 60000);
 })();
 </script>
 {% endblock %}
