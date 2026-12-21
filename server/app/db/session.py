@@ -6,6 +6,7 @@ Database engine and session management with SQLite WAL
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker
+
 from server.app.core.config import settings
 
 engine = create_engine(
@@ -141,14 +142,22 @@ def ensure_domain_rules_migration(db_engine: Engine) -> None:
             text("ALTER TABLE domain_rules_migrated RENAME TO domain_rules")
         )
         for idx_sql in (
-            "CREATE INDEX IF NOT EXISTS ix_domain_rules_id "
-            "ON domain_rules (id)",
-            "CREATE INDEX IF NOT EXISTS ix_domain_rules_parent_id "
-            "ON domain_rules (parent_id)",
-            "CREATE INDEX IF NOT EXISTS ix_domain_rules_child_id "
-            "ON domain_rules (child_id)",
-            "CREATE INDEX IF NOT EXISTS ix_domain_rules_domain "
-            "ON domain_rules (domain)",
+            (
+                "CREATE INDEX IF NOT EXISTS ix_domain_rules_id "
+                "ON domain_rules (id)"
+            ),
+            (
+                "CREATE INDEX IF NOT EXISTS ix_domain_rules_parent_id "
+                "ON domain_rules (parent_id)"
+            ),
+            (
+                "CREATE INDEX IF NOT EXISTS ix_domain_rules_child_id "
+                "ON domain_rules (child_id)"
+            ),
+            (
+                "CREATE INDEX IF NOT EXISTS ix_domain_rules_domain "
+                "ON domain_rules (domain)"
+            ),
         ):
             conn.execute(text(idx_sql))
 
@@ -192,6 +201,43 @@ def ensure_child_requests_schema_migration(db_engine: Engine) -> None:
         )
 
 
+def ensure_events_and_policies_migration(db_engine: Engine) -> None:
+    """Bổ sung cột policy_id, app_rules và last_purged_at cho CSDL cũ."""
+    inspector = inspect(db_engine)
+    tables = set(inspector.get_table_names())
+    stmts: list[str] = []
+    if "events" in tables:
+        ev_cols = {col["name"] for col in inspector.get_columns("events")}
+        if "policy_id" not in ev_cols:
+            stmts.append("ALTER TABLE events ADD COLUMN policy_id INTEGER")
+            stmts.append(
+                "CREATE INDEX IF NOT EXISTS ix_events_policy_id "
+                "ON events (policy_id)"
+            )
+    if "policies" in tables:
+        pol_cols = {col["name"] for col in inspector.get_columns("policies")}
+        if "app_control_mode" not in pol_cols:
+            stmts.append(
+                "ALTER TABLE policies ADD COLUMN app_control_mode "
+                "VARCHAR(24) NOT NULL DEFAULT 'blocklist'"
+            )
+        if "app_rules" not in pol_cols:
+            stmts.append(
+                "ALTER TABLE policies ADD COLUMN app_rules "
+                "TEXT NOT NULL DEFAULT '[]'"
+            )
+    if "children" in tables:
+        ch_cols = {col["name"] for col in inspector.get_columns("children")}
+        if "last_purged_at" not in ch_cols:
+            stmts.append(
+                "ALTER TABLE children ADD COLUMN last_purged_at DATETIME"
+            )
+    if stmts:
+        with db_engine.begin() as conn:
+            for sql in stmts:
+                conn.execute(text(sql))
+
+
 def initialize_database() -> None:
     """Create tables and upgrade existing installations for API and CLI."""
     from server.app.models import Base
@@ -200,6 +246,7 @@ def initialize_database() -> None:
     ensure_domain_rules_migration(engine)
     ensure_users_schema_migration(engine)
     ensure_child_requests_schema_migration(engine)
+    ensure_events_and_policies_migration(engine)
 
 
 def get_db():

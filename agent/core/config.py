@@ -16,18 +16,19 @@ from __future__ import annotations
 import base64
 import binascii
 import ctypes
-from dataclasses import dataclass
-from datetime import timedelta, timezone
 import hashlib
 import hmac
 import json
 import logging
 import os
-from pathlib import Path
 import struct
 import threading
-from typing import Any, Callable, Mapping
 import urllib.parse
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import timedelta, timezone
+from pathlib import Path
+from typing import Any
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -336,7 +337,7 @@ def _b64decode_strict(raw_b64: str, label: str) -> bytes:
 
 def _coerce_int_option(raw: Any, field_name: str) -> int:
     """Chuyển đổi cấu hình số nguyên từ JSON/ENV và từ chối kiểu bool."""
-    if isinstance(raw, bool):
+    if raw is True or raw is False:
         raise ValueError(f"{field_name} must not be a boolean.")
     return int(raw)
 
@@ -487,6 +488,7 @@ class AgentConfig:
     tls_pin_mode: str = DEFAULT_TLS_PIN_MODE
     verify_tls: bool = True
     uninstall_recovery_hash: str | None = None
+    child_id: int | None = None
 
     def __post_init__(self) -> None:
         """Chuẩn hóa URL máy chủ, fail_mode, offline_max_days và TLS pin."""
@@ -590,6 +592,13 @@ class AgentConfig:
     def is_https(self) -> bool:
         """Trả về True nếu Agent đang kết nối qua HTTPS/WSS (Cloud VPS)."""
         return self.server_url.startswith("https://")
+
+    def same_binding(self, other: AgentConfig) -> bool:
+        return (
+            self.server_url == other.server_url
+            and self.device_id == other.device_id
+            and self.child_id == other.child_id
+        )
 
     @property
     def is_enrolled(self) -> bool:
@@ -774,9 +783,9 @@ class AgentConfigManager:
             return {}
         raw_text = self._config_path.read_text(encoding="utf-8")
         parsed = json.loads(raw_text)
-        if not isinstance(parsed, dict):
-            raise ValueError("Agent config JSON must be an object.")
-        return parsed
+        if isinstance(parsed, dict):
+            return parsed
+        raise ValueError("Agent config JSON must be an object.")
 
     def _build_config(
         self,
@@ -872,6 +881,7 @@ class AgentConfigManager:
         return AgentConfig(
             server_url=server_url,
             device_id=device_id,
+            child_id=int(data.get("child_id") or 0) or None,
             access_token=self._decrypt_secret(
                 data.get("access_token"), field_name="access_token"
             ),
@@ -973,6 +983,7 @@ class AgentConfigManager:
         payload = {
             "server_url": config.server_url,
             "device_id": config.device_id,
+            "child_id": config.child_id,
             "access_token": self._encrypt_secret(
                 config.access_token, field_name="access_token"
             ),

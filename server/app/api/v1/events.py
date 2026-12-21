@@ -11,7 +11,8 @@ API Thu thập sự kiện theo lô Idempotent & Quyền riêng tư trẻ em (NT
 
 import json
 import uuid
-from typing import Annotated
+from datetime import date, datetime, timedelta
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func
@@ -27,6 +28,7 @@ from server.app.api.v1.auth import (
     record_audit_log,
 )
 from server.app.api.v1.ws import manager
+from server.app.core.config import settings
 from server.app.core.security import extract_client_ip
 from server.app.db.base import utc_now
 from server.app.db.session import get_db
@@ -34,11 +36,19 @@ from server.app.models.child import Child
 from server.app.models.device import Device
 from server.app.models.event import Event
 from server.app.models.event_batch import EventBatch
+from server.app.models.pending_command import (
+    enqueue,
+    mark_removed,
+    purge_pending,
+)
+from server.app.models.policy import Policy
 from server.app.models.request import ChildRequest
 from server.app.models.user import User
 from server.app.schemas.event import (
     ACTIVE_EVENT_TYPES,
+    ACTIVITY_EVENT_TYPES,
     APP_BLOCKED_EVENT_TYPES,
+    SECURITY_ALERT_EVENT_TYPES,
     WEB_BLOCKED_EVENT_TYPES,
     ChildEventsSummaryResponse,
     EraseChildDataResponse,
@@ -105,6 +115,8 @@ def ingest_event_batch(
             },
         )
 
+    if purge_pending(db, device.device_id):
+        raise HTTPException(409, "PURGE_REQUIRED")
     existing_batch = (
         db.query(EventBatch)
         .filter(
@@ -117,6 +129,29 @@ def ingest_event_batch(
         return _duplicate_batch_response(payload.idempotency_key, device)
 
     now_utc = utc_now()
+    child_row = db.query(Child).filter(Child.id == device.child_id).first()
+    cutoff = (
+        child_row.last_purged_at.replace(tzinfo=None)
+        if child_row is not None and child_row.last_purged_at is not None
+        else None
+    )
+    latest_pol = (
+        db.query(Policy.id)
+        .filter(Policy.child_id == device.child_id)
+        .order_by(Policy.version.desc(), Policy.id.desc())
+        .first()
+    )
+    active_policy_id = int(latest_pol[0]) if latest_pol is not None else None
+
+    supplied = {e.policy_id for e in payload.events if e.policy_id is not None}
+    if supplied:
+        owned = db.query(Policy.id).filter(
+            Policy.child_id == device.child_id, Policy.id.in_(supplied)
+        ).count()
+        if owned != len(supplied):
+            raise HTTPException(422, "INVALID_EVENT_POLICY")
+
+    accepted = 0
     batch = EventBatch(
         idempotency_key=payload.idempotency_key,
         device_id=device.device_id,
@@ -127,6 +162,18 @@ def ingest_event_batch(
     db.add(batch)
     for item in payload.events:
         event_ts = item.timestamp if item.timestamp is not None else now_utc
+        ts_naive = (
+            event_ts.replace(tzinfo=None)
+            if event_ts.tzinfo is not None
+            else event_ts
+        )
+        if cutoff is not None and ts_naive < cutoff:
+            continue
+        resolved_pid = (
+            item.policy_id
+            if item.policy_id is not None
+            else active_policy_id
+        )
         db.add(
             Event(
                 device_id=device.device_id,
@@ -134,9 +181,25 @@ def ingest_event_batch(
                 event_type=item.event_type,
                 subject=item.subject,
                 duration_sec=item.duration_sec,
+                policy_id=resolved_pid,
                 timestamp=event_ts,
             )
         )
+        if item.event_type in SECURITY_ALERT_EVENT_TYPES and child_row:
+            record_audit_log(
+                db,
+                actor_id=child_row.parent_id,
+                actor_email=f"device:{device.device_id}",
+                action=f"TECHNICAL_ALERT_{item.event_type.upper()}",
+                target_child_id=device.child_id,
+                new_value=json.dumps(
+                    {"subject": item.subject, "policy_id": resolved_pid},
+                    ensure_ascii=False,
+                ),
+                ip_address="device-telemetry",
+            )
+        accepted += 1
+    batch.event_count = accepted
     device.last_heartbeat = now_utc
 
     try:
@@ -151,7 +214,7 @@ def ingest_event_batch(
         idempotency_key=payload.idempotency_key,
         device_id=device.device_id,
         child_id=device.child_id,
-        accepted_count=len(payload.events),
+        accepted_count=accepted,
         deduplicated=False,
     )
 
@@ -163,39 +226,69 @@ def get_child_events_summary(
         tuple[User | None, Device | None], Depends(get_current_actor)
     ],
     db: Annotated[Session, Depends(get_db)],
-    limit: Annotated[int, Query(ge=1, le=500)] = 50,
+    limit: Annotated[int, Query(ge=1, le=2000)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
     event_type: Annotated[str | None, Query(max_length=50)] = None,
+    start_date: Annotated[date | None, Query()] = None,
+    end_date: Annotated[date | None, Query()] = None,
+    tz_offset_minutes: Annotated[int, Query(ge=-720, le=840)] = (
+        settings.policy_offset_minutes
+    ),
+    activity_only: Annotated[bool, Query()] = False,
 ) -> ChildEventsSummaryResponse:
-    """Xem thống kê và nhật ký sự kiện NT2 của trẻ (cho phụ huynh/trẻ)."""
+    """Xem thống kê và nhật ký sự kiện NT2 của trẻ (hỗ trợ lọc ngày/trang)."""
     authorize_child_read_or_403(db, child_id, actor)
 
+    tz_delta = timedelta(minutes=tz_offset_minutes)
     base_query = db.query(Event).filter(Event.child_id == child_id)
+    if start_date is not None:
+        start_utc = (
+            datetime(start_date.year, start_date.month, start_date.day)
+            - tz_delta
+        )
+        base_query = base_query.filter(Event.timestamp >= start_utc)
+    if end_date is not None:
+        end_utc = (
+            datetime(end_date.year, end_date.month, end_date.day)
+            + timedelta(days=1)
+            - tz_delta
+        )
+        base_query = base_query.filter(Event.timestamp < end_utc)
+
+    period_query = base_query
+    if activity_only:
+        base_query = base_query.filter(
+            Event.event_type.in_(ACTIVITY_EVENT_TYPES)
+        )
     if event_type is not None:
         cleaned_type = event_type.strip().lower()
         base_query = base_query.filter(Event.event_type == cleaned_type)
-
     total_events = base_query.count()
     total_active_seconds = int(
-        db.query(func.coalesce(func.sum(Event.duration_sec), 0))
-        .filter(
-            Event.child_id == child_id,
-            Event.event_type.in_(ACTIVE_EVENT_TYPES),
+        period_query.with_entities(
+            func.coalesce(func.sum(Event.duration_sec), 0)
         )
+        .filter(Event.event_type.in_(ACTIVE_EVENT_TYPES))
         .scalar()
         or 0
     )
     blocked_attempts = (
-        db.query(Event)
-        .filter(
-            Event.child_id == child_id,
+        period_query.filter(
             Event.event_type.in_(
                 WEB_BLOCKED_EVENT_TYPES | APP_BLOCKED_EVENT_TYPES
             ),
         )
         .count()
     )
+    technical_alerts = (
+        period_query.filter(
+            Event.event_type.in_(SECURITY_ALERT_EVENT_TYPES),
+        )
+        .count()
+    )
     recent_events = (
         base_query.order_by(Event.timestamp.desc(), Event.id.desc())
+        .offset(offset)
         .limit(limit)
         .all()
     )
@@ -205,23 +298,34 @@ def get_child_events_summary(
         total_events=total_events,
         total_active_seconds=total_active_seconds,
         blocked_attempts=blocked_attempts,
+        technical_alerts=technical_alerts,
+        limit=limit,
+        offset=offset,
         events=[EventResponse.model_validate(ev) for ev in recent_events],
     )
 
 
-async def _notify_agents_purge_queue(
-    device_ids: list[str], *, delete_profile: bool = False
-) -> None:
-    """Đẩy tín hiệu PURGE_LOCAL_DATA để Agent xóa hàng đợi sự kiện cục bộ."""
-    scope = "all" if delete_profile else "queues_only"
+def _stage_purge(
+    db: Session, device_ids: list[str], *, delete_profile: bool = False
+) -> dict[str, dict[str, Any]]:
+    commands = {}
     for dev_id in device_ids:
+        params = {
+            "scope": "all" if delete_profile else "queues_only",
+            "command_id": f"cmd_purge_{uuid.uuid4().hex}",
+        }
+        if not delete_profile:
+            enqueue(db, dev_id, "PURGE_LOCAL_DATA", params)
+        commands[dev_id] = params
+    return commands
+
+
+async def _notify_agents_purge_queue(
+    commands: dict[str, dict[str, Any]]
+) -> None:
+    for dev_id, params in commands.items():
         await manager.send_emergency_command(
-            device_id=dev_id,
-            action="PURGE_LOCAL_DATA",
-            params={
-                "scope": scope,
-                "command_id": f"cmd_purge_{uuid.uuid4().hex[:10]}",
-            },
+            device_id=dev_id, action="PURGE_LOCAL_DATA", params=params
         )
 
 
@@ -247,7 +351,10 @@ async def erase_child_data(
         _delete_data_for_child_ids(db, [child.id])
     )
     if delete_profile:
+        mark_removed(db, active_dev_ids)
         db.delete(child)
+    else:
+        child.last_purged_at = utc_now()
 
     record_audit_log(
         db,
@@ -266,10 +373,9 @@ async def erase_child_data(
         ),
         ip_address=extract_client_ip(request),
     )
+    commands = _stage_purge(db, active_dev_ids, delete_profile=delete_profile)
     db.commit()
-    await _notify_agents_purge_queue(
-        active_dev_ids, delete_profile=delete_profile
-    )
+    await _notify_agents_purge_queue(commands)
     if delete_profile:
         for dev_id in active_dev_ids:
             await manager.close_device_sockets(dev_id)
@@ -312,6 +418,11 @@ async def erase_all_my_children_data(
     deleted_events, deleted_batches, deleted_requests = (
         _delete_data_for_child_ids(db, child_ids)
     )
+    if child_ids:
+        now_purge = utc_now()
+        db.query(Child).filter(Child.id.in_(child_ids)).update(
+            {Child.last_purged_at: now_purge}, synchronize_session=False
+        )
     record_audit_log(
         db,
         actor_id=current_user.id,
@@ -328,8 +439,9 @@ async def erase_all_my_children_data(
         ),
         ip_address=extract_client_ip(request),
     )
+    commands = _stage_purge(db, active_dev_ids)
     db.commit()
-    await _notify_agents_purge_queue(active_dev_ids, delete_profile=False)
+    await _notify_agents_purge_queue(commands)
     return EraseChildDataResponse(
         message="Đã xóa vĩnh viễn toàn bộ dữ liệu hoạt động của các con.",
         child_id=None,

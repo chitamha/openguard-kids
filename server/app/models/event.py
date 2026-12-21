@@ -6,8 +6,10 @@ ABSOLUTELY NO full URLs, NO window titles, NO keystrokes, NO screenshots.
 """
 
 from datetime import datetime
-from sqlalchemy import Integer, String, DateTime, ForeignKey
+
+from sqlalchemy import DateTime, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+
 from server.app.db.base import Base, utc_now
 
 
@@ -31,6 +33,9 @@ class Event(Base):
     subject: Mapped[str] = mapped_column(String(255), nullable=False)
     duration_sec: Mapped[int] = mapped_column(
         Integer, default=0, nullable=False
+    )
+    policy_id: Mapped[int | None] = mapped_column(
+        Integer, index=True, nullable=True
     )
     timestamp: Mapped[datetime] = mapped_column(
         DateTime, default=utc_now, index=True, nullable=False

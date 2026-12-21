@@ -6,8 +6,8 @@ Phân hệ: tests/unit/test_schedule_matrix.py (TV1 - Thức).
 from __future__ import annotations
 
 import base64
-from datetime import datetime
 import logging
+from datetime import datetime
 
 import pytest
 
@@ -246,23 +246,24 @@ def test_evaluate_policy_combines_schedule_and_quota() -> None:
     manager = WarningManager()
 
     # 20:55 (còn 300s tới giờ giới nghiêm) vs quota còn 1200s -> ưu tiên lịch
+    # Chỉ phát đúng ngưỡng 5 phút (không phát nhầm ngưỡng 10 phút đã qua - B1)
     now_curfew = datetime(2026, 11, 23, 20, 55, 0)
     ev_curfew = manager.evaluate_policy(
         schedule=schedule,
         quota_remaining_sec=1200.0,
         now_dt=now_curfew,
     )
-    assert [e.threshold_minutes for e in ev_curfew] == [10, 5]
+    assert [e.threshold_minutes for e in ev_curfew] == [5]
     assert "khung giờ cho phép" in ev_curfew[0].reason
 
-    # Lịch mở hoàn toàn, chỉ còn quota 60s -> cảnh báo theo hạn mức ngày
+    # Lịch mở hoàn toàn, chỉ còn quota 60s -> chỉ phát đúng ngưỡng 1 phút (B1)
     manager.reset()
     ev_quota = manager.evaluate_policy(
         schedule=ScheduleMatrix.allow_all(),
         quota_remaining_sec=60.0,
         now_dt=now_curfew,
     )
-    assert [e.threshold_minutes for e in ev_quota] == [10, 5, 1]
+    assert [e.threshold_minutes for e in ev_quota] == [1]
     assert "hạn mức ngày" in ev_quota[0].reason
 
     # Lịch mở hoàn toàn và không giới hạn quota -> trả về danh sách rỗng

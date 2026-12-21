@@ -132,7 +132,7 @@ def test_demo_seed_rerun_and_dashboard_data(
         assert login.status_code == 200
         headers = {"Authorization": "Bearer " + login.json()["access_token"]}
 
-        def get(path: str) -> Any:
+        def get(path: str, headers: dict[str, str] = headers) -> Any:
             response = client.get("/api/v1/" + path, headers=headers)
             assert response.status_code == 200
             return response.json()

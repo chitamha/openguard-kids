@@ -7,6 +7,7 @@ executed in < 5 seconds.
 
 import contextlib
 import json
+import logging
 import time
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -36,8 +37,10 @@ from server.app.core.security import (
 from server.app.db.session import get_db
 from server.app.models.child import Child
 from server.app.models.device import Device
+from server.app.models.pending_command import acknowledge, enqueue
 from server.app.schemas.auth import USER_ROLE_ADMIN
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 SUPPORTED_ACTIONS = {
@@ -220,6 +223,7 @@ class ConnectionManager:
                     await ws.send_text(serialized)
                     delivered_count += 1
                 except Exception:
+                    logger.debug("WebSocket send failed", exc_info=True)
                     dead_sockets.append(ws)
             for ws in dead_sockets:
                 self.disconnect_agent(ws, device_id)
@@ -254,6 +258,7 @@ class ConnectionManager:
             try:
                 await ws.send_text(serialized)
             except Exception:
+                logger.debug("WebSocket send failed", exc_info=True)
                 dead_dashboards.append((ws, owner_uid))
         for ws, owner_uid in dead_dashboards:
             self.disconnect_dashboard(ws, owner_uid)
@@ -300,6 +305,7 @@ class ConnectionManager:
                 await ws.send_text(serialized)
                 delivered += 1
             except Exception:
+                logger.debug("WebSocket send failed", exc_info=True)
                 dead_sockets.append(ws)
         for ws in dead_sockets:
             self.disconnect_agent(ws, device_id)
@@ -548,9 +554,13 @@ async def websocket_endpoint(
                     )
                     continue
 
+                enqueue(db, target_device, action, params)
+                db.commit()
                 res = await manager.send_emergency_command(
                     target_device, action, params
                 )
+                if action != "SYNC_POLICY":
+                    res["queued"] = res["status"] == "AGENT_OFFLINE"
                 audit_payload = {
                     "device_id": target_device,
                     "status": res["status"],
@@ -632,6 +642,14 @@ async def websocket_endpoint(
                         )
                     )
                 elif msg_type == "ACK":
+                    cid = msg.get("command_id")
+                    is_done = (
+                        msg.get("status") == "EXECUTED"
+                        and isinstance(cid, str)
+                    )
+                    if is_done:
+                        acknowledge(db, approved_device_id, [str(cid)])
+                        db.commit()
                     await manager.send_to_parent_dashboards(
                         owner_parent_id,
                         {

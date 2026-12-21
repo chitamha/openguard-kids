@@ -450,7 +450,7 @@
 
     function updateQuotaProgress(report, policy) {
         const usedMin = Number(report.total_active_minutes || 0);
-        const dayOfWeek = new Date().getDay();
+        const dayOfWeek = window.OGKCommon.policyClock().getUTCDay();
         const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
         const activeLimit = isWeekend
             ? Number(report.weekend_limit_minutes || 180)
@@ -491,10 +491,11 @@
         if (!currentChildId) {
             return;
         }
+        const tzOffset = encodeURIComponent(String(window.OGKCommon.policyOffset));
         const [repRes, polRes, evRes, reqRes, audRes, catRes] = await Promise.all([
-            apiFetch('/api/v1/reports/children/' + encodeURIComponent(currentChildId) + '?period=' + currentPeriod),
+            apiFetch('/api/v1/reports/children/' + encodeURIComponent(currentChildId) + '?period=' + currentPeriod + '&tz_offset_minutes=' + tzOffset),
             apiFetch('/api/v1/policy/' + encodeURIComponent(currentChildId)),
-            apiFetch('/api/v1/events/children/' + encodeURIComponent(currentChildId) + '?limit=15'),
+            apiFetch('/api/v1/events/children/' + encodeURIComponent(currentChildId) + '?limit=15&activity_only=true'),
             apiFetch('/api/v1/requests?child_id=' + encodeURIComponent(currentChildId) + '&limit=10'),
             apiFetch('/api/v1/audit?child_id=' + encodeURIComponent(currentChildId) + '&limit=10'),
             apiFetch('/api/v1/domains/categories?child_id=' + encodeURIComponent(currentChildId))

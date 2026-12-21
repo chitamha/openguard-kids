@@ -17,7 +17,9 @@ import ctypes
 import importlib
 import json
 import logging
-from typing import Any, Callable, Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
 
 import psutil
 
@@ -34,6 +36,93 @@ from agent.ipc.pipe_server import (
 logger = logging.getLogger("OGK-PipeClient")
 
 ERROR_PIPE_BUSY: int = 231
+
+
+def interactive_desktop(
+    *,
+    windll: Any | None = None,
+    wts_module: Any | None = None,
+) -> bool:
+    """Only the unlocked, active Windows session may accrue usage."""
+    dll = getattr(ctypes, "windll", None) if windll is None else windll
+    if dll is None:
+        return False
+    try:
+        wts = (
+            importlib.import_module("win32ts")
+            if wts_module is None
+            else wts_module
+        )
+        state = wts.WTSQuerySessionInformation(
+            wts.WTS_CURRENT_SERVER_HANDLE,
+            wts.WTS_CURRENT_SESSION,
+            wts.WTSConnectState,
+        )
+        if state != wts.WTSActive:
+            return False
+    except (ImportError, OSError):
+        return False
+
+    user = dll.user32
+    user.OpenInputDesktop.restype = ctypes.c_void_p
+    handle = user.OpenInputDesktop(0, False, 0x0001)  # DESKTOP_READOBJECTS
+    if not handle:
+        return False
+    desktop = ctypes.c_void_p(handle)
+    try:
+        name = ctypes.create_unicode_buffer(256)
+        size = ctypes.c_ulong()
+        ok = bool(
+            user.GetUserObjectInformationW(
+                desktop, 2, name, ctypes.sizeof(name), ctypes.byref(size)
+            )
+        )
+        return ok and name.value.casefold() == "default"
+    finally:
+        user.CloseDesktop(desktop)
+
+
+def session_not_confirmed_locked(wts: Any = None) -> bool:
+    """Windows 10/11 x64 WTSINFOEX_LEVEL1.SessionFlags must confirm lock.
+
+    A missing desktop handle (e.g. UAC secure desktop) is insufficient.
+    Read only the prefix of WTSINFOEXW, never the user names or timestamps.
+    """
+    if wts is None:
+        wts = ctypes.windll.wtsapi32
+    buffer = ctypes.c_void_p()
+    size = ctypes.c_uint32()
+    if not wts.WTSQuerySessionInformationW(
+        0, -1, 25, ctypes.byref(buffer), ctypes.byref(size)
+    ):
+        return True
+    try:
+        # DWORD Level, x64 alignment, SessionId, SessionState, SessionFlags.
+        if size.value < 20 or not buffer.value:
+            return True
+        fields = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_uint32))
+        return fields[0] != 1 or fields[4] != 0
+    finally:
+        wts.WTSFreeMemory(buffer)
+
+
+def confirmed_lock(
+    *,
+    lock_fn: Callable[[], bool] = lock_workstation,
+    active_fn: Callable[[], bool] = session_not_confirmed_locked,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    polls: int = 20,
+) -> bool:
+    """LockWorkStation is asynchronous. Wait for the desktop transition."""
+    if not active_fn():
+        return True
+    if not lock_fn():
+        return False
+    for _ in range(polls):
+        sleep_fn(0.05)
+        if not active_fn():
+            return True
+    return False
 
 
 def foreground_executable() -> str:
@@ -162,9 +251,9 @@ class NamedPipeClient:
             else self._send_via_win32(raw_req)
         )
         parsed = json.loads(raw_resp.decode("utf-8"))
-        if not isinstance(parsed, dict):
-            raise ValueError("IPC response must be a JSON object.")
-        return parsed
+        if isinstance(parsed, dict):
+            return parsed
+        raise ValueError("IPC response must be a JSON object.")
 
     def ping(self) -> bool:
         """Kiểm tra kênh IPC Named Pipe còn sống hay không."""
@@ -182,14 +271,20 @@ class NamedPipeClient:
         self,
         idle_seconds: float,
         *,
+        visible: bool | None = None,
+        interactive: bool = True,
         executed_locks: Sequence[Mapping[str, Any]] = (),
     ) -> dict[str, Any]:
         """Đồng bộ thời gian idle, ACK lệnh khóa và nhận cảnh báo UI."""
+        app_name = foreground_executable() if interactive else ""
         return self.send_request(
             {
                 "action": "SYNC_USER_STATE",
                 "idle_seconds": float(idle_seconds),
-                "foreground_app": foreground_executable(),
+                "foreground_app": app_name,
+                "tray_visible": visible,
+                "interactive": interactive,
+                "session_locked": not interactive,
                 "executed_locks": [dict(item) for item in executed_locks],
             }
         )
@@ -231,13 +326,22 @@ class UserSessionAgentBridge:
         client: NamedPipeClient,
         *,
         idle_provider: Callable[[], float] = get_idle_seconds,
-        lock_fn: Callable[[], bool] = lock_workstation,
+        lock_fn: Callable[[], bool] = confirmed_lock,
+        visibility: Callable[[], bool | None] | None = None,
+        desktop_active: Callable[[], bool] | None = None,
         on_notification: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         """Khởi tạo cầu nối User Session với client Named Pipe và Win32."""
         self._client = client
         self._idle_provider = idle_provider
         self._lock_fn = lock_fn
+        self._visibility = visibility
+        if desktop_active is not None:
+            self._desktop_active = desktop_active
+        elif idle_provider is get_idle_seconds:
+            self._desktop_active = interactive_desktop
+        else:
+            self._desktop_active = lambda: True
         self._on_notification = on_notification
         self._pending_lock_acks: list[dict[str, Any]] = []
 
@@ -263,8 +367,13 @@ class UserSessionAgentBridge:
         acks_to_send = list(self._pending_lock_acks)
 
         # Chỉ xóa ACK sau khi sync_user_state() truyền thành công qua Pipe
+        visible = None if self._visibility is None else self._visibility()
+        is_active = bool((visible is not False) and self._desktop_active())
         resp = self._client.sync_user_state(
-            idle_sec, executed_locks=acks_to_send
+            idle_sec,
+            visible=visible,
+            interactive=is_active,
+            executed_locks=acks_to_send,
         )
         del self._pending_lock_acks[: len(acks_to_send)]
 

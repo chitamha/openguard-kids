@@ -193,12 +193,7 @@
     const APP_EVENT_TYPES = new Set(['app_usage', 'app_active', 'app_start', 'app_stop']);
     const ACTIVE_EVENT_TYPES = new Set(['app_usage', 'app_active', 'app_stop', 'web_usage', 'domain_query', 'device_usage']);
 
-    function localDay(date = new Date()) {
-        if (Number.isNaN(date.getTime())) return '';
-        const month = String(date.getMonth() + 1).padStart(2, '0');
-        const day = String(date.getDate()).padStart(2, '0');
-        return date.getFullYear() + '-' + month + '-' + day;
-    }
+    const localDay = window.OGKCommon.policyDay;
 
     function shiftIso(isoDate, delta) {
         const d = new Date((isoDate || localDay()) + 'T00:00:00Z');
@@ -236,7 +231,7 @@
         return el;
     }
 
-    function populateDayOptions(startDate, endDate, eventsInSpan) {
+    function populateDayOptions(startDate, endDate, counts) {
         const prev = daySelect.value;
         const dates = [];
         let cursor = endDate;
@@ -244,20 +239,21 @@
             dates.push(cursor);
             cursor = shiftIso(cursor, -1);
         }
+        // Keep the recent empty days and every older day with activity.
+        const older = [...counts.keys()].filter(day => day <= cursor);
+        dates.push(...older.sort().reverse());
         daySelect.textContent = '';
         dates.forEach((d) => {
             const opt = document.createElement('option');
             opt.value = d;
-            const cnt = eventsInSpan.filter((e) => localDay(parseUtcDate(e.timestamp)) === d).length;
+            const cnt = counts.get(d) || 0;
             opt.textContent = d + ' (' + cnt + ' sự kiện)';
             daySelect.appendChild(opt);
         });
         if (prev && dates.includes(prev)) {
             daySelect.value = prev;
         } else {
-            const withEvents = dates.find((d) =>
-                eventsInSpan.some((e) => localDay(parseUtcDate(e.timestamp)) === d)
-            );
+            const withEvents = dates.find(d => counts.has(d));
             daySelect.value = withEvents || endDate;
         }
     }
@@ -299,12 +295,12 @@
         const SECONDS_PER_DAY = 86400;
         const activeIntervals = [];
 
-        dayEvents.forEach((ev) => {
+        window.OGKCommon.groupTimelineQueries(dayEvents).forEach((ev) => {
             const dt = parseUtcDate(ev.timestamp);
             if (Number.isNaN(dt.getTime())) {
                 return;
             }
-            const startSec = dt.getHours() * 3600 + dt.getMinutes() * 60 + dt.getSeconds();
+            const startSec = window.OGKCommon.policyClock(dt).getUTCHours() * 3600 + dt.getUTCMinutes() * 60 + dt.getUTCSeconds();
             const durSec = Math.max(60, Number(ev.duration_sec) || 120);
             const leftPct = (startSec / SECONDS_PER_DAY) * 100;
             const widthPct = (durSec / SECONDS_PER_DAY) * 100;
@@ -315,8 +311,8 @@
             const catKey = classifySubject(displaySubj, cachedDomainCatMap, isAlert);
             const catMeta = CATEGORY_META[catKey] || CATEGORY_META.uncategorized;
 
-            if (ACTIVE_EVENT_TYPES.has(etype)) {
-                activeIntervals.push([startSec, Math.min(SECONDS_PER_DAY, startSec + Math.max(120, Number(ev.duration_sec) || 180))]);
+            if (ACTIVE_EVENT_TYPES.has(etype) && ev.duration_sec > 0) {
+                activeIntervals.push([startSec, Math.min(SECONDS_PER_DAY, startSec + Number(ev.duration_sec))]);
             }
 
             if (APP_EVENT_TYPES.has(etype)) {
@@ -331,10 +327,11 @@
                     })
                 );
             } else if (isWeb && !isAlert) {
+                const count = ev.queryCount > 1 ? ' ×' + ev.queryCount : '';
                 laneDomains.appendChild(
-                    createBlockEl(leftPct, widthPct, catMeta.soft, catMeta.ink, displaySubj, () => {
+                    createBlockEl(leftPct, widthPct, catMeta.soft, catMeta.ink, displaySubj + count, () => {
                         showBlockDetail(
-                            'Tên miền cấp hai: ' + displaySubj,
+                            'Tên miền cấp hai: ' + displaySubj + count,
                             'Thời điểm: ' + formatTimestamp(ev.timestamp) + ' · Loại: ' + etype,
                             catMeta.label,
                             'cat-badge-' + catKey
@@ -363,7 +360,7 @@
             if (Number.isNaN(dt.getTime())) {
                 return;
             }
-            const startSec = dt.getHours() * 3600 + dt.getMinutes() * 60 + dt.getSeconds();
+            const startSec = window.OGKCommon.policyClock(dt).getUTCHours() * 3600 + dt.getUTCMinutes() * 60 + dt.getUTCSeconds();
             const leftPct = (startSec / SECONDS_PER_DAY) * 100;
             const title = reqItem.request_type === 'more_time'
                 ? 'unlock_request (+' + reqItem.requested_minutes + 'p)'
@@ -384,7 +381,7 @@
         activeIntervals.sort((a, b) => a[0] - b[0]);
         const merged = [];
         activeIntervals.forEach((iv) => {
-            if (!merged.length || iv[0] > merged[merged.length - 1][1] + 180) {
+            if (!merged.length || iv[0] > merged[merged.length - 1][1]) {
                 merged.push([iv[0], iv[1]]);
             } else {
                 merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], iv[1]);
@@ -421,42 +418,49 @@
         });
     }
 
+    let timelineLoadId = 0;
     async function loadTimelineData() {
+        const loadId = ++timelineLoadId;
         const childId = childSelect.value;
         if (!childId) {
             return;
         }
-        // TODO: Backend API /api/v1/events/children/{id} có thể hỗ trợ start_date/end_date để tải timeline dài ngày chính xác hơn giới hạn 500 bản ghi.
-        const [evRes, reqRes, domRes] = await Promise.all([
-            apiFetch('/api/v1/events/children/' + encodeURIComponent(childId) + '?limit=500'),
-            apiFetch('/api/v1/requests?child_id=' + encodeURIComponent(childId) + '&limit=100'),
-            apiFetch('/api/v1/domains?child_id=' + encodeURIComponent(childId) + '&limit=500')
-        ]);
-
-        if (!evRes.ok) {
-            showToast('Không thể tải sự kiện dòng thời gian.', 'error');
-            return;
-        }
-        const evData = await evRes.json();
-        cachedEvents = Array.isArray(evData.events) ? evData.events : [];
-        const reqData = reqRes.ok ? await reqRes.json() : { items: [] };
-        cachedRequests = Array.isArray(reqData.items) ? reqData.items : [];
-
-        cachedDomainCatMap = new Map();
-        if (domRes.ok) {
-            const rules = await domRes.json();
-            (Array.isArray(rules) ? rules : []).forEach((r) => {
-                cachedDomainCatMap.set(String(r.domain || '').toLowerCase(), r.category);
-            });
-        }
-
         const startD = startInput.value || shiftIso(localDay(), -6);
         const endD = endInput.value || localDay();
-        const inSpan = cachedEvents.filter((ev) => {
-            const d = localDay(parseUtcDate(ev.timestamp));
-            return d >= startD && d <= endD;
+        const tzOffset = String(window.OGKCommon.policyOffset);
+        const pageSize = 1000;
+        const evBase = '/api/v1/events/children/' + encodeURIComponent(childId)
+            + '?activity_only=true&start_date=' + encodeURIComponent(startD)
+            + '&end_date=' + encodeURIComponent(endD)
+            + '&tz_offset_minutes=' + encodeURIComponent(tzOffset)
+            + '&limit=' + pageSize;
+        let evData, reqData, domRes;
+        try {
+            [evData, reqData, domRes] = await Promise.all([
+                window.OGKCommon.fetchEventPages(evBase, () => loadId === timelineLoadId),
+                window.OGKCommon.fetchRequestPages(
+                    '/api/v1/requests?child_id=' + encodeURIComponent(childId) + '&limit=200',
+                    () => loadId === timelineLoadId
+                ),
+                apiFetch('/api/v1/domains?child_id=' + encodeURIComponent(childId) + '&limit=500')
+            ]);
+        } catch (err) {
+            if (loadId === timelineLoadId) showToast(err.message, 'error');
+            return;
+        }
+        if (!evData || !reqData) return;
+        const allEvents = evData.events;
+        const rules = domRes.ok ? await domRes.json() : [];
+        if (loadId !== timelineLoadId) return;
+        cachedEvents = allEvents;
+        cachedRequests = Array.isArray(reqData.items) ? reqData.items : [];
+        cachedDomainCatMap = new Map();
+        (Array.isArray(rules) ? rules : []).forEach((r) => {
+            cachedDomainCatMap.set(String(r.domain || '').toLowerCase(), r.category);
         });
-        populateDayOptions(startD, endD, inSpan);
+
+        const counts = window.OGKCommon.timelineDayCounts(startD, endD, cachedEvents, cachedRequests);
+        populateDayOptions(startD, endD, counts);
         renderSwimlanes();
         lastUpdatedEpoch = Date.now();
         updateLastUpdatedCounter();

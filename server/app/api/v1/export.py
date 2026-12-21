@@ -18,8 +18,9 @@ import io
 import json
 import os
 import unicodedata
+from collections.abc import Sequence
 from datetime import date
-from typing import Annotated, Any, Literal, Sequence
+from typing import Annotated, Any, Literal
 from xml.sax.saxutils import escape as xml_escape
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -43,6 +44,7 @@ from server.app.api.v1.auth import (
     record_audit_log,
 )
 from server.app.api.v1.reports import build_child_report
+from server.app.core.config import settings
 from server.app.core.security import extract_client_ip
 from server.app.db.session import get_db
 from server.app.models.user import User
@@ -310,8 +312,10 @@ def render_report_pdf(
         ],
         [
             _txt("Tổng lượt bị chặn (Web / Ứng dụng)"),
-            f"{report.total_blocked} "
-            f"({report.web_blocked_count} / {report.app_blocked_count})",
+            (
+                f"{report.total_blocked} "
+                f"({report.web_blocked_count} / {report.app_blocked_count})"
+            ),
         ],
         [_txt("Tổng bản ghi sự kiện NT2"), str(report.total_events)],
     ]
@@ -441,11 +445,19 @@ def export_child_report_csv(
     period: Annotated[Literal["day", "week"], Query()] = "week",
     target_date: Annotated[date | None, Query()] = None,
     days: Annotated[int | None, Query(ge=1, le=90)] = None,
+    tz_offset_minutes: Annotated[int, Query(ge=-720, le=840)] = (
+        settings.policy_offset_minutes
+    ),
 ) -> Response:
     """Xuất báo cáo hoạt động của trẻ ra tệp CSV (UTF-8 BOM)."""
     child = get_owned_child_or_403(db, child_id, current_user.id)
     report = build_child_report(
-        db, child, period=period, target_date=target_date, days=days
+        db,
+        child,
+        period=period,
+        target_date=target_date,
+        days=days,
+        tz_offset_minutes=tz_offset_minutes,
     )
     payload = render_report_csv(report)
     record_audit_log(
@@ -487,11 +499,19 @@ def export_child_report_pdf(
     period: Annotated[Literal["day", "week"], Query()] = "week",
     target_date: Annotated[date | None, Query()] = None,
     days: Annotated[int | None, Query(ge=1, le=90)] = None,
+    tz_offset_minutes: Annotated[int, Query(ge=-720, le=840)] = (
+        settings.policy_offset_minutes
+    ),
 ) -> Response:
     """Xuất báo cáo hoạt động của trẻ ra tệp PDF (ReportLab)."""
     child = get_owned_child_or_403(db, child_id, current_user.id)
     report = build_child_report(
-        db, child, period=period, target_date=target_date, days=days
+        db,
+        child,
+        period=period,
+        target_date=target_date,
+        days=days,
+        tz_offset_minutes=tz_offset_minutes,
     )
     payload = render_report_pdf(report)
     record_audit_log(

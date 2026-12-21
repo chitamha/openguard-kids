@@ -21,7 +21,7 @@
                     <button type="button" class="seg-btn active" data-days="" data-period="week">7 ngày</button>
                     <button type="button" class="seg-btn" data-days="30" data-period="week">30 ngày</button>
                 </div>
-                <input id="report-date-input" type="date" class="select-input date-input" aria-label="Ngày mốc UTC">
+                <input id="report-date-input" type="date" class="select-input date-input" aria-label="Ngày mốc theo múi giờ chính sách">
                 <button type="button" id="btn-refresh-report" class="btn btn-outline btn-sm">Làm mới</button>
                 <button type="button" id="btn-export-csv" class="btn btn-primary-soft btn-sm">Xuất CSV</button>
                 <button type="button" id="btn-export-pdf" class="btn btn-primary btn-sm">Xuất PDF</button>
@@ -67,7 +67,7 @@
                 <div class="card-header">
                     <div>
                         <h3>Thời lượng sử dụng &amp; Lượt chặn theo ngày</h3>
-                        <small class="muted">Đường nét đứt thể hiện hạn mức ngày thường (UTC).</small>
+                        <small class="muted">Đường nét đứt thể hiện hạn mức ngày thường (giờ chính sách).</small>
                     </div>
                 </div>
                 <div class="chart-stage chart-stage-tall">
@@ -206,9 +206,12 @@
     let currentDays = '';
     let reportReqSeq = 0;
 
+    const localIsoDate = window.OGKCommon.policyDay;
+
     function buildQueryString() {
         const params = new URLSearchParams();
         params.set('period', currentPeriod);
+        params.set('tz_offset_minutes', String(window.OGKCommon.policyOffset));
         if (currentDays) {
             params.set('days', currentDays);
         }
@@ -355,6 +358,9 @@
     }
 
     async function bootstrap() {
+        if (!dateInput.value) {
+            dateInput.value = localIsoDate();
+        }
         const meRes = await apiFetch('/api/v1/auth/me');
         if (!meRes.ok) {
             return;

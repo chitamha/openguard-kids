@@ -28,13 +28,18 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r server/requirements.txt
 ```
 
-Khởi động Server để thử nghiệm trên chính máy này. Các biến dưới đây chỉ có hiệu lực trong cửa sổ PowerShell hiện tại. Khóa ngẫu nhiên mới sẽ làm các phiên đăng nhập cũ hết hiệu lực.
+Khởi động Server để thử nghiệm trên chính máy này. Khi cài mới, tạo khóa **một lần** trong tệp `.env` ở thư mục gốc. Với cơ sở dữ liệu đã có, giữ đúng khóa đã ký chính sách. Đổi khóa khi khởi động lại sẽ khiến SafeSearch và các trang chính sách báo lỗi chữ ký. Biến môi trường trong PowerShell được ưu tiên hơn `.env`.
 
 ```powershell
 $env:OGK_HOST = "127.0.0.1"
 $env:OGK_PORT = "8000"
 $env:OGK_COOKIE_SECURE = "false"
-$env:OGK_SECRET_KEY = .\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))"
+if (-not (Test-Path .env) -and -not $env:OGK_SECRET_KEY) {
+    if ((Test-Path server/data/openguard.db) -or $env:OGK_DB_PATH) {
+        throw "Hãy khôi phục OGK_SECRET_KEY gốc trước khi mở dữ liệu có sẵn."
+    }
+    .\.venv\Scripts\python.exe -c "import secrets; open('.env','x').write('OGK_SECRET_KEY='+secrets.token_hex(32)+'\n')"
+}
 .\.venv\Scripts\python.exe -m server.app.main
 ```
 
@@ -83,6 +88,8 @@ Chỉ thực hiện trên máy được phép quản lý. Trình cài đặt t�
    .\agent\installer\install_service.bat $serverUrl
    sc.exe query OpenGuardKidsAgent
    ```
+
+Trình cài đặt đăng ký Tray tự chạy khi đăng nhập và yêu cầu mở Tray ngay trong phiên hiện tại. Kiểm tra biểu tượng trước khi thử lọc mạng. Service chỉ chuyển DNS sang proxy khi Tray đã hiển thị và proxy đã sẵn sàng. Nếu không thể mở Tray, hãy khởi động lại Windows và đăng nhập bằng tài khoản của trẻ. Khi Service dừng, các card đang dùng DNS loopback được trả về DNS tự động. Nếu dùng DNS tĩnh, hãy lưu lại cấu hình trước khi cài.
 
 Kiểm tra dịch vụ ở trạng thái `RUNNING` và thiết bị xuất hiện trong **Cài đặt → Thiết bị đã ghép**. Nếu PIN hết hạn, tạo mã mới cho cùng hồ sơ và thực hiện lại bước ghép.
 

@@ -14,9 +14,11 @@ from __future__ import annotations
 import base64
 import json
 import os
-from pathlib import Path
+import runpy
 import socket
+import sys
 import threading
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -49,8 +51,10 @@ from agent.core.config import (
 )
 from agent.service import (
     AgentServiceCoordinator,
-    main as service_main,
     resolve_tls_config_for_agent,
+)
+from agent.service import (
+    main as service_main,
 )
 from server.app.core.config import Settings as ServerSettings
 from server.app.core.tls import (
@@ -327,11 +331,13 @@ def test_tls_pinning_from_agent_config_live_https_and_cli(
                 tls_pin_mode="strict_peer",
             )
             bad_ctx = build_ssl_context(resolve_tls_config_for_agent(bad_cfg))
-            with pytest.raises(CertificatePinningError):
-                with socket.create_connection(
+            with (
+                pytest.raises(CertificatePinningError),
+                socket.create_connection(
                     ("127.0.0.1", port), timeout=2.0
-                ) as raw_tcp:
-                    bad_ctx.wrap_socket(raw_tcp, server_hostname="localhost")
+                ) as raw_tcp,
+            ):
+                bad_ctx.wrap_socket(raw_tcp, server_hostname="localhost")
 
             # CLI --configure-url lưu kèm --spki-pin, --ca-bundle,
             # --recovery-code và luôn gọi apply_directory_acl
@@ -518,6 +524,7 @@ def test_step1b_dpapi_last_error_acl_public_disk_ws_pin_and_app_cooldown(
     import base64
     import ctypes
     import json
+
     from agent.core import config as config_mod
     from agent.enforcers.app_blocker import AppBlocker, ViolationRecord
     from agent.storage.acl_manager import AclResult
@@ -799,3 +806,20 @@ def test_step1b_dpapi_last_error_acl_public_disk_ws_pin_and_app_cooldown(
     mono_box["now"] = 140.0
     assert cd_coord._collect_app_violations() == 1
     assert len(cd_coord.pipe_server._notifications) == 2
+
+
+@pytest.mark.parametrize(
+    "entry", ["service.py", "tray_app.py", "installer/uninstall_auth.py"]
+)
+def test_agent_entrypoint_from_other_directory(
+    entry: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(__file__).resolve().parents[2]
+    monkeypatch.chdir(tmp_path)
+    paths = [p for p in sys.path if Path(p).resolve() != root]
+    monkeypatch.setattr(sys, "path", paths)
+    script = str(root / "agent" / entry)
+    runpy.run_path(script)
+    assert sys.path[0] == str(root)
+    runpy.run_path(script)
+    assert sys.path.count(str(root)) == 1

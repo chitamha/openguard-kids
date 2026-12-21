@@ -32,6 +32,7 @@ from server.app.api.v1.auth import (
     record_audit_log,
 )
 from server.app.api.v1.policy import (
+    _parse_app_rules,
     _policy_snapshot,
     _verify_and_build_policy_response,
     create_signed_policy_row,
@@ -65,7 +66,7 @@ from server.app.schemas.domain import (
     resolve_access_mode_and_flags,
 )
 
-__all__ = ["DEFAULT_SEED_FILE", "seed_domains_from_file", "router"]
+__all__ = ["DEFAULT_SEED_FILE", "router", "seed_domains_from_file"]
 
 router = APIRouter(prefix="/domains", tags=["Domain Categories & NT6"])
 
@@ -149,7 +150,11 @@ def _apply_scope_filter(
 
 
 def _get_rule_or_404(
-    db: Session, rule_id: int, current_user: User
+    db: Session,
+    rule_id: int,
+    current_user: User,
+    *,
+    for_write: bool = False,
 ) -> DomainRule:
     rule = db.query(DomainRule).filter(DomainRule.id == rule_id).first()
     if rule is None:
@@ -181,7 +186,9 @@ def _get_rule_or_404(
     if owner_parent_id is None and rule.child_id is not None:
         child = db.query(Child).filter(Child.id == rule.child_id).first()
         owner_parent_id = child.parent_id if child is not None else None
-    if owner_parent_id is not None and owner_parent_id != current_user.id:
+    if (for_write and owner_parent_id is None) or (
+        owner_parent_id is not None and owner_parent_id != current_user.id
+    ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={
@@ -236,6 +243,8 @@ async def _bump_policies_and_dispatch_sync(
             weekend_limit_minutes=current.weekend_limit_minutes,
             schedule_matrix=current.schedule_matrix,
             blocked_app_hashes=snapshot["blocked_app_hashes"],
+            app_control_mode=current.app_control_mode,
+            app_rules=_parse_app_rules(current.app_rules),
             safesearch_enforced=current.safesearch_enforced,
         )
         bumped.append((child.id, new_policy))
@@ -491,7 +500,7 @@ async def update_domain_rule(
     db: Annotated[Session, Depends(get_db)],
 ) -> DomainRuleResponse:
     """Cập nhật luật tên miền; bảo vệ bất biến 7 miền NT6."""
-    rule = _get_rule_or_404(db, rule_id, current_user)
+    rule = _get_rule_or_404(db, rule_id, current_user, for_write=True)
     new_domain = rule.domain if payload.domain is None else payload.domain
     new_category = (
         rule.category if payload.category is None else payload.category
@@ -633,7 +642,7 @@ async def delete_domain_rule(
     db: Annotated[Session, Depends(get_db)],
 ) -> dict[str, Any]:
     """Xóa một luật tên miền; cấm xóa 7 miền Whitelist tối thượng NT6."""
-    rule = _get_rule_or_404(db, rule_id, current_user)
+    rule = _get_rule_or_404(db, rule_id, current_user, for_write=True)
     if is_protected_nt6_domain(rule.domain):
         _raise_nt6_protected(
             rule.domain,

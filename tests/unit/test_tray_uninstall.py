@@ -11,22 +11,22 @@ Kiểm thử toàn diện cho [Bước 2b] (18/12/2026 — TV1 Thức):
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
 import json
 import os
-from pathlib import Path
 import socket
 import threading
-from typing import Any
 import uuid
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, Self
 
-from fastapi.testclient import TestClient
 import pytest
 import requests
+import uvicorn
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy import event as sa_event
 from sqlalchemy.orm import Session, sessionmaker
-import uvicorn
 
 from agent.comm.tls_pinning import TlsPinningConfig
 from agent.core.config import (
@@ -49,8 +49,10 @@ from agent.tray_app import (
     TrayAppController,
     build_child_dashboard_url,
     configure_user_autostart,
-    main as tray_main,
     resolve_tray_python_executable,
+)
+from agent.tray_app import (
+    main as tray_main,
 )
 from agent.ui import (
     COLOR_LOCKED,
@@ -691,10 +693,10 @@ def test_tray_icon_failsafe_and_controller(
     active_hive = {"name": ""}
 
     class _FakeKey:
-        def __enter__(self) -> "_FakeKey":
+        def __enter__(self) -> Self:
             return self
 
-        def __exit__(self, *_a: Any) -> None:
+        def __exit__(self, *_a: object) -> None:
             pass
 
     class _FakeWinreg:
@@ -1681,10 +1683,10 @@ def test_e2e_child_request_ws_response_and_safe_uninstall(
 
             # _read_machine_env & _verify_corrupted_device_ownership branches
             class _FakeRegKey:
-                def __enter__(self) -> "_FakeRegKey":
+                def __enter__(self) -> Self:
                     return self
 
-                def __exit__(self, *_a: Any) -> None:
+                def __exit__(self, *_a: object) -> None:
                     pass
 
             class _FakeUninstallWinreg:

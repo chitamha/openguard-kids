@@ -14,17 +14,18 @@ Tiêu chí nghiệm thu:
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 import contextlib
 import json
-from pathlib import Path
 import socket
 import threading
+from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 from dnslib import QTYPE, RCODE, RR, A, DNSRecord
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event as sa_event
+from sqlalchemy import create_engine
+from sqlalchemy import event as sa_event
 from sqlalchemy.orm import Session, sessionmaker
 
 from agent.comm.heartbeat import HeartbeatClient
@@ -58,7 +59,7 @@ def _mock_upstream_dns() -> Iterator[int]:
             while not stop_evt.is_set():
                 try:
                     data, addr = sock.recvfrom(4096)
-                except socket.timeout:
+                except TimeoutError:
                     continue
                 req = DNSRecord.parse(data)
                 reply = req.reply()

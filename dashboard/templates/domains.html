@@ -133,17 +133,25 @@
         </div>
     </section>
 
-    <!-- Quản lý Ứng dụng cấm bằng SHA-256 (Policy blocked_app_hashes) -->
+    <!-- Quản lý Ứng dụng (Chế độ Chặn / Chỉ cho phép + Tên tiến trình + SHA-256) -->
     <section id="app-hash-section" class="card">
         <div class="card-header">
-            <h3>Chặn Ứng dụng (SHA-256)</h3>
-            <span id="app-hash-count-pill" class="pill pill-neutral tabular-nums">0 mã</span>
+            <h3>Kiểm soát Ứng dụng (Tên tiến trình &amp; SHA-256)</h3>
+            <span id="app-hash-count-pill" class="pill pill-neutral tabular-nums">0 luật</span>
         </div>
 
         <form id="app-hash-form" class="inline-form" style="margin-top: 0;">
-            <input id="input-app-hash" type="text" maxlength="64" placeholder="Nhập mã SHA-256 (64 ký tự hex)">
-            <input id="input-app-hash-note" type="text" maxlength="100" placeholder="Ghi chú tên app (vd: game_launcher.exe)">
-            <button type="submit" id="btn-add-app-hash" class="btn btn-primary btn-sm">+ Thêm mã chặn</button>
+            <select id="select-app-control-mode" class="select-input" aria-label="Chế độ kiểm soát ứng dụng">
+                <option value="blocklist">Danh sách chặn (Blocklist)</option>
+                <option value="allowlist">Chỉ cho phép (Allowlist)</option>
+            </select>
+            <select id="select-app-rule-mode" class="select-input" aria-label="Loại luật ứng dụng">
+                <option value="block">Chặn</option>
+                <option value="allow">Cho phép</option>
+            </select>
+            <input id="input-app-hash-note" type="text" maxlength="100" placeholder="Tên tiến trình (vd: scratch.exe)">
+            <input id="input-app-hash" type="text" maxlength="64" placeholder="Mã SHA-256 (64 hex, tùy chọn nếu có tên)">
+            <button type="submit" id="btn-add-app-hash" class="btn btn-primary btn-sm">+ Lưu luật ứng dụng</button>
         </form>
         <ul id="app-hash-list" class="item-list mt-1"></ul>
     </section>
@@ -187,6 +195,8 @@
     let selectedCategory = '';
     let categoryLabels = {};
     let currentAppHashes = [];
+    let currentAppRules = [];
+    let currentAppControlMode = 'blocklist';
     let searchTimer = null;
     let childSwitchSeq = 0;
     let categoriesReqSeq = 0;
@@ -235,40 +245,58 @@
     }
 
     function renderAppHashes() {
-        document.getElementById('app-hash-count-pill').textContent = currentAppHashes.length + ' mã SHA-256';
+        const modeSelect = document.getElementById('select-app-control-mode');
+        if (modeSelect) {
+            modeSelect.value = currentAppControlMode;
+        }
+        const totalRules = currentAppRules.length || currentAppHashes.length;
+        document.getElementById('app-hash-count-pill').textContent = totalRules + ' luật (' + currentAppControlMode + ')';
         appHashListEl.textContent = '';
-        if (!currentAppHashes.length) {
+        if (!currentAppRules.length && !currentAppHashes.length) {
             const li = document.createElement('li');
             li.className = 'item-empty muted';
-            li.textContent = 'Chưa có mã SHA-256 ứng dụng nào bị chặn cho hồ sơ này.';
+            li.textContent = 'Chưa có luật kiểm soát ứng dụng nào cho hồ sơ này.';
             appHashListEl.appendChild(li);
             return;
         }
         const notesMap = getLocalHashNotes();
-        currentAppHashes.forEach((digest) => {
+        const items = currentAppRules.length
+            ? currentAppRules.map((r, idx) => ({
+                idx,
+                name: r.name || '',
+                sha256: r.sha256 || '',
+                mode: r.mode || 'block'
+            }))
+            : currentAppHashes.map((digest, idx) => ({
+                idx,
+                name: notesMap[digest.toLowerCase()] || '',
+                sha256: digest,
+                mode: 'block'
+            }));
+
+        items.forEach((entry) => {
             const li = document.createElement('li');
             li.className = 'item-row';
 
             const left = document.createElement('div');
             const code = document.createElement('code');
-            code.textContent = digest;
+            code.textContent = (entry.mode === 'allow' ? '[CHO PHÉP] ' : '[CHẶN] ')
+                + (entry.name || '(theo mã băm)')
+                + (entry.sha256 ? ' · ' + entry.sha256 : '');
             const noteLine = document.createElement('div');
             noteLine.className = 'small-text muted';
-            // TODO: Backend PolicyResponse hiện lưu mảng blocked_app_hashes; ghi chú cục bộ chỉ hỗ trợ tham chiếu nhanh trên trình duyệt.
-            noteLine.textContent = notesMap[digest.toLowerCase()]
-                ? 'Ghi chú: ' + notesMap[digest.toLowerCase()]
-                : 'Ứng dụng bị chặn theo chữ ký tệp SHA-256';
+            noteLine.textContent = 'Đối chiếu tên tiến trình và/hoặc chữ ký SHA-256';
             left.appendChild(code);
             left.appendChild(noteLine);
 
             const delBtn = document.createElement('button');
             delBtn.type = 'button';
             delBtn.className = 'btn btn-danger-soft btn-xs';
-            delBtn.textContent = 'Gỡ chặn';
+            delBtn.textContent = 'Gỡ luật';
             if (currentUser && currentUser.role === 'child-view') {
                 delBtn.classList.add('hidden');
             }
-            delBtn.addEventListener('click', () => removeAppHash(digest));
+            delBtn.addEventListener('click', () => removeAppRule(entry));
 
             li.appendChild(left);
             li.appendChild(delBtn);
@@ -276,7 +304,7 @@
         });
     }
 
-    async function saveAppHashes(nextHashes, toastMsg) {
+    async function saveAppPolicy(nextHashes, nextRules, nextMode, toastMsg) {
         const childId = String(ssChildSelect.value || '');
         if (
             !childId
@@ -294,13 +322,17 @@
             const res = await apiFetch('/api/v1/policy/' + encodeURIComponent(childId), {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ blocked_app_hashes: nextHashes })
+                body: JSON.stringify({
+                    blocked_app_hashes: nextHashes,
+                    app_rules: nextRules,
+                    app_control_mode: nextMode
+                })
             });
             if (seq !== childSwitchSeq || String(ssChildSelect.value || '') !== childId) {
                 return;
             }
             if (!res.ok) {
-                showToast(await extractErrorMessage(res, 'Cập nhật SHA-256 thất bại'), 'error');
+                showToast(await extractErrorMessage(res, 'Cập nhật luật ứng dụng thất bại'), 'error');
                 return;
             }
             const updated = await res.json();
@@ -308,12 +340,14 @@
                 return;
             }
             currentAppHashes = Array.isArray(updated.blocked_app_hashes) ? updated.blocked_app_hashes : [];
+            currentAppRules = Array.isArray(updated.app_rules) ? updated.app_rules : [];
+            currentAppControlMode = updated.app_control_mode || 'blocklist';
             renderAppHashes();
             ssMeta.textContent = 'Policy v' + updated.policy_version + ' | Ký HMAC-SHA256 hợp lệ';
             showToast(toastMsg, 'success');
         } catch (_err) {
             if (seq === childSwitchSeq) {
-                showToast('Lỗi kết nối khi cập nhật SHA-256.', 'error');
+                showToast('Lỗi kết nối khi cập nhật luật ứng dụng.', 'error');
             }
         } finally {
             isSavingPolicy = false;
@@ -323,9 +357,12 @@
         }
     }
 
-    async function removeAppHash(digest) {
-        const next = currentAppHashes.filter((h) => h.toLowerCase() !== digest.toLowerCase());
-        await saveAppHashes(next, 'Đã gỡ mã ứng dụng khỏi danh sách chặn.');
+    async function removeAppRule(entry) {
+        const nextHashes = entry.sha256
+            ? currentAppHashes.filter((h) => h.toLowerCase() !== entry.sha256.toLowerCase())
+            : currentAppHashes.slice();
+        const nextRules = currentAppRules.filter((_, idx) => idx !== entry.idx);
+        await saveAppPolicy(nextHashes, nextRules, currentAppControlMode, 'Đã gỡ luật ứng dụng.');
     }
 
     async function loadSafeSearchForChild(expectedSeq, expectedChildId) {
@@ -374,8 +411,13 @@
             policyLoadedForChildId = '';
             setPolicyControlsLocked(true);
             ssToggleText.textContent = 'SafeSearch: Lỗi tải';
-            ssMeta.textContent = 'Không thể tải chính sách (HTTP ' + res.status + '). Đã khóa thao tác lưu.';
-            showToast('Không thể tải chính sách SafeSearch.', 'error');
+            const body = await res.json().catch(() => null);
+            if (seq !== childSwitchSeq || String(ssChildSelect.value || '') !== childId) return;
+            const integrityError = body?.detail?.error_code === 'POLICY_INTEGRITY_ERROR';
+            ssMeta.textContent = integrityError
+                ? 'Chữ ký chính sách không hợp lệ. Hãy kiểm tra khóa OGK_SECRET_KEY và bản sao lưu trước khi lưu lại.'
+                : 'Không thể tải chính sách (HTTP ' + res.status + '). Đã khóa thao tác lưu.';
+            showToast(ssMeta.textContent, 'error');
             return;
         }
 
@@ -394,6 +436,8 @@
         updateSafeSearchLabel();
         ssMeta.textContent = 'Policy v' + policy.policy_version + ' | Ký HMAC-SHA256 hợp lệ';
         currentAppHashes = Array.isArray(policy.blocked_app_hashes) ? policy.blocked_app_hashes : [];
+        currentAppRules = Array.isArray(policy.app_rules) ? policy.app_rules : [];
+        currentAppControlMode = policy.app_control_mode || 'blocklist';
         renderAppHashes();
     }
 
@@ -834,14 +878,28 @@
         ev.preventDefault();
         if (!currentUser || currentUser.role === 'child-view') return;
         const hashVal = document.getElementById('input-app-hash').value.trim().toLowerCase();
-        const noteVal = document.getElementById('input-app-hash-note').value.trim();
-        if (!/^[0-9a-f]{64}$/.test(hashVal)) {
+        const nameVal = document.getElementById('input-app-hash-note').value.trim().toLowerCase();
+        const nextMode = document.getElementById('select-app-control-mode').value || 'blocklist';
+        const ruleMode = document.getElementById('select-app-rule-mode').value || 'block';
+        if (!nameVal && !hashVal) {
+            await saveAppPolicy(currentAppHashes, currentAppRules, nextMode, 'Đã cập nhật chế độ kiểm soát ứng dụng.');
+            return;
+        }
+        if (hashVal && !/^[0-9a-f]{64}$/.test(hashVal)) {
             showToast('Mã SHA-256 phải gồm đúng 64 ký tự hex (0-9, a-f).', 'error');
             return;
         }
-        saveLocalHashNote(hashVal, noteVal);
-        const nextHashes = Array.from(new Set([...currentAppHashes, hashVal]));
-        await saveAppHashes(nextHashes, 'Đã thêm mã SHA-256 vào danh sách chặn ứng dụng.');
+        if (hashVal && nameVal) {
+            saveLocalHashNote(hashVal, nameVal);
+        }
+        const nextHashes = (ruleMode === 'block' && hashVal)
+            ? Array.from(new Set([...currentAppHashes, hashVal]))
+            : currentAppHashes.slice();
+        const nextRules = [
+            ...currentAppRules,
+            { name: nameVal, sha256: hashVal || null, mode: ruleMode, notes: '' }
+        ];
+        await saveAppPolicy(nextHashes, nextRules, nextMode, 'Đã lưu luật kiểm soát ứng dụng lên Server.');
         document.getElementById('input-app-hash').value = '';
         document.getElementById('input-app-hash-note').value = '';
     });

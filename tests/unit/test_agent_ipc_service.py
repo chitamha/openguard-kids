@@ -6,23 +6,24 @@ Kiểm thử đơn vị cho Nhiệm vụ 04/12 của TV1 (NT1, NT3, NT4, M5, Ses
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 import contextlib
-from datetime import datetime, timedelta, timezone
 import importlib
 import json
 import logging
-from pathlib import Path
 import re
 import sqlite3
 import sys
 import threading
 import types
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
 import requests
 
+from agent import service as service_mod
 from agent.core.clock_guard import ClockGuard
 from agent.core.config import AgentConfig, AgentConfigManager
 from agent.core.schedule_matrix import BLOCKS_PER_DAY, DAYS_PER_WEEK
@@ -56,7 +57,6 @@ from agent.network.dns_proxy import (
     EMERGENCY_WHITELIST,
     LocalDNSProxy,
 )
-from agent import service as service_mod
 from agent.service import (
     SERVICE_NAME,
     AgentServiceCoordinator,
@@ -850,7 +850,7 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
 
     tracker = TimeTracker(
         idle_threshold_sec=300.0,
-        idle_provider=lambda: coordinator._read_user_idle(),
+        idle_provider=lambda: 0.0,  # Simulated continuous input for quota test
         clock=lambda: mono_state["now"],
     )
     warning_mgr = WarningManager(
@@ -871,7 +871,7 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
         if health_calls["fail"]:
             raise requests.ConnectionError("Cloud VPS unreachable")
         utc_iso = (
-            datetime.fromtimestamp(server_utc_state["now"], tz=timezone.utc)
+            datetime.fromtimestamp(server_utc_state["now"], tz=UTC)
             .isoformat()
             .replace("+00:00", "Z")
         )
@@ -967,6 +967,16 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
         idle_provider=lambda: 5.0,
         lock_fn=lambda: True,
     )
+    original_lock = coordinator.pipe_server.request_user_lock
+
+    def deliver_and_confirm(reason: str, *, command_id: str = "") -> None:
+        original_lock(reason, command_id=command_id)
+        bridge.poll_once()
+        bridge.poll_once()
+
+    monkeypatch.setattr(
+        coordinator.pipe_server, "request_user_lock", deliver_and_confirm
+    )
     sync_resp = bridge.poll_once()
     assert sync_resp["status"]["server_online"] is True
     assert len(sync_resp["notifications"]) >= 3
@@ -990,7 +1000,7 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
             "params": {"grace_period_sec": 2},
         }
     )
-    assert ack_grace["status"] == "EXECUTED"
+    assert ack_grace["status"] == "SCHEDULED"
     assert coordinator.run_once()["locked"] is False
     mono_state["now"] += 2.0
     wall_state["now"] += 2.0
@@ -1635,6 +1645,10 @@ def test_service_comm_tls_acl_recovery_purge_and_cli_pair(
         service_mod, "build_pinned_requests_session", _fake_sess
     )
     monkeypatch.setattr(
+        coord._heartbeat_client, "exchange",
+        lambda cfg, *_args: (cfg, {"pending_commands": []}),
+    )
+    monkeypatch.setattr(
         coord._heartbeat_client,
         "as_comm_sync_callback",
         lambda: (lambda _cfg: {"policy_version": 3, "blocked_domains": []}),
@@ -1686,6 +1700,9 @@ def test_service_comm_tls_acl_recovery_purge_and_cli_pair(
     started: list[str] = []
     coord._manage_adapter_guard = True
     monkeypatch.setattr(
+        coord._adapter_guard, "release_local_dns", lambda: None
+    )
+    monkeypatch.setattr(
         coord._ws_client, "start", lambda: started.append("ws_start")
     )
     monkeypatch.setattr(
@@ -1706,6 +1723,13 @@ def test_service_comm_tls_acl_recovery_purge_and_cli_pair(
     coord._start_auxiliary_services()
     coord._stop_auxiliary_services(timeout_sec=0.1)
     assert started == ["ws_start", "ag_start", "ag_stop", "ws_stop"]
+    coord._manage_dns_proxy = True
+    monkeypatch.setattr(coord, "start_dns_proxy", lambda: None)
+    monkeypatch.setattr(
+        coord.dns_proxy, "wait_until_ready", lambda timeout: False
+    )
+    coord._start_monitoring()
+    assert started.count("ag_start") == 1
 
     # CLI --pair thành công & thất bại
     pair_dir = tmp_path / "cli_pair"

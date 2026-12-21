@@ -369,11 +369,14 @@ class AgentWebSocketClient:
                 logger.warning(
                     "WebSocket connection error (%s): %s", ws_url, exc
                 )
-                if _is_ws_auth_error(exc) and not auth_refreshed:
-                    if await self._try_refresh_token():
-                        auth_refreshed = True
-                        attempt = 0
-                        continue
+                if (
+                    _is_ws_auth_error(exc)
+                    and not auth_refreshed
+                    and await self._try_refresh_token()
+                ):
+                    auth_refreshed = True
+                    attempt = 0
+                    continue
                 auth_refreshed = False
 
             if evt.is_set():

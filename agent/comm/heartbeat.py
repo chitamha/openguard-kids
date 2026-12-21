@@ -43,6 +43,12 @@ DEFAULT_MAX_BATCHES_PER_TICK: int = 10
 _HEX_CHARS = frozenset("0123456789abcdef")
 
 
+def _policy_object(payload: Any) -> Mapping[str, Any]:
+    if isinstance(payload, Mapping):
+        return payload
+    raise ValueError("Policy payload must be a JSON object.")
+
+
 class PolicyIntegrityError(ValueError):
     """Ngoại lệ khi chính sách tải về sai hoặc thiếu chữ ký HMAC-SHA256."""
 
@@ -75,7 +81,7 @@ class HeartbeatResult:
 def build_policy_signing_payload(policy: Mapping[str, Any]) -> dict[str, Any]:
     """Dựng payload chuẩn khớp server/app/schemas/policy.py để verify HMAC."""
     version_raw = policy.get("policy_version", policy.get("version", 0))
-    return {
+    payload: dict[str, Any] = {
         "child_id": int(policy["child_id"]),
         "policy_version": int(version_raw),
         "daily_limit_minutes": int(policy["daily_limit_minutes"]),
@@ -98,6 +104,27 @@ def build_policy_signing_payload(policy: Mapping[str, Any]) -> dict[str, Any]:
         ],
         "safesearch_enforced": bool(policy["safesearch_enforced"]),
     }
+    app_mode = (
+        str(policy.get("app_control_mode") or "blocklist").strip().lower()
+    )
+    raw_rules = policy.get("app_rules") or []
+    app_rules = [
+        {
+            "name": str(r.get("name") or "").strip().lower(),
+            "sha256": (
+                str(r.get("sha256")).strip().lower()
+                if r.get("sha256")
+                else None
+            ),
+            "mode": str(r.get("mode") or "block").strip().lower(),
+        }
+        for r in raw_rules
+        if isinstance(r, Mapping)
+    ]
+    if app_mode != "blocklist" or app_rules:
+        payload["app_control_mode"] = app_mode
+        payload["app_rules"] = app_rules
+    return payload
 
 
 def compute_policy_hmac_sha256(
@@ -288,6 +315,8 @@ class HeartbeatClient:
                 and self._refresh_token_fn is not None
             ):
                 active_cfg = self._refresh_token_fn()
+                if not cfg.same_binding(active_cfg):
+                    raise PolicyIntegrityError("Device changed during retry")
                 continue
             return resp, active_cfg
         return resp, active_cfg  # pragma: no cover
@@ -352,6 +381,27 @@ class HeartbeatClient:
             policy.get("policy_version"),
         )
 
+    def exchange(
+        self, cfg: AgentConfig, used: int, status: str,
+        acknowledged: list[str],
+    ) -> tuple[AgentConfig, dict[str, Any]]:
+        resp, cfg = self._request_with_refresh(
+            "POST", f"{cfg.api_base_url}/heartbeat", cfg,
+            json_body={
+                "status": status, "quota_used_sec": used,
+                "policy_version": self._cache.get_policy_version(),
+                "acknowledged": acknowledged,
+            },
+        )
+        if resp.status_code != 200:
+            raise OSError(f"Heartbeat failed: HTTP {resp.status_code}")
+        data = resp.json()
+        if not cfg.same_binding(self._config_manager.load()):
+            raise PolicyIntegrityError("Device changed during heartbeat")
+        if cfg.child_id and data["child_id"] != cfg.child_id:
+            raise PolicyIntegrityError("Heartbeat owner mismatch")
+        return cfg, data
+
     def sync_policy(
         self,
         config: AgentConfig | None = None,
@@ -368,18 +418,26 @@ class HeartbeatClient:
         if int(resp.status_code) != 200:
             raise OSError(f"Policy sync failed with HTTP {resp.status_code}")
 
-        policy = resp.json()
-        if not isinstance(policy, Mapping):
-            raise ValueError("Policy payload must be a JSON object.")
+        policy = _policy_object(resp.json())
 
         remote_ver = int(
             policy.get("policy_version", policy.get("version", 0))
         )
         local_ver = self._cache.get_policy_version()
-        if not force and remote_ver <= local_ver:
+        local = self._cache.load_policy()
+        remote_child = int(policy.get("child_id", 0))
+        if cfg.child_id and remote_child != cfg.child_id:
+            raise PolicyIntegrityError("Policy owner mismatch")
+        changed = bool(local and local["child_id"] != remote_child)
+        if not force and not changed and remote_ver <= local_ver:
             return None
 
+        if not cfg.same_binding(self._config_manager.load()):
+            raise PolicyIntegrityError("Device changed during policy sync")
         self._validate_policy_signature(policy, active_cfg)
+        if changed:
+            self._cache.purge_all_data()
+            self._cache.bind_device(cfg.device_id or "", remote_child)
         saved = self._cache.save_policy(policy)
         if self._on_policy_updated is not None:
             self._on_policy_updated(saved)
@@ -410,7 +468,8 @@ class HeartbeatClient:
                     resp, active_cfg = self._request_with_refresh(
                         "POST", url, active_cfg, json_body=single_body
                     )
-                except (requests.RequestException, OSError, Exception) as exc:
+                except Exception as exc:
+                    logger.debug("Event retry failed", exc_info=True)
                     return active_cfg, salvaged, dedup, 0, str(exc)
                 code = int(resp.status_code)
                 if code == 200:
@@ -466,6 +525,11 @@ class HeartbeatClient:
             if pending is None:
                 break
             batch_key, events = pending
+            if not self._cache.belongs_to(cfg.device_id, cfg.child_id):
+                return EventFlushResult(
+                    batches_sent, events_acked, dedup_count, True,
+                    "Device changed during upload", events_dropped,
+                )
             body = {
                 "idempotency_key": batch_key,
                 "device_id": active_cfg.device_id,
@@ -475,8 +539,9 @@ class HeartbeatClient:
                 resp, active_cfg = self._request_with_refresh(
                     "POST", url, active_cfg, json_body=body
                 )
-            except (requests.RequestException, OSError, Exception) as exc:
+            except Exception as exc:
                 logger.warning("Event batch flush error: %s", exc)
+                logger.debug("Event batch failure", exc_info=True)
                 return EventFlushResult(
                     batches_sent,
                     events_acked,

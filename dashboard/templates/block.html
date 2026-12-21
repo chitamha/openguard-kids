@@ -210,7 +210,7 @@
                 const rRes = await apiFetch('/api/v1/reports/children/' + encodeURIComponent(activeChildId) + '?period=day');
                 if (rRes.ok) {
                     const report = await rRes.json();
-                    const day = new Date().getDay();
+                    const day = window.OGKCommon.policyClock().getUTCDay();
                     const limit = (day === 0 || day === 6) ? report.weekend_limit_minutes : report.daily_limit_minutes;
                     document.getElementById('blk-limit-val').textContent = formatShortDuration(limit);
                     document.getElementById('blk-used-val').textContent = formatShortDuration(report.total_active_minutes);

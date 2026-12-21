@@ -3,8 +3,10 @@ Device entity model.
 """
 
 from datetime import datetime
-from sqlalchemy import Integer, String, DateTime, ForeignKey, Boolean
+
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+
 from server.app.db.base import Base, utc_now
 
 

@@ -266,6 +266,77 @@
         return new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw) ? raw : raw + 'Z');
     }
 
+    const policyOffset = Number(global.document?.documentElement?.dataset?.policyOffset ?? 420);
+
+    // Use UTC getters on this shifted value only for policy calendar fields.
+    function policyClock(date = new Date()) {
+        return new Date(date.getTime() + policyOffset * 60000);
+    }
+
+    function policyDay(date = new Date()) {
+        return Number.isNaN(date.getTime()) ? '' : policyClock(date).toISOString().slice(0, 10);
+    }
+
+    async function fetchPages(base, listKey, totalKey, isCurrent) {
+        const rows = [];
+        let summary;
+        do {
+            const response = await apiFetch(base + '&offset=' + rows.length);
+            if (!isCurrent()) return null;
+            if (!response.ok) throw new Error('Không tải được nhật ký sự kiện.');
+            const page = await response.json();
+            if (!isCurrent()) return null;
+            if (!summary) summary = page;
+            if (!Array.isArray(page[listKey]) || page[totalKey] !== summary[totalKey] ||
+                (!page[listKey].length && rows.length < summary[totalKey])) {
+                throw new Error('Dữ liệu đã thay đổi. Hãy tải lại nhật ký.');
+            }
+            rows.push(...page[listKey]);
+        } while (rows.length < summary[totalKey]);
+        return { ...summary, [listKey]: rows };
+    }
+
+    function fetchEventPages(base, isCurrent = () => true) {
+        return fetchPages(base, 'events', 'total_events', isCurrent);
+    }
+
+    function fetchRequestPages(base, isCurrent = () => true) {
+        return fetchPages(base, 'items', 'total', isCurrent);
+    }
+
+    function timelineDayCounts(start, end, events, requests) {
+        const counts = new Map();
+        function count(timestamp) {
+            const day = policyDay(parseUtcDate(timestamp));
+            if (day >= start && day <= end) counts.set(day, (counts.get(day) || 0) + 1);
+        }
+        events.forEach(event => count(event.timestamp));
+        requests.forEach(request => count(request.created_at));
+        return counts;
+    }
+
+    function groupTimelineQueries(events) {
+        const groups = new Map();
+        const rows = [];
+        for (const event of events) {
+            if (event.event_type !== 'domain_query' || Number(event.duration_sec) > 0) {
+                rows.push(event);
+                continue;
+            }
+            const minute = Math.floor(parseUtcDate(event.timestamp).getTime() / 60000);
+            const key = JSON.stringify([minute, event.device_id, event.policy_id, event.subject]);
+            const existing = groups.get(key);
+            if (existing) {
+                existing.queryCount++;
+            } else {
+                const row = { ...event, queryCount: 1 };
+                groups.set(key, row);
+                rows.push(row);
+            }
+        }
+        return rows;
+    }
+
     function formatTimestamp(isoString) {
         if (!isoString) {
             return '—';
@@ -275,7 +346,8 @@
         if (Number.isNaN(parsed.getTime())) {
             return raw.slice(0, 19).replace('T', ' ');
         }
-        return parsed.toLocaleString('vi-VN', {
+        return policyClock(parsed).toLocaleString('vi-VN', {
+            timeZone: 'UTC',
             hour12: false,
             year: 'numeric',
             month: '2-digit',
@@ -471,6 +543,13 @@
         refreshSessionToken,
         apiFetch,
         extractErrorMessage,
+        policyOffset,
+        policyClock,
+        policyDay,
+        fetchEventPages,
+        fetchRequestPages,
+        timelineDayCounts,
+        groupTimelineQueries,
         parseUtcDate,
         formatTimestamp,
         formatMinutes,

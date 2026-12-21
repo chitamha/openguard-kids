@@ -3,15 +3,17 @@ Domain filtering rule model.
 """
 
 from datetime import datetime
+
 from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
     Integer,
     String,
-    DateTime,
-    Boolean,
-    ForeignKey,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+
 from server.app.db.base import Base, utc_now
 
 

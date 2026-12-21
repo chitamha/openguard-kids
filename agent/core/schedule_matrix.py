@@ -14,8 +14,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+from collections.abc import Sequence
 from datetime import datetime
-from typing import Sequence
 
 DAYS_PER_WEEK: int = 7
 BLOCKS_PER_DAY: int = 48

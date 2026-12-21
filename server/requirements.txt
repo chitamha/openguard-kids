@@ -2,7 +2,7 @@
 
 fastapi>=0.110.0
 opentelemetry-api<1.46.0
-uvicorn[standard]>=0.35.0
+uvicorn[standard]>=0.47.0
 sqlalchemy>=2.0.28
 pydantic[email]>=2.6.4
 email-validator>=2.1.0

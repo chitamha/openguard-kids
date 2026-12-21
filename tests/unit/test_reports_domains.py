@@ -7,30 +7,31 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import Iterator
 import contextlib
-from datetime import UTC, datetime, timedelta
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
-from pathlib import Path
 import ssl
 import threading
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+import reportlab
+import requests
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
-from dnslib import A, QTYPE, RR, DNSRecord
+from dnslib import QTYPE, RR, A, DNSRecord
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-import pytest
-import reportlab
-import requests
-from sqlalchemy import create_engine, event as sa_event
+from sqlalchemy import create_engine
+from sqlalchemy import event as sa_event
 from sqlalchemy.orm import Session, sessionmaker
 
 from agent.comm import (
@@ -770,7 +771,7 @@ def test_tls_pinning_asn1_helpers_and_configs(tmp_path: Path) -> None:
     )
     assert extract_peer_chain_der(fake_ssl_chain) == [leaf_der, ca_der]
     fake_ssl_empty_chain = SimpleNamespace(
-        get_verified_chain=lambda: [],
+        get_verified_chain=list,
         getpeercert=lambda binary_form=True: None,
     )
     assert extract_peer_chain_der(fake_ssl_empty_chain) == []
@@ -898,9 +899,11 @@ def test_tls_pinning_live_https_renewal_mitm_and_websocket(
         with build_pinned_requests_session(ca_pin_cfg) as sess_ok:
             res_ok = sess_ok.get(f"{base_url}/health", timeout=3)
             assert res_ok.status_code == 200
-        with build_pinned_requests_session(strict_leaf1_cfg) as sess_fail:
-            with pytest.raises(requests.exceptions.SSLError):
-                sess_fail.get(f"{base_url}/health", timeout=3)
+        with (
+            build_pinned_requests_session(strict_leaf1_cfg) as sess_fail,
+            pytest.raises(requests.exceptions.SSLError),
+        ):
+            sess_fail.get(f"{base_url}/health", timeout=3)
 
     # 3. MITM chứng chỉ giả ký bởi Rogue CA -> EnrollClient từ chối ngay
     with _run_https_server(rogue_pem, rogue_key) as rogue_url:
@@ -1431,7 +1434,7 @@ def test_tls_pinning_env_defaults_strict_peer_and_all_three_clients(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Kiểm thử giữ pin mặc định, fail-fast strict_peer & đủ 3 client TLS."""
-    ca_pem, leaf1_pem, leaf1_key, ca_der, leaf1_der, ca_key, ca_cert = (
+    ca_pem, _leaf1_pem, _leaf1_key, ca_der, leaf1_der, ca_key, ca_cert = (
         _gen_ca_and_leaf(tmp_path, "envlab")
     )
     _, rogue_pem, rogue_key, _, _, _, _ = _gen_ca_and_leaf(tmp_path, "envrog")

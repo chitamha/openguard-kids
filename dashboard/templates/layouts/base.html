@@ -1,12 +1,9 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="vi" data-policy-offset="{{ policy_offset }}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}{{ app_name | default("OpenGuard Kids") }}{% endblock %}</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/dashboard/static/css/style.css">
     {% set active_nav = active_nav | default('') %}
     {% set family_nav = active_nav in ['overview', 'requests', 'audit', 'child_view', 'reports', 'timeline', 'domains'] and not hide_primary_nav | default(false) %}

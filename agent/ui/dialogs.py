@@ -11,12 +11,13 @@ Tuân thủ:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import importlib
 import logging
 import queue
 import threading
-from typing import Any, Callable, Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
 
 from agent.storage.local_cache import sanitize_subject_for_request
 
@@ -144,8 +145,6 @@ def validate_more_time_input(
     reason: str,
 ) -> tuple[int, str]:
     """Kiểm định đầu vào yêu cầu 'Xin thêm giờ' (1..180 phút, lý do)."""
-    if isinstance(minutes_raw, bool):
-        raise ValueError("Số phút xin thêm phải là số nguyên từ 1 đến 180.")
     try:
         minutes = int(str(minutes_raw).strip())
     except (TypeError, ValueError) as exc:
@@ -374,8 +373,8 @@ class DialogPresenter:
                     self._active_alert_win = None
                     try:
                         prev.destroy()
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception:
+                        logger.debug("Alert already closed", exc_info=True)
                 win = tk_mod.Toplevel(root)
                 self._active_alert_win = win
                 win.title(content.title)

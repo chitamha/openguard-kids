@@ -8,9 +8,9 @@ Bộ kiểm thử đơn vị cho API /api/v1/domains (TV2 - 05/12/2026 - F2, NT2
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 import contextlib
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -487,6 +487,7 @@ def test_domain_per_child_access_modes_migration_and_age_defaults(
 ) -> None:
     """Phủ nhánh access_mode, cô lập theo trẻ/nhà, độ tuổi 6-11 & migration."""
     import sqlite3 as _sqlite3
+
     from server.app.core.domain_seed import default_policy_limits_for_age
     from server.app.db.session import ensure_domain_rules_migration
     from server.app.models.child import Child

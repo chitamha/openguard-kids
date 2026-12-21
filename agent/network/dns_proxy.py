@@ -570,19 +570,25 @@ class LocalDNSProxy:
             return False
         return self.safesearch.is_enforced(domain)
 
-    def is_blocked(self, domain: str) -> bool:
-        """Kiểm tra tên miền có nằm trong danh sách cấm hay không."""
+    def get_block_reason(self, domain: str) -> str | None:
+        """Xác định nguyên nhân chặn cụ thể theo danh sách, quota hay lịch."""
         if self.is_whitelisted(domain):
             # NT6 & Cloud VPS: Ưu tiên tối thượng, không bao giờ chặn
-            return False
+            return None
         with self._lock:
             if self._blacklist_matcher.is_match(domain):
-                return True
+                return "blacklist"
             if self._quota_exceeded and self._quota_matcher.is_match(domain):
-                return True
-            return self._schedule_restricted and (
+                return "quota_limited"
+            if self._schedule_restricted and (
                 self._schedule_matcher.is_match(domain)
-            )
+            ):
+                return "schedule_limited"
+            return None
+
+    def is_blocked(self, domain: str) -> bool:
+        """Kiểm tra tên miền có nằm trong danh sách cấm hay không."""
+        return self.get_block_reason(domain) is not None
 
     def build_sinkhole(self, req: DNSRecord) -> bytes:
         """
@@ -917,23 +923,34 @@ class LocalDNSProxy:
                 self._record_blocked(domain, qtype_name, "doh_resolver")
             return doh_resp
 
-        # 3. Chặn Blacklist (Sinkhole A -> 0.0.0.0, AAAA -> ::, khác -> NX)
-        if self.is_blocked(domain):
+        # 3. Chặn theo danh sách / quota / lịch (Sinkhole A -> 0.0.0.0, ::, NX)
+        block_reason = self.get_block_reason(domain)
+        if block_reason is not None:
             sinkhole_label = {
                 QTYPE.A: "0.0.0.0",
                 QTYPE.AAAA: "::",
             }.get(req.q.qtype, "NXDOMAIN")
             logger.info(
-                "[BLOCKED] %s (%s) -> Sinkhole %s",
+                "[BLOCKED:%s] %s (%s) -> Sinkhole %s",
+                block_reason,
                 domain,
                 qtype_name,
                 sinkhole_label,
             )
-            self._record_blocked(domain, qtype_name, "blacklist")
+            self._record_blocked(domain, qtype_name, block_reason)
             return self.build_sinkhole(req)
 
         # 4. Cưỡng chế SafeSearch bằng CNAME Rewrite
         safesearch_resp = self.safesearch.handle_query(req)
+        if safesearch_resp is not None:
+            logger.info(
+                "[SAFESEARCH] %s (%s) -> CNAME Rewrite",
+                domain or ".",
+                qtype_name,
+            )
+            return self._allowed_response(
+                domain, req, raw_data, safesearch_resp
+            )
 
         # 5. Tên miền thông thường hợp lệ: Forward upstream
         logger.info(
@@ -942,7 +959,7 @@ class LocalDNSProxy:
             qtype_name,
             self.upstream,
         )
-        return self._allowed_response(domain, req, raw_data, safesearch_resp)
+        return self._allowed_response(domain, req, raw_data)
 
     def _allowed_response(
         self,

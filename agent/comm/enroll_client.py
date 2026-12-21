@@ -296,13 +296,10 @@ class EnrollClient:
             current_cfg,
             server_url=target_url,
             device_id=device_id,
+            child_id=int(data.get("child_id") or 0) or None,
             access_token=access_token,
             refresh_token=refresh_token,
-            hmac_secret=(
-                resolved_hmac
-                if resolved_hmac is not None
-                else current_cfg.hmac_secret
-            ),
+            hmac_secret=resolved_hmac,
         )
         self._config_manager.save(updated_cfg)
 
@@ -338,6 +335,12 @@ class EnrollClient:
 
         endpoint = f"{current_cfg.api_base_url}/enroll/refresh"
         data = self._post_json(endpoint, payload)
+        if (
+            data.get("device_id", current_cfg.device_id)
+            != current_cfg.device_id
+            or not current_cfg.same_binding(self._config_manager.load())
+        ):
+            raise EnrollmentError("Device changed during token refresh.")
         new_access = str(data.get("access_token") or "").strip()
         new_refresh = str(data.get("refresh_token") or "").strip()
         if not new_access or not new_refresh:

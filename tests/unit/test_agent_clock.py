@@ -11,14 +11,14 @@ from __future__ import annotations
 import base64
 import contextlib
 import ctypes
-from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
-from pathlib import Path
 import sqlite3
 import struct
 import subprocess
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -1173,7 +1173,7 @@ def test_clock_guard_anti_rollback_sqlite_persistence_and_cloud_utc(
     wall_slow.advance(1.0)
     assert guard_slow.check().tampered is False
     assert guard_slow.effective_local_now().hour == 15
-    guard_slow.set_policy_timezone(timezone.utc)
+    guard_slow.set_policy_timezone(UTC)
     assert guard_slow.effective_local_now().hour == 8
     guard_slow.flush()
 

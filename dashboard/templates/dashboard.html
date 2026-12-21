@@ -84,7 +84,7 @@
                         <button type="button" class="seg-btn" data-range="30">30 ngày</button>
                     </div>
                     <div class="date-stepper">
-                        <span class="small-text muted">Ngày UTC</span>
+                        <span class="small-text muted">Ngày theo múi giờ chính sách</span>
                         <button type="button" id="btn-prev-date" class="btn-step" aria-label="Ngày trước">&lsaquo;</button>
                         <input id="overview-date-input" type="date" aria-label="Chọn ngày">
                         <button type="button" id="btn-next-date" class="btn-step" aria-label="Ngày sau">&rsaquo;</button>
@@ -162,7 +162,7 @@
 
                 <article class="card analytics-card">
                     <div class="analytics-card-head">
-                        <h3>Theo giờ UTC (0–60p)</h3>
+                        <h3>Theo giờ chính sách (0–60p)</h3>
                         <a href="/dashboard/timeline" class="section-head-link">Dòng thời gian &rarr;</a>
                     </div>
                     <div class="chart-box-compact">
@@ -222,7 +222,7 @@
         </div>
 
         <details class="card compact-disclosure">
-            <summary>Hoạt động và thay đổi gần đây (UTC)</summary>
+            <summary>Hoạt động và thay đổi gần đây (giờ chính sách)</summary>
                     <div class="stats-row" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; margin-bottom: 0.75rem;">
                         <div class="stat-tile" style="background: var(--bg-soft); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 0.5rem;">
                             <span class="small-text muted">Sự kiện</span>
@@ -338,13 +338,23 @@
                 </section>
 
                 <details class="card compact-disclosure">
+                    <summary>Tài khoản Góc của bé (NT5)</summary>
+                    <p class="small-text muted">Cấp hoặc đổi mật khẩu tài khoản xem báo cáo &amp; nhật ký riêng cho bé đang chọn.</p>
+                    <form id="child-view-account-form" class="inline-form" style="margin-top: 0.5rem;">
+                        <input id="cv-account-email" type="email" maxlength="255" placeholder="Email của bé (vd: be@openguard.vn)" required>
+                        <input id="cv-account-password" type="password" minlength="10" maxlength="128" placeholder="Mật khẩu (≥ 10 ký tự)" required>
+                        <button type="submit" id="btn-save-cv-account" class="btn btn-primary btn-sm">Lưu tài khoản bé</button>
+                    </form>
+                </details>
+
+                <details class="card compact-disclosure">
                     <summary>Quản lý dữ liệu của con</summary>
-                    <p>Xóa vĩnh viễn nhật ký và yêu cầu của bé đang chọn.</p>
+                    <p>Xóa vĩnh viễn nhật ký hoạt động và yêu cầu của bé trên Server lẫn bộ đệm Agent (kể cả khi máy ngoại tuyến). Chính sách hiện hành và bộ đếm hạn mức trong ngày vẫn được giữ để đảm bảo thực thi giới hạn giờ.</p>
                     <button type="button" id="btn-erase-data" class="btn btn-danger btn-sm">
                         Xóa toàn bộ dữ liệu của con tôi
                     </button>
                     <div id="erase-confirm-box" class="alert alert-error hidden mt-1">
-                        <div>Xác nhận xóa vĩnh viễn toàn bộ nhật ký hoạt động và yêu cầu của bé?</div>
+                        <div>Xác nhận xóa vĩnh viễn toàn bộ nhật ký hoạt động và yêu cầu của bé (giữ nguyên hạn mức &amp; chính sách đang áp dụng)?</div>
                         <div class="confirm-actions">
                             <button type="button" id="btn-confirm-erase" class="btn btn-danger btn-xs">Xóa vĩnh viễn</button>
                             <button type="button" id="btn-cancel-erase" class="btn btn-outline btn-xs">Hủy</button>
@@ -406,8 +416,10 @@
     let cachedReport = null;
     let cachedEvents = [];
 
-    function todayIsoUtc() {
-        return new Date().toISOString().slice(0, 10);
+    const localIsoDate = window.OGKCommon.policyDay;
+
+    function todayPolicyDate() {
+        return localIsoDate(new Date());
     }
 
     function shiftIsoDate(isoDate, deltaDays) {
@@ -506,7 +518,9 @@
                 },
                 onDispatchResult: async (data) => {
                     document.getElementById('command-status-feedback').textContent =
-                        data.action + ': ' + data.status + ' (' + data.dispatch_latency_ms + 'ms)';
+                        data.queued
+                            ? 'Máy đang ngoại tuyến. Lệnh đang chờ đồng bộ.'
+                            : data.action + ' · ' + data.status + ' (' + data.dispatch_latency_ms + 'ms)';
                     if (currentChildId) {
                         const auditRes = await apiFetch('/api/v1/policy/' + currentChildId + '/audit-logs');
                         if (auditRes.ok) {
@@ -518,6 +532,13 @@
                     if (deviceSelect.value && ack.device_id && ack.device_id !== deviceSelect.value) {
                         return;
                     }
+                    const result = {
+                        EXECUTED: 'Thiết bị xác nhận đã thực hiện lệnh.',
+                        SCHEDULED: 'Thiết bị đã hẹn giờ khóa.',
+                        FAILED: 'Thiết bị chưa xác nhận thực hiện thành công.'
+                    };
+                    document.getElementById('command-status-feedback').textContent =
+                        result[ack.status] || 'Đã nhận phản hồi từ thiết bị.';
                     document.getElementById('command-latency-metric').textContent =
                         '· Độ trễ: ' + ack.execution_latency_ms + 'ms';
                 },
@@ -769,8 +790,8 @@
             return;
         }
         const maxMin = Math.max(15, ...daily.map((d) => Number(d.active_minutes) || 0));
-        const selectedDate = dateInput.value || todayIsoUtc();
-        const today = todayIsoUtc();
+        const selectedDate = dateInput.value || todayPolicyDate();
+        const today = todayPolicyDate();
 
         daily.forEach((pt) => {
             const btn = document.createElement('button');
@@ -936,7 +957,7 @@
     }
 
     function computeEventAnalytics(report, events) {
-        const targetDate = dateInput.value || todayIsoUtc();
+        const targetDate = dateInput.value || todayPolicyDate();
         const startDate = report ? report.start_date : targetDate;
         const endDate = report ? report.end_date : targetDate;
 
@@ -967,10 +988,9 @@
         });
 
         events.forEach((ev) => {
-            // The reports API groups days by UTC.
             const parsed = parseUtcDate(ev.timestamp);
             if (Number.isNaN(parsed.getTime())) return;
-            const evDate = parsed.toISOString().slice(0, 10);
+            const evDate = localIsoDate(parsed);
             if (evDate < startDate || evDate > endDate) {
                 return;
             }
@@ -995,7 +1015,7 @@
                 const cMap = catItems[catKey];
                 cMap.set(displaySubj, (cMap.get(displaySubj) || 0) + durMin);
 
-                const hour = parsed.getUTCHours();
+                const hour = window.OGKCommon.policyClock(parsed).getUTCHours();
                 if (currentRangeDays === 1 && evDate === targetDate) {
                     hourlyTotals[hour].minutes += durMin;
                 }
@@ -1145,7 +1165,7 @@
         const sldDomains = aggregateSecondLevelDomains(report.top_domains);
         const blockedDomains = aggregateSecondLevelDomains(report.top_blocked_domains);
 
-        const dayOfWeek = new Date((dateInput.value || todayIsoUtc()) + 'T00:00:00Z').getUTCDay();
+        const dayOfWeek = new Date((dateInput.value || todayPolicyDate()) + 'T00:00:00Z').getUTCDay();
         const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
         const limitMin = isWeekend ? (report.weekend_limit_minutes || 180) : (report.daily_limit_minutes || 120);
         const usedMinutes = Number(report.total_active_minutes || 0);
@@ -1159,8 +1179,8 @@
         const dayTotalEl = document.getElementById('overview-day-total');
 
         if (currentRangeDays === 1) {
-            trendTitle.textContent = 'Thời lượng theo giờ UTC';
-            rangePill.textContent = dateInput.value || todayIsoUtc();
+            trendTitle.textContent = 'Thời lượng theo giờ chính sách';
+            rangePill.textContent = dateInput.value || todayPolicyDate();
             dayTotalEl.textContent = formatShortDuration(report.total_active_minutes);
             dayTotalEl.classList.remove('hidden');
             window.OpenGuardCharts.renderHourlyAreaChart(
@@ -1245,16 +1265,16 @@
 
             const timeSpan = document.createElement('span');
             timeSpan.className = 'muted small-text tabular-nums';
-            timeSpan.textContent = utcClock(ev.timestamp);
+            timeSpan.textContent = policyTime(ev.timestamp);
             li.appendChild(left);
             li.appendChild(timeSpan);
             listEl.appendChild(li);
         });
     }
 
-    function utcClock(timestamp) {
+    function policyTime(timestamp) {
         const date = parseUtcDate(timestamp);
-        return Number.isNaN(date.getTime()) ? '—' : date.toISOString().slice(11, 19);
+        return Number.isNaN(date.getTime()) ? '—' : window.OGKCommon.policyClock(date).toISOString().slice(11, 19);
     }
 
     function renderAuditLogs(logs) {
@@ -1274,21 +1294,28 @@
 
             const timeSpan = document.createElement('span');
             timeSpan.className = 'muted small-text tabular-nums';
-            timeSpan.textContent = utcClock(entry.timestamp);
+            timeSpan.textContent = policyTime(entry.timestamp);
             li.appendChild(left);
             li.appendChild(timeSpan);
             listEl.appendChild(li);
         });
     }
 
+    let overviewLoadId = 0;
     async function loadOverviewAnalytics() {
+        const loadId = ++overviewLoadId;
+        const childId = currentChildId;
+        const isCurrent = () => loadId === overviewLoadId && childId === currentChildId;
         if (!currentChildId) {
             return;
         }
-        const targetDate = dateInput.value || todayIsoUtc();
+        const targetDate = dateInput.value || todayPolicyDate();
+        const tzOffset = String(window.OGKCommon.policyOffset);
+        const startDate = shiftIsoDate(targetDate, -(currentRangeDays - 1));
         const repQs = new URLSearchParams({
             period: currentRangeDays === 1 ? 'day' : 'week',
-            target_date: targetDate
+            target_date: targetDate,
+            tz_offset_minutes: tzOffset
         });
         if (currentRangeDays > 1) {
             repQs.set('days', String(currentRangeDays));
@@ -1296,11 +1323,16 @@
 
         const [repRes, miniRes, evRes, domRes] = await Promise.all([
             apiFetch('/api/v1/reports/children/' + currentChildId + '?' + repQs.toString()),
-            apiFetch('/api/v1/reports/children/' + currentChildId + '?days=14&target_date=' + encodeURIComponent(todayIsoUtc())),
-            apiFetch('/api/v1/events/children/' + currentChildId + '?limit=500'),
+            apiFetch('/api/v1/reports/children/' + currentChildId + '?days=14&target_date=' + encodeURIComponent(todayPolicyDate()) + '&tz_offset_minutes=' + encodeURIComponent(tzOffset)),
+            window.OGKCommon.fetchEventPages('/api/v1/events/children/' + currentChildId + '?limit=1000&activity_only=true&start_date=' + encodeURIComponent(startDate) + '&end_date=' + encodeURIComponent(targetDate) + '&tz_offset_minutes=' + encodeURIComponent(tzOffset), isCurrent)
+                .catch(err => {
+                    if (isCurrent()) showToast(err.message, 'error');
+                    return null;
+                }),
             apiFetch('/api/v1/domains?child_id=' + currentChildId + '&limit=500')
         ]);
 
+        if (!isCurrent() || !evRes) return;
         cachedDomainCatMap = new Map();
         if (domRes.ok) {
             const rules = await domRes.json();
@@ -1308,11 +1340,9 @@
                 cachedDomainCatMap.set(String(r.domain || '').toLowerCase(), r.category);
             });
         }
-        if (evRes.ok) {
-            const evSummary = await evRes.json();
-            cachedEvents = Array.isArray(evSummary.events) ? evSummary.events : [];
-            renderEventsSummary(evSummary);
-        }
+        if (!isCurrent()) return;
+        cachedEvents = evRes.events;
+        renderEventsSummary(evRes);
         if (miniRes.ok) {
             renderMiniDayStrip(await miniRes.json());
         }
@@ -1506,11 +1536,11 @@
             loadOverviewAnalytics();
         });
         document.getElementById('btn-prev-date').addEventListener('click', () => {
-            dateInput.value = shiftIsoDate(dateInput.value || todayIsoUtc(), -1);
+            dateInput.value = shiftIsoDate(dateInput.value || todayPolicyDate(), -1);
             loadOverviewAnalytics();
         });
         document.getElementById('btn-next-date').addEventListener('click', () => {
-            dateInput.value = shiftIsoDate(dateInput.value || todayIsoUtc(), 1);
+            dateInput.value = shiftIsoDate(dateInput.value || todayPolicyDate(), 1);
             loadOverviewAnalytics();
         });
         document.getElementById('btn-toggle-filters').addEventListener('click', () => {
@@ -1657,6 +1687,27 @@
             }
         });
 
+        const cvForm = document.getElementById('child-view-account-form');
+        if (cvForm) {
+            cvForm.addEventListener('submit', async (ev) => {
+                ev.preventDefault();
+                if (!currentChildId) return;
+                const email = document.getElementById('cv-account-email').value.trim();
+                const password = document.getElementById('cv-account-password').value;
+                const res = await apiFetch('/api/v1/policy/children/' + currentChildId + '/child-view-account', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email, password })
+                });
+                if (!res.ok) {
+                    showToast(await extractErrorMessage(res, 'Không thể lưu tài khoản của bé.'), 'error');
+                    return;
+                }
+                document.getElementById('cv-account-password').value = '';
+                showToast('Đã lưu tài khoản Góc của bé (' + email + ').', 'success');
+            });
+        }
+
         document.getElementById('btn-erase-data').addEventListener('click', () => {
             document.getElementById('erase-confirm-box').classList.remove('hidden');
         });
@@ -1682,7 +1733,7 @@
     }
 
     async function bootstrap() {
-        dateInput.value = todayIsoUtc();
+        dateInput.value = todayPolicyDate();
         // Keep the shared heading visible even on a second click on the current view.
         document.querySelectorAll('a[href^="/dashboard#"]').forEach(link => {
             // Fragment-only links retain the current child_id without reloading the document.

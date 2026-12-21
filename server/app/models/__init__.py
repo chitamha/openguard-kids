@@ -8,6 +8,7 @@ from server.app.models.device import Device
 from server.app.models.domain_rule import DomainRule
 from server.app.models.event import Event
 from server.app.models.event_batch import EventBatch
+from server.app.models.pending_command import PendingCommand
 from server.app.models.policy import Policy
 from server.app.models.request import ChildRequest
 from server.app.models.user import User
@@ -22,6 +23,7 @@ __all__ = [
     "DomainRule",
     "Event",
     "EventBatch",
+    "PendingCommand",
     "Policy",
     "RevokedToken",
     "User",

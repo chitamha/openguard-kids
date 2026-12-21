@@ -25,6 +25,8 @@ param(
 
     [string[]]$AdapterName = @(),
 
+    [switch]$SkipAdapterDns,
+
     [string]$LocalDnsV4 = "127.0.0.1",
 
     [string]$LocalDnsV6 = "::1",
@@ -93,7 +95,9 @@ function Remove-DoHFirewallRules {
 
 function Apply-Configuration {
     $targets = @(Get-TargetAdapters)
-    if ($targets.Count -eq 0) {
+    if ($SkipAdapterDns) {
+        Write-Host "[1/4] AdapterGuard se chuyen DNS sau khi Tray va proxy san sang."
+    } elseif ($targets.Count -eq 0) {
         Write-Warning "Khong tim thay card mang nao dang hoat dong (Up)."
     } else {
         Write-Host "[1/4] Ep DNS ve $LocalDnsV4 / $LocalDnsV6 cho: $($targets -join ', ')"

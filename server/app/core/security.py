@@ -200,7 +200,7 @@ def derive_child_hmac_secret(
     base_key = settings.SECRET_KEY if secret_key is None else secret_key
     if not base_key:
         raise ValueError("HMAC master secret key must not be empty.")
-    context = f"ogk-policy-hmac-v1:child:{child_id}".encode("utf-8")
+    context = f"ogk-policy-hmac-v1:child:{child_id}".encode()
     return hmac.new(
         base_key.encode("utf-8"), context, hashlib.sha256
     ).hexdigest()

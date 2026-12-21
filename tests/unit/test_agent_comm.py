@@ -15,7 +15,7 @@ import time
 import types
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import pytest
 import requests
@@ -112,10 +112,10 @@ def test_enroll_client_helpers_errors_and_persistence(
 
     # _read_windows_machine_guid (Windows OK, OSError, POSIX)
     class _FakeKey:
-        def __enter__(self) -> "_FakeKey":
+        def __enter__(self) -> Self:
             return self
 
-        def __exit__(self, *_a: Any) -> None:
+        def __exit__(self, *_a: object) -> None:
             return None
 
     fake_winreg = types.SimpleNamespace(
@@ -213,7 +213,7 @@ def test_enroll_client_helpers_errors_and_persistence(
     assert refreshed.access_token == "acc_2"
     assert refreshed.refresh_token == "ref_2"
 
-    # Override server_url + explicit args (không trả hmac_secret -> giữ cũ)
+    # A different enrollment must never inherit the previous signing key.
     client_no_hmac = EnrollClient(
         cfg_mgr,
         http_post=lambda _u, **_kw: _FakeResponse(
@@ -234,7 +234,16 @@ def test_enroll_client_helpers_errors_and_persistence(
         os_version="Windows 11",
     )
     assert res_local.server_url == "http://127.0.0.1:8000"
-    assert res_local.hmac_secret == "shared_hmac_secret"
+    assert res_local.hmac_secret is None
+    assert cfg_mgr.load().hmac_secret is None
+    stale_client = EnrollClient(
+        cfg_mgr,
+        http_post=lambda *_a, **_kw: _FakeResponse(
+            200, {"device_id": "dev_abc123"}
+        ),
+    )
+    with pytest.raises(EnrollmentError, match="Device changed"):
+        stale_client.refresh_tokens()
 
     # Các nhánh lỗi mạng, HTTP error detail (dict/str/bad json), payload thiếu
     def _raise_net(_u: str, **_kw: Any) -> Any:
