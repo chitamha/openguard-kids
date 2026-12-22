@@ -105,6 +105,8 @@ def _fake_tk_bundle(
     ask_strs: list[Any] | None = None,
 ) -> tuple[Any, Any, Any, list[str]]:
     events: list[str] = []
+    buttons: list[Any] = []
+    bindings: list[tuple[str, Any]] = []
     str_queue = list(ask_strs or [])
     status_updated = threading.Event()
 
@@ -112,10 +114,14 @@ def _fake_tk_bundle(
         def __init__(self, *_args: Any, **_kwargs: Any) -> None:
             events.append("widget")
             self.command = _kwargs.get("command")
+            self.text = _kwargs.get("text")
+            if self.command is not None:
+                buttons.append(self)
 
         def configure(self, **kwargs: Any) -> None:
             if "text" in kwargs:
                 text = kwargs["text"]
+                self.text = text
                 events.append(text)
                 if text.startswith("Phiên bản quy tắc:"):
                     status_updated.set()
@@ -123,7 +129,14 @@ def _fake_tk_bundle(
         def pack(self, *_args: Any, **_kwargs: Any) -> None:
             pass
 
-        grid = grid_columnconfigure = bind = set = yview = pack
+        def bind(self, seq: str, cb: Any) -> None:
+            bindings.append((seq, cb))
+
+        def bbox(self, *_args: Any) -> tuple[int, int, int, int]:
+            return (0, 0, 600, 400)
+
+        grid = grid_columnconfigure = set = yview = pack
+        pack_forget = itemconfigure = yview_scroll = pack
 
         def create_window(self, *_args: Any, **_kwargs: Any) -> int:
             return 1
@@ -200,6 +213,8 @@ def _fake_tk_bundle(
             "Toplevel": _FakeToplevel,
             "Label": _FakeWidget,
             "status_updated": status_updated,
+            "buttons": buttons,
+            "bindings": bindings,
             "Frame": _FakeWidget,
             "Canvas": _FakeWidget,
             "Scrollbar": _FakeWidget,
@@ -410,7 +425,8 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
         usage = build_transparency_content(
             {"active_seconds": elapsed, "remaining_seconds": 900}
         )
-        assert f"Đã dùng hôm nay trên máy này: {expected}" in usage.status_summary
+        expected_line = f"Đã dùng hôm nay trên máy này: {expected}"
+        assert expected_line in usage.status_summary
         assert "Thời gian còn lại hôm nay: 15 phút" in usage.status_summary
     assert "15 phút" in full_content.status_summary
     assert "v3" in full_content.status_summary
@@ -442,6 +458,35 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
         )
         assert tr_internal._default_tk_module() is tk_mod
 
+    import ctypes as ctypes_mod
+
+    with pytest.MonkeyPatch.context() as mp:
+        tr_internal._dashboard_font.cache_clear()
+        mp.setattr(tr_internal.sys, "platform", "linux")
+        assert tr_internal._dashboard_font() == "Segoe UI"
+
+        gdi_ok = type(
+            "_GdiOk",
+            (),
+            {"AddFontResourceExW": staticmethod(lambda *_a: 1)},
+        )()
+        wd_ok = type("_WdOk", (), {"gdi32": gdi_ok})()
+        tr_internal._dashboard_font.cache_clear()
+        mp.setattr(tr_internal.sys, "platform", "win32")
+        mp.setattr(ctypes_mod, "windll", wd_ok, raising=False)
+        assert tr_internal._dashboard_font() == "Be Vietnam Pro"
+
+        gdi_zero = type(
+            "_GdiZero",
+            (),
+            {"AddFontResourceExW": staticmethod(lambda *_a: 0)},
+        )()
+        wd_zero = type("_WdZero", (), {"gdi32": gdi_zero})()
+        tr_internal._dashboard_font.cache_clear()
+        mp.setattr(ctypes_mod, "windll", wd_zero, raising=False)
+        assert tr_internal._dashboard_font() == "Segoe UI"
+    tr_internal._dashboard_font.cache_clear()
+
     cache = LocalCache(tmp_path / "tr.db")
     pipe_srv = NamedPipeServer(cache=cache)
     # Kiểm tra pipe_server từ chối reason > 255 ký tự (NT3)
@@ -467,7 +512,19 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
         ui_dispatcher=shared_disp,
     )
     assert "chờ kết nối" in win.open(wait=True).status_summary
-    snapshot.update(active_seconds=6761, remaining_seconds=600, policy_version=2)
+    cfg_evt = type("_Evt", (), {"width": 720})()
+    for seq, cb in list(tk_mod.bindings):
+        if seq == "<Configure>":
+            cb(cfg_evt)
+    toggle_btns = [b for b in tk_mod.buttons if b.text == "Xem thêm"]
+    assert len(toggle_btns) == 4
+    toggle_btns[0].command()
+    assert toggle_btns[0].text == "Thu gọn"
+    toggle_btns[0].command()
+    assert toggle_btns[0].text == "Xem thêm"
+    snapshot.update(
+        active_seconds=6761, remaining_seconds=600, policy_version=2
+    )
     assert tk_mod.status_updated.wait(timeout=2)
     # Mở lần 2 khi cửa sổ đang mở sẽ lift/focus chứ không tạo Toplevel mới
     win.open(wait=True)

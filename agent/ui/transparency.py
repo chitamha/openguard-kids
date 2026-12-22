@@ -49,15 +49,24 @@ def _dashboard_font() -> str:
 
         bundled = getattr(sys, "_MEIPASS", None)
         fonts = (
-            Path(bundled) / "dashboard-fonts" if bundled
-            else Path(__file__).resolve().parents[1] / "installer" / "windows" / "fonts"
+            Path(bundled) / "dashboard-fonts"
+            if bundled
+            else (
+                Path(__file__).resolve().parents[1]
+                / "installer"
+                / "windows"
+                / "fonts"
+            )
         )
         add_font = ctypes.windll.gdi32.AddFontResourceExW
-        regular = add_font(str(fonts / "BeVietnamPro-Regular.ttf"), 0x10, None)
+        regular = add_font(
+            str(fonts / "BeVietnamPro-Regular.ttf"), 0x10, None
+        )
         bold = add_font(str(fonts / "BeVietnamPro-Bold.ttf"), 0x10, None)
         if regular and bold:
             return "Be Vietnam Pro"
     return "Segoe UI"
+
 
 WHAT_WE_RECORD: tuple[str, ...] = (
     "Tên ứng dụng em đang mở (ví dụ: Paint, Word, Game).",
@@ -103,12 +112,14 @@ class TransparencyContent:
     emergency_sites: tuple[str, ...]
     used_today: str = "Chưa có dữ liệu"
     remaining_today: str = "Chưa có dữ liệu"
-    connection: str = "Đang chờ kết nối với dịch vụ OpenGuard Kids trên máy tính."
+    connection: str = (
+        "Đang chờ kết nối với dịch vụ OpenGuard Kids trên máy tính."
+    )
     online: bool = False
 
 
 def _format_used_time(seconds: float) -> str:
-    """Match the dashboard's nearest-minute display for elapsed whole seconds."""
+    """Match dashboard's nearest-minute display for elapsed whole seconds."""
     elapsed = max(0, int(seconds))
     if 0 < elapsed < 60:
         return f"{elapsed} giây"
@@ -123,7 +134,9 @@ def build_transparency_content(
     used = remaining = "Chưa có dữ liệu"
     online = bool(status and status.get("server_online"))
     if not status:
-        connection = summary = "Đang chờ kết nối với dịch vụ OpenGuard Kids trên máy tính."
+        connection = summary = (
+            "Đang chờ kết nối với dịch vụ OpenGuard Kids trên máy tính."
+        )
     else:
         eff_sec, curfew_dominant = compute_effective_remaining(status)
         rem_text = format_remaining_text(eff_sec)
@@ -347,46 +360,114 @@ class TransparencyWindow:
             win.protocol("WM_DELETE_WINDOW", _on_close)
             win.bind("<Escape>", lambda _event: _on_close())
 
-            footer = tk_mod.Frame(win, bg="white", highlightbackground=BORDER, highlightthickness=1)
+            footer = tk_mod.Frame(
+                win,
+                bg="white",
+                highlightbackground=BORDER,
+                highlightthickness=1,
+            )
             footer.pack(side="bottom", fill="x")
             actions = tk_mod.Frame(footer, bg="white")
             actions.pack(anchor="e", padx=22, pady=12)
             for text, callback, bg, fg, hover in (
-                ("Xin thêm giờ", self._prompt_and_send_more_time, PURPLE, "white", "#4c33a9"),
-                ("Báo chặn nhầm", self._prompt_and_send_false_block, LAVENDER, "#49349e", "#e0d9ff"),
+                (
+                    "Xin thêm giờ",
+                    self._prompt_and_send_more_time,
+                    PURPLE,
+                    "white",
+                    "#4c33a9",
+                ),
+                (
+                    "Báo chặn nhầm",
+                    self._prompt_and_send_false_block,
+                    LAVENDER,
+                    "#49349e",
+                    "#e0d9ff",
+                ),
             ):
                 tk_mod.Button(
-                    actions, text=text, command=callback, bg=bg, fg=fg,
-                    activebackground=hover, activeforeground=fg, cursor="hand2",
-                    font=(font, 10, "bold"), padx=16, pady=10, relief="flat",
-                    borderwidth=0, highlightthickness=2, highlightbackground="white",
-                    highlightcolor=PURPLE, takefocus=True,
+                    actions,
+                    text=text,
+                    command=callback,
+                    bg=bg,
+                    fg=fg,
+                    activebackground=hover,
+                    activeforeground=fg,
+                    cursor="hand2",
+                    font=(font, 10, "bold"),
+                    padx=16,
+                    pady=10,
+                    relief="flat",
+                    borderwidth=0,
+                    highlightthickness=2,
+                    highlightbackground="white",
+                    highlightcolor=PURPLE,
+                    takefocus=True,
                 ).pack(side="left", padx=(8, 0))
 
             scroll = tk_mod.Scrollbar(win, orient="vertical")
             scroll.pack(side="right", fill="y")
-            canvas = tk_mod.Canvas(win, bg=PAGE, highlightthickness=0, yscrollcommand=scroll.set)
+            canvas = tk_mod.Canvas(
+                win,
+                bg=PAGE,
+                highlightthickness=0,
+                yscrollcommand=scroll.set,
+            )
             canvas.pack(fill="both", expand=True)
             scroll.configure(command=canvas.yview)
             content_frame = tk_mod.Frame(canvas, bg=PAGE)
-            content_item = canvas.create_window((0, 0), window=content_frame, anchor="nw")
-            content_frame.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
-            win.bind("<MouseWheel>", lambda event: canvas.yview_scroll(-event.delta // 120, "units"))
-            win.bind("<Prior>", lambda _event: canvas.yview_scroll(-1, "pages"))
-            win.bind("<Next>", lambda _event: canvas.yview_scroll(1, "pages"))
+            content_item = canvas.create_window(
+                (0, 0), window=content_frame, anchor="nw"
+            )
+            content_frame.bind(
+                "<Configure>",
+                lambda _event: canvas.configure(
+                    scrollregion=canvas.bbox("all")
+                ),
+            )
+            win.bind(
+                "<MouseWheel>",
+                lambda event: canvas.yview_scroll(
+                    -event.delta // 120, "units"
+                ),
+            )
+            win.bind(
+                "<Prior>",
+                lambda _event: canvas.yview_scroll(-1, "pages"),
+            )
+            win.bind(
+                "<Next>",
+                lambda _event: canvas.yview_scroll(1, "pages"),
+            )
 
-            def label(parent: Any, text: str, bg: str, *, size: int = 10,
-                      color: str = INK, bold: bool = False) -> Any:
+            def label(
+                parent: Any,
+                text: str,
+                bg: str,
+                *,
+                size: int = 10,
+                color: str = INK,
+                bold: bool = False,
+            ) -> Any:
                 return tk_mod.Label(
-                    parent, text=text, bg=bg, fg=color, anchor="w", justify="left",
+                    parent,
+                    text=text,
+                    bg=bg,
+                    fg=color,
+                    anchor="w",
+                    justify="left",
                     font=(font, size, "bold" if bold else "normal"),
                 )
 
             hero = tk_mod.Frame(content_frame, bg=LAVENDER)
             hero.pack(fill="x", padx=22, pady=(14, 10))
-            label(hero, "OpenGuard Kids  ·  Góc của bé", LAVENDER, color="#49349e", bold=True).pack(
-                fill="x", padx=18, pady=(9, 2)
-            )
+            label(
+                hero,
+                "OpenGuard Kids  ·  Góc của bé",
+                LAVENDER,
+                color="#49349e",
+                bold=True,
+            ).pack(fill="x", padx=18, pady=(9, 2))
             title = label(hero, content.title, LAVENDER, size=16, bold=True)
             title.pack(fill="x", padx=18)
             greeting = label(hero, content.greeting, LAVENDER, color=MUTED)
@@ -396,19 +477,45 @@ class TransparencyWindow:
             metrics.pack(fill="x", padx=22)
             metrics.grid_columnconfigure((0, 1), weight=1, uniform="metric")
             values = []
-            for column, (heading, value, color) in enumerate((
-                ("Đã dùng hôm nay trên máy này", content.used_today, "#49349e"),
-                ("Thời gian còn lại hôm nay", content.remaining_today, "#17664e"),
-            )):
-                card = tk_mod.Frame(metrics, bg="white", highlightbackground=BORDER, highlightthickness=1)
-                card.grid(row=0, column=column, sticky="nsew", padx=(0, 6) if column == 0 else (6, 0))
-                label(card, heading, "white", color=MUTED).pack(fill="x", padx=14, pady=(8, 0))
-                metric_value = label(card, value, "white", size=15, color=color, bold=True)
+            for column, (heading, value, color) in enumerate(
+                (
+                    (
+                        "Đã dùng hôm nay trên máy này",
+                        content.used_today,
+                        "#49349e",
+                    ),
+                    (
+                        "Thời gian còn lại hôm nay",
+                        content.remaining_today,
+                        "#17664e",
+                    ),
+                )
+            ):
+                card = tk_mod.Frame(
+                    metrics,
+                    bg="white",
+                    highlightbackground=BORDER,
+                    highlightthickness=1,
+                )
+                card.grid(
+                    row=0,
+                    column=column,
+                    sticky="nsew",
+                    padx=(0, 6) if column == 0 else (6, 0),
+                )
+                label(card, heading, "white", color=MUTED).pack(
+                    fill="x", padx=14, pady=(8, 0)
+                )
+                metric_value = label(
+                    card, value, "white", size=15, color=color, bold=True
+                )
                 metric_value.pack(fill="x", padx=14, pady=(2, 9))
                 values.append(metric_value)
 
             tone = MINT if content.online else LAVENDER
-            status_label = label(content_frame, content.connection, tone, color=INK)
+            status_label = label(
+                content_frame, content.connection, tone, color=INK
+            )
             status_label.configure(padx=12, pady=5)
             status_label.pack(fill="x", padx=22, pady=(8, 12))
             provider = self._status_provider
@@ -426,7 +533,8 @@ class TransparencyWindow:
                         values[0].configure(text=latest.used_today)
                         values[1].configure(text=latest.remaining_today)
                         status_label.configure(
-                            text=latest.connection, bg=MINT if latest.online else LAVENDER,
+                            text=latest.connection,
+                            bg=MINT if latest.online else LAVENDER,
                         )
                     root.after(1000, refresh_status)
 
@@ -434,15 +542,30 @@ class TransparencyWindow:
 
             sections = (
                 ("Ứng dụng ghi nhận gì?", content.what_we_record, MINT),
-                ("Ứng dụng không ghi nhận gì?", content.what_we_never_record, LAVENDER),
+                (
+                    "Ứng dụng không ghi nhận gì?",
+                    content.what_we_never_record,
+                    LAVENDER,
+                ),
                 ("Quyền lợi của em", content.child_rights, LAVENDER),
-                ("Kênh an toàn luôn mở", (", ".join(content.emergency_sites),), MINT),
+                (
+                    "Kênh an toàn luôn mở",
+                    (", ".join(content.emergency_sites),),
+                    MINT,
+                ),
             )
             headings = []
             entries = []
 
-            def add_section(heading: str, items: tuple[str, ...], background: str) -> None:
-                card = tk_mod.Frame(content_frame, bg="white", highlightbackground=BORDER, highlightthickness=1)
+            def add_section(
+                heading: str, items: tuple[str, ...], background: str
+            ) -> None:
+                card = tk_mod.Frame(
+                    content_frame,
+                    bg="white",
+                    highlightbackground=BORDER,
+                    highlightthickness=1,
+                )
                 card.pack(fill="x", padx=22, pady=(0, 7))
                 bar = tk_mod.Frame(card, bg=background)
                 bar.pack(fill="x")
@@ -456,12 +579,22 @@ class TransparencyWindow:
                         details.pack(fill="x", pady=(8, 2))
                     else:
                         details.pack_forget()
-                    button.configure(text="Thu gọn" if expanded else "Xem thêm")
+                    button.configure(
+                        text="Thu gọn" if expanded else "Xem thêm"
+                    )
 
                 button = tk_mod.Button(
-                    bar, text="Xem thêm", command=toggle, width=10, relief="flat",
-                    bg=background, fg="#17664e" if background == MINT else "#49349e",
-                    font=(font, 10, "bold"), cursor="hand2", bd=0, pady=7,
+                    bar,
+                    text="Xem thêm",
+                    command=toggle,
+                    width=10,
+                    relief="flat",
+                    bg=background,
+                    fg="#17664e" if background == MINT else "#49349e",
+                    font=(font, 10, "bold"),
+                    cursor="hand2",
+                    bd=0,
+                    pady=7,
                 )
                 button.pack(side="right", padx=6)
                 header = label(bar, heading, background, bold=True)
@@ -482,7 +615,9 @@ class TransparencyWindow:
                 for item in headings:
                     item.configure(wraplength=max(160, event.width - 220))
                 for item in values:
-                    item.configure(wraplength=max(180, (event.width - 56) // 2 - 30))
+                    item.configure(
+                        wraplength=max(180, (event.width - 56) // 2 - 30)
+                    )
 
             canvas.bind("<Configure>", fit_content)
 

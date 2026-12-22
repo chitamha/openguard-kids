@@ -359,7 +359,9 @@ def test_upgraded_ui_routes_timeline_block_and_design_tokens(
     assert "Dòng thời gian" in tl_res.text
     assert "Trạng thái sử dụng" in tl_res.text
     assert "Truy vấn tên miền (DNS)" in tl_res.text
-    footer = tl_res.text.split('<footer class="footer">', 1)[1].split("</footer>", 1)[0]
+    footer = tl_res.text.split('<footer class="footer">', 1)[1].split(
+        "</footer>", 1
+    )[0]
     assert "OpenGuard Kids" in footer
     assert "Tự động xóa nhật ký" not in footer
     assert "Góc của bé" not in footer

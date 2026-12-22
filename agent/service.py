@@ -2257,7 +2257,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.scm:
         manager = importlib.import_module("servicemanager")
         manager.Initialize()
-        manager.PrepareToHostSingle(OpenGuardKidsService or create_win32_service_class())
+        manager.PrepareToHostSingle(
+            OpenGuardKidsService or create_win32_service_class()
+        )
         manager.StartServiceCtrlDispatcher()
         return 0
 

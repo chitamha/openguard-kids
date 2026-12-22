@@ -1394,7 +1394,8 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
     )
     assert svc_cls._svc_name_ == SERVICE_NAME
     assert svc_cls._exe_name_ == sys.executable
-    assert svc_cls._exe_args_ == f'-I -B "{Path(service_mod.__file__).resolve()}" --scm'
+    expected_svc_path = Path(service_mod.__file__).resolve()
+    assert svc_cls._exe_args_ == f'-I -B "{expected_svc_path}" --scm'
     svc_inst = svc_cls(["ogk"])
     svc_inst._runner = WindowsServiceRunner(coord_bg)
     monkeypatch.setattr(svc_inst._runner, "run", lambda: 1)
@@ -1500,7 +1501,9 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
         create_win32_service_class()
 
 
-def test_scm_dispatches_registered_service(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_scm_dispatches_registered_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from agent import service
 
     calls = []

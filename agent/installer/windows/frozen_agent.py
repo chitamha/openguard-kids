@@ -36,11 +36,18 @@ def pair(url: str, pin: str) -> int:
     from agent.storage.local_cache import default_data_dir
 
     url = normalize_server_url(url)
-    if not url.startswith("https://") or not (len(pin) == 8 and pin.isascii() and pin.isdigit()):
+    if not url.startswith("https://") or not (
+        len(pin) == 8 and pin.isascii() and pin.isdigit()
+    ):
         return 10
     folder = default_data_dir()
-    if folder.is_symlink() or folder.is_junction() or not apply_directory_acl(folder).applied:
+    if (
+        folder.is_symlink()
+        or folder.is_junction()
+        or not apply_directory_acl(folder).applied
+    ):
         return 11
+
     class SetupConfigManager(AgentConfigManager):
         def load(self, *, apply_env: bool = True):
             config = super().load(apply_env=apply_env)
@@ -49,7 +56,9 @@ def pair(url: str, pin: str) -> int:
                 # under the same protected install directory as the Agent.
                 ca = Path(__file__).with_name("openguard-local-ca.pem")
                 if ca.is_file():
-                    return replace(config, ca_bundle_path=str(ca), verify_tls=True)
+                    return replace(
+                        config, ca_bundle_path=str(ca), verify_tls=True
+                    )
             return config
 
     manager = SetupConfigManager(env={})
@@ -90,7 +99,9 @@ def main(args: list[str]) -> int:
 
         from agent.tray_app import main as tray_main
 
-        mutex = win32event.CreateMutex(None, False, r"Local\OpenGuardKids.Tray")
+        mutex = win32event.CreateMutex(
+            None, False, r"Local\OpenGuardKids.Tray"
+        )
         if win32api.GetLastError() == winerror.ERROR_ALREADY_EXISTS:
             return 0
         try:
@@ -105,21 +116,38 @@ def main(args: list[str]) -> int:
         from agent.service import create_win32_service_class
         from agent.tray_app import TrayAppController
         from agent.ui.tray import create_tray_icon_image
-        from agent.installer.uninstall_auth import verify_parent_and_record_uninstall
+        from agent.installer.uninstall_auth import (
+            verify_parent_and_record_uninstall,
+        )
 
-        return 0 if all((
-            pystray.Icon, TrayAppController, websockets.connect,
-            Path(certifi.where()).is_file(), create_tray_icon_image().size == (64, 64),
-            tkinter.Tcl().eval("expr 1+1") == "2", verify_parent_and_record_uninstall,
-            create_win32_service_class()._svc_name_ == "OpenGuardKidsAgent",
-        )) else 20
+        return (
+            0
+            if all(
+                (
+                    pystray.Icon,
+                    TrayAppController,
+                    websockets.connect,
+                    Path(certifi.where()).is_file(),
+                    create_tray_icon_image().size == (64, 64),
+                    tkinter.Tcl().eval("expr 1+1") == "2",
+                    verify_parent_and_record_uninstall,
+                    create_win32_service_class()._svc_name_
+                    == "OpenGuardKidsAgent",
+                )
+            )
+            else 20
+        )
     if args == ["--pair-stdin"]:
         return pair(*read_input())
     if args == ["--authorize-removal"]:
-        from agent.installer.uninstall_auth import verify_parent_and_record_uninstall
+        from agent.installer.uninstall_auth import (
+            verify_parent_and_record_uninstall,
+        )
 
         email, password, recovery = read_input()
-        result = verify_parent_and_record_uninstall(email, password, recovery_code=recovery or None)
+        result = verify_parent_and_record_uninstall(
+            email, password, recovery_code=recovery or None
+        )
         return 0 if result.authorized else 16
     return 2
 
@@ -129,5 +157,3 @@ if __name__ == "__main__":
         sys.exit(main(sys.argv[1:]))
     except Exception:
         sys.exit(21)
-
-
