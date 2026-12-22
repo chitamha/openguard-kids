@@ -68,6 +68,7 @@ def _make_ssl_ctx_from_pem(
 ) -> ssl.SSLContext:
     purpose = ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT
     ctx = ssl.SSLContext(purpose)
+    ctx.num_tickets = 0
     with (
         tempfile.NamedTemporaryFile(delete=False, suffix=".pem") as cf,
         tempfile.NamedTemporaryFile(delete=False, suffix=".pem") as kf,
@@ -365,6 +366,7 @@ def test_mitm_https_blocked_allowed_and_error_branches(
 ) -> None:
     ca_cert, ca_key = _make_test_ca()
     proxy = LocalHTTPProxy(
+        port=0,
         url_rules=[UrlPathRule("video.test", "/shorts", "No shorts")],
         mitm_ca_cert=ca_cert,
         mitm_ca_key=ca_key,
@@ -415,13 +417,9 @@ def test_mitm_https_blocked_allowed_and_error_branches(
     def _run_mitm_client(
         request_bytes: bytes, *, close_after_tls: bool = False
     ) -> bytes:
-        cli_end, srv_end = socket.socketpair()
-        t = threading.Thread(
-            target=proxy._handle_client, args=(srv_end,), daemon=True
-        )
-        t.start()
-        try:
-            cli_end.settimeout(2.0)
+        with real_create_conn(
+            ("127.0.0.1", proxy.bound_port), timeout=2.0
+        ) as cli_end:
             cli_end.sendall(
                 b"CONNECT video.test:443 HTTP/1.1\r\n"
                 b"Host: video.test:443\r\n\r\n"
@@ -433,34 +431,39 @@ def test_mitm_https_blocked_allowed_and_error_branches(
             ) as tls_cli:
                 if close_after_tls:
                     tls_cli.sendall(b"GET /partial HTTP/1.1\r\n")
-                    with contextlib.suppress(ssl.SSLEOFError):
+                    with contextlib.suppress(
+                        ssl.SSLEOFError,
+                        BrokenPipeError,
+                        ConnectionResetError,
+                    ):
                         tls_cli.unwrap()
                     return b""
                 tls_cli.sendall(request_bytes)
                 return _recv_all(tls_cli)
-        finally:
-            cli_end.close()
-            t.join(timeout=2.0)
 
-    # Blocked HTTPS path -> 403 NT4 HTML.
-    resp_blk = _run_mitm_client(
-        b"GET /shorts/123 HTTP/1.1\r\nHost: video.test\r\n\r\n"
-    )
-    assert b"403 Forbidden" in resp_blk
-    assert proxy.drain_blocked_events()[0].subject == "video.test"
+    proxy.start(background=True)
+    assert proxy.wait_until_ready(timeout=2.0)
+    try:
+        # Blocked HTTPS path -> 403 NT4 HTML.
+        resp_blk = _run_mitm_client(
+            b"GET /shorts/123 HTTP/1.1\r\nHost: video.test\r\n\r\n"
+        )
+        assert b"403 Forbidden" in resp_blk
+        assert proxy.drain_blocked_events()[0].subject == "video.test"
 
-    # Allowed HTTPS path -> relayed to TLS upstream.
-    resp_ok = _run_mitm_client(
-        b"GET /watch?v=1 HTTP/1.1\r\nHost: video.test\r\n\r\n"
-    )
-    assert resp_ok.endswith(b"\r\n\r\nALLOW")
+        # Allowed HTTPS path -> relayed to TLS upstream.
+        resp_ok = _run_mitm_client(
+            b"GET /watch?v=1 HTTP/1.1\r\nHost: video.test\r\n\r\n"
+        )
+        assert resp_ok.endswith(b"\r\n\r\nALLOW")
 
-    # MITM early returns: EOF and malformed request line.
-    assert _run_mitm_client(b"", close_after_tls=True) == b""
-    assert _run_mitm_client(b"BAD\r\n\r\n") == b""
-
-    up_srv.close()
-    up_t.join(timeout=2.0)
+        # MITM early returns: EOF and malformed request line.
+        assert _run_mitm_client(b"", close_after_tls=True) == b""
+        assert _run_mitm_client(b"BAD\r\n\r\n") == b""
+    finally:
+        proxy.stop(timeout_sec=2.0)
+        up_srv.close()
+        up_t.join(timeout=2.0)
 
     # _handle_client OSError & close() OSError.
     class _BrokenSock:

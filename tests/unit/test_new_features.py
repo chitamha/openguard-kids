@@ -60,6 +60,10 @@ def _clean_limiters() -> Any:
     enrollment_pin_store.clear()
 
 
+def _xor_protect(data: bytes) -> bytes:
+    return bytes(b ^ 0x5A for b in data)
+
+
 def _register_and_login(
     client: TestClient,
     email: str,
@@ -192,7 +196,12 @@ def test_bonus_time_syncs_across_reports_policy_heartbeat_and_agent(
     assert hb_res.json()["bonus_minutes_today"] == 15
 
     # Reconcile GRANT_TIME + bonus_minutes_today without double counting
-    cfg_mgr = AgentConfigManager(tmp_path / "config.json")
+    cfg_mgr = AgentConfigManager(
+        tmp_path / "config.json",
+        protect_fn=_xor_protect,
+        unprotect_fn=_xor_protect,
+        env={},
+    )
     cfg_mgr.save(
         AgentConfig(
             server_url="http://testserver",

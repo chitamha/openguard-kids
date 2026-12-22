@@ -83,6 +83,10 @@ from server.app.schemas.policy import (
 )
 
 
+def _xor_protect(data: bytes) -> bytes:
+    return bytes(b ^ 0x5A for b in data)
+
+
 def _fake_resp(status: int, data: Any = None) -> Any:
     return types.SimpleNamespace(
         status_code=status,
@@ -274,7 +278,12 @@ def test_agent_small_module_gaps(
     assert procs[2].terminated is True
 
     # uninstall_auth.py: totp_code forwarded in login body.
-    cfg_mgr = AgentConfigManager(tmp_path / "u_cfg.json")
+    cfg_mgr = AgentConfigManager(
+        tmp_path / "u_cfg.json",
+        protect_fn=_xor_protect,
+        unprotect_fn=_xor_protect,
+        env={},
+    )
     cfg_mgr.save(
         AgentConfig(
             server_url="https://api.example.com",
@@ -540,7 +549,12 @@ def test_agent_service_coverage_gaps(
     assert _parse_iso_to_epoch("2026-12-22T05:00:00Z") is not None
     assert _parse_iso_to_epoch("2026-12-22T05:00:00") is not None
 
-    cfg_mgr = AgentConfigManager(tmp_path / "svc_cfg.json")
+    cfg_mgr = AgentConfigManager(
+        tmp_path / "svc_cfg.json",
+        protect_fn=_xor_protect,
+        unprotect_fn=_xor_protect,
+        env={},
+    )
     cfg_mgr.save(
         AgentConfig(
             server_url="https://api.guard.test",

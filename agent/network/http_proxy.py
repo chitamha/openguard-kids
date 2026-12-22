@@ -502,6 +502,7 @@ class LocalHTTPProxy:
                 self._cert_cache[hostname] = pair
         cert_pem, key_pem = pair
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.num_tickets = 0
         with (
             tempfile.NamedTemporaryFile(delete=False, suffix=".pem") as cf,
             tempfile.NamedTemporaryFile(delete=False, suffix=".pem") as kf,
