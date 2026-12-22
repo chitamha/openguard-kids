@@ -10,7 +10,8 @@ Phạm vi gồm Agent Windows, Dashboard và Server. Các nguyên tắc áp dụ
 
 Máy tính cũng tra cứu tên trang web, ví dụ `vi.wikipedia.org`. Một trang có thể tự tra cứu nhiều tên khác nhau. Vì vậy, một lượt tra cứu chưa chắc là một lần em tự mở trang. Ba mẹ có thể xem tên miền trong nhật ký. Ứng dụng không đọc nội dung trang, tin nhắn hay bài làm, không ghi phím em gõ, chụp màn hình, thu âm hoặc quay phim.
 
-- **Xem thông tin của em.** Bấm biểu tượng chiếc khiên ở khay hệ thống, chọn **Xem báo cáo & nhật ký của em** hoặc vào `/dashboard/child-view`. Em có thể xem thời gian đã dùng, hạn mức, các lần bị chặn và thay đổi quy tắc của mình.
+- Bấm biểu tượng chiếc khiên ở khay hệ thống rồi chọn **Ứng dụng này ghi nhận gì về em?**. Bấm **Xem thêm** để đọc từng mục về dữ liệu, quyền lợi và các kênh an toàn. Bấm **Thu gọn** khi đọc xong.
+- Để mở **Góc của bé**, chọn **Xem báo cáo nhật ký của em** hoặc vào `/dashboard/child-view`. Em có thể xem thời gian đã dùng, hạn mức, các lần bị chặn và thay đổi quy tắc của mình.
 - **Hỏi ba mẹ.** Chọn **Xin thêm giờ** hoặc **Báo chặn nhầm**. Ba mẹ đọc được lời nhắn em gửi. Chỉ cần viết lý do ngắn, ví dụ “Con cần thêm 15 phút để nộp bài”. Em có thể xem câu trả lời trong mục yêu cầu.
 - **Khi em cần giúp đỡ.** Bộ lọc dành riêng bảy địa chỉ bên dưới để em tìm trợ giúp. Nếu máy bị khóa, mất mạng hoặc em thấy việc theo dõi khiến mình lo lắng, hãy nói với một người lớn em tin tưởng.
 
@@ -72,8 +73,8 @@ Dashboard lấy Chart.js từ jsDelivr. Khi tải tài nguyên, trình duyệt k
 
 - [Kiểm tra dữ liệu NT2](../server/app/schemas/event.py) · [Đo sử dụng](../agent/service.py) · [Lọc DNS](../agent/network/dns_proxy.py) · [Hàng đợi cục bộ](../agent/storage/local_cache.py)
 - [Quyền xem nhật ký](../server/app/api/v1/audit.py) · [Tổng hợp báo cáo](../server/app/api/v1/reports.py) · [Quyền xuất tệp](../server/app/api/v1/export.py)
-- [Thời hạn mặc định](../server/app/core/config.py) · [Tác vụ dọn dữ liệu](../server/app/core/cleanup_tasks.py) · [Xóa theo yêu cầu](../server/app/api/v1/events.py) · [Gỡ Agent](../agent/installer/uninstall_service.bat)
-- [Đóng góp TV1](drafts/TV1_STEP3A_PRIVACY_THREAT_DRAFT.md) · [Đóng góp TV2](drafts/TV2_STEP4A_PRIVACY_THREAT_DRAFT.md) · [Mô hình đe dọa](THREATMODEL.md)
+- [Thời hạn mặc định](../server/app/core/config.py) · [Tác vụ dọn dữ liệu](../server/app/core/cleanup_tasks.py) · [Xóa theo yêu cầu](../server/app/api/v1/events.py) · [Gỡ bản chạy từ mã nguồn](../agent/installer/uninstall_service.bat)
+- [Gỡ bản EXE](../agent/installer/windows/Package.cs) · [Hướng dẫn cài và gỡ](../README.md) · [Mô hình đe dọa](THREATMODEL.md)
 
 ### Miền ngoài bộ mẫu
 

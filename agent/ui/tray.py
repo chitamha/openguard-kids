@@ -195,7 +195,7 @@ class SystemTrayIcon:
                 _run_cb(self._on_report_false_block),
             ),
             pystray_mod.MenuItem(
-                "Xem báo cáo & nhật ký của em",
+                "Xem báo cáo nhật ký của em",
                 _run_cb(self._on_open_child_dashboard),
             ),
         )

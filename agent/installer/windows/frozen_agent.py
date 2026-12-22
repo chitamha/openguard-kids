@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
+
+LOCAL_HTTPS_URL = "https://127.0.0.1:8443"
 
 
 def read_input() -> list[str]:
@@ -38,7 +41,18 @@ def pair(url: str, pin: str) -> int:
     folder = default_data_dir()
     if folder.is_symlink() or folder.is_junction() or not apply_directory_acl(folder).applied:
         return 11
-    manager = AgentConfigManager(env={})
+    class SetupConfigManager(AgentConfigManager):
+        def load(self, *, apply_env: bool = True):
+            config = super().load(apply_env=apply_env)
+            if url == LOCAL_HTTPS_URL and not config.is_enrolled:
+                # In a local test build only, PyInstaller ships this public CA
+                # under the same protected install directory as the Agent.
+                ca = Path(__file__).with_name("openguard-local-ca.pem")
+                if ca.is_file():
+                    return replace(config, ca_bundle_path=str(ca), verify_tls=True)
+            return config
+
+    manager = SetupConfigManager(env={})
     config = manager.load(apply_env=False)
     if config.is_enrolled:
         return 12
@@ -50,6 +64,16 @@ def pair(url: str, pin: str) -> int:
             return 13
         if exc.status_code == 429:
             return 14
+        if exc.error_code == "DEVICE_ALREADY_PAIRED" or exc.status_code == 409:
+            return 17
+        if exc.error_code == "PIN_EXPIRED_OR_INVALID":
+            return 18
+        if exc.error_code == "INVALID_DEVICE_FINGERPRINT":
+            return 19
+        if exc.status_code == 200:
+            return 22
+        if exc.status_code and 300 <= exc.status_code <= 599:
+            return exc.status_code
         return 15
     return 0
 

@@ -113,14 +113,22 @@ def _fake_tk_bundle(
             events.append("widget")
             self.command = _kwargs.get("command")
 
-        def configure(self, *, text: str) -> None:
-            events.append(text)
-            status_updated.set()
+        def configure(self, **kwargs: Any) -> None:
+            if "text" in kwargs:
+                text = kwargs["text"]
+                events.append(text)
+                if text.startswith("Phiên bản quy tắc:"):
+                    status_updated.set()
 
         def pack(self, *_args: Any, **_kwargs: Any) -> None:
             pass
 
-    class _FakeToplevel:
+        grid = grid_columnconfigure = bind = set = yview = pack
+
+        def create_window(self, *_args: Any, **_kwargs: Any) -> int:
+            return 1
+
+    class _FakeToplevel(_FakeWidget):
         def __init__(self, _parent: Any = None) -> None:
             events.append("toplevel")
             self.close_cb: Any = None
@@ -133,6 +141,14 @@ def _fake_tk_bundle(
 
         def geometry(self, _geom: str) -> None:
             pass
+
+        minsize = _FakeWidget.pack
+
+        def winfo_screenwidth(self) -> int:
+            return 1024
+
+        def winfo_screenheight(self) -> int:
+            return 768
 
         def protocol(self, _name: str, cb: Any) -> None:
             self.close_cb = cb
@@ -185,6 +201,8 @@ def _fake_tk_bundle(
             "Label": _FakeWidget,
             "status_updated": status_updated,
             "Frame": _FakeWidget,
+            "Canvas": _FakeWidget,
+            "Scrollbar": _FakeWidget,
             "Button": _FakeWidget,
         },
     )()
@@ -453,7 +471,10 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
     assert tk_mod.status_updated.wait(timeout=2)
     # Mở lần 2 khi cửa sổ đang mở sẽ lift/focus chứ không tạo Toplevel mới
     win.open(wait=True)
-    assert build_transparency_content(snapshot).status_summary in ev
+    updated = build_transparency_content(snapshot)
+    assert updated.used_today in ev
+    assert updated.remaining_today in ev
+    assert updated.connection in ev
     assert "toplevel" in ev and "lift" in ev and "focus" in ev
     assert ev.count("tk_root") == 1
     win._active_win.close_cb()

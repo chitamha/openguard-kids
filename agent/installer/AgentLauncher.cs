@@ -12,7 +12,12 @@ internal static class AgentLauncher
 {
     const string Service = "OpenGuardKidsAgent";
     const string Title = "OpenGuard Kids";
+#if PACKAGED
     static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
+#else
+    // The development launcher lives in dist\dev, relative to the checkout.
+    static readonly string Root = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\.."));
+#endif
 
     delegate bool WindowVisitor(IntPtr window, IntPtr data);
     [DllImport("user32.dll")]
@@ -69,10 +74,18 @@ internal static class AgentLauncher
             using (var service = new ServiceController(Service))
             {
                 if (!first) return 0;
+#if PACKAGED
+                string program = Path.Combine(Root, "OpenGuardAgent.exe");
+                string arguments = "--tray";
+                if (!File.Exists(program)) throw new FileNotFoundException("Thiếu OpenGuardAgent.exe.");
+#else
                 string python = Path.Combine(Root, @".venv\Scripts\pythonw.exe");
                 string tray = Path.Combine(Root, @"agent\tray_app.py");
                 if (!File.Exists(python) || !File.Exists(tray))
-                    throw new FileNotFoundException("Hãy đặt file EXE trong thư mục dự án có .venv và agent.");
+                    throw new FileNotFoundException(@"Chạy trình mở từ dist\dev trong dự án có .venv và agent.");
+                string program = python;
+                string arguments = "\"" + tray + "\"";
+#endif
                 var status = service.Status;
                 bool hasTray = TrayPresent();
                 if (check) return 0;
@@ -81,7 +94,7 @@ internal static class AgentLauncher
                 if (service.Status == ServiceControllerStatus.Stopped)
                     StartAgent(service);
                 if (!hasTray && !TrayPresent())
-                    Process.Start(new ProcessStartInfo(python, "\"" + tray + "\"") {
+                    Process.Start(new ProcessStartInfo(program, arguments) {
                         UseShellExecute = false, WorkingDirectory = Root, CreateNoWindow = true
                     }).Dispose();
                 service.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(30));

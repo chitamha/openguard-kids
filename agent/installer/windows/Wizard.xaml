@@ -45,7 +45,7 @@
         </Style>
     </Window.Resources>
     <Viewbox Stretch="Uniform">
-    <Grid Width="884" Height="580">
+    <Grid Width="884" Height="580" Background="White">
         <Grid.ColumnDefinitions><ColumnDefinition Width="372"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
         <Border Margin="14" Background="#F0EDFF" CornerRadius="22">
         <Grid>
@@ -104,7 +104,10 @@
                 <TextBlock x:Name="ServerLabel" Margin="0,21,0,7" FontWeight="Bold">Địa chỉ máy chủ</TextBlock>
                 <TextBox x:Name="Server" AutomationProperties.Name="Địa chỉ máy chủ" Style="{StaticResource field}" MaxLength="512" Text="https://openguard-kids.duckdns.org"/>
                 <TextBlock x:Name="PinLabel" Margin="0,15,0,7" FontWeight="Bold">Mã PIN ghép nối</TextBlock>
-                <PasswordBox x:Name="Pin" AutomationProperties.Name="Mã PIN ghép nối" Style="{StaticResource field}" FontSize="18" MaxLength="8"/>
+                <DockPanel>
+                    <Button x:Name="PastePin" DockPanel.Dock="Right" Height="44" Margin="8,0,0,0" Background="#EFECFF" Foreground="#5338BA" FontSize="13">Dán mã</Button>
+                    <PasswordBox x:Name="Pin" AutomationProperties.Name="Mã PIN ghép nối" Style="{StaticResource field}" FontSize="18" MaxLength="64"/>
+                </DockPanel>
                 <TextBlock x:Name="Hint" Margin="0,7,0,0" Foreground="#58657A" FontSize="12">Mã gồm 8 chữ số và có hiệu lực trong 10 phút.</TextBlock>
                 <StackPanel x:Name="Offline" Visibility="Collapsed">
                     <TextBlock FontSize="13" Margin="0,10,0,5">Mã khôi phục nếu máy đang ngoại tuyến</TextBlock>
