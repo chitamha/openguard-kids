@@ -37,7 +37,7 @@ class AppGroupBudgetTracker:
         self._paused: bool = False
 
     def configure(self, raw_budgets: Iterable[Mapping[str, Any]]) -> None:
-        """Nạp danh sách nhóm ngân sách từ Policy, giữ nguyên số giây đã đếm."""
+        """Nạp danh sách nhóm ngân sách từ Policy, giữ số giây đã đếm."""
         parsed: dict[str, GroupBudgetConfig] = {}
         for item in raw_budgets:
             if not isinstance(item, Mapping):

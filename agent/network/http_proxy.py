@@ -233,7 +233,7 @@ def _rewrite_head_for_origin(
 
 
 class LocalHTTPProxy:
-    """Proxy HTTP/HTTPS cục bộ lọc theo đường dẫn URL (tuân thủ NT2/NT4/NT6)."""
+    """Proxy HTTP/HTTPS cục bộ lọc đường dẫn URL (NT2/NT4/NT6)."""
 
     def __init__(
         self,
@@ -575,8 +575,6 @@ class LocalHTTPProxy:
                 return
             head_bytes, leftover = head_res
             lines = head_bytes.decode("iso-8859-1").split("\r\n")
-            if not lines:
-                return
             parts = lines[0].split(" ")
             if len(parts) < 3:
                 return

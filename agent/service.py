@@ -1460,7 +1460,7 @@ class AgentServiceCoordinator:
     def flush_task_completions(
         self, config: AgentConfig | None = None
     ) -> int:
-        """Gửi các nhiệm vụ trẻ vừa hoàn thành lên POST /tasks/{id}/complete."""
+        """Gửi các nhiệm vụ vừa hoàn thành lên POST /tasks/{id}/complete."""
         cfg = self._config_manager.load() if config is None else config
         if not cfg.is_enrolled:
             return 0

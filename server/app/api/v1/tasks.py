@@ -297,7 +297,9 @@ async def complete_reward_task(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail={
                     "error_code": "CHILD_PROFILE_NOT_FOUND",
-                    "message": "Thiết bị không có quyền thao tác nhiệm vụ này.",
+                    "message": (
+                        "Thiết bị không có quyền thao tác nhiệm vụ này."
+                    ),
                 },
             )
         child = db.query(Child).filter(Child.id == task.child_id).first()

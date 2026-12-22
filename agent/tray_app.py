@@ -256,13 +256,14 @@ class TrayAppController:
         block_type = str(meta.get("block_type", "")).strip().lower()
         if content.kind == "task_assigned":
             self._tray.notify(content.title, content.message)
-            self._dialogs.show_task_prompt(
-                meta,
-                lambda tid: self._dispatch_menu_action(
+
+            def _on_task_done(tid: int) -> None:
+                self._dispatch_menu_action(
                     f"task-done-{tid}",
                     lambda: self._pipe_client.complete_task(tid),
-                ),
-            )
+                )
+
+            self._dialogs.show_task_prompt(meta, _on_task_done)
             return
         if content.kind == "block_reason" and block_type == "trang web":
             if not self._tray.notify(content.title, content.format_body()):

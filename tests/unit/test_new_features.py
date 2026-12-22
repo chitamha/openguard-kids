@@ -1,11 +1,11 @@
 """
 Tests covering all 7 bug fixes and newly added features:
-1. Bonus time quota synchronization (Server DB -> reports/policy/heartbeat -> Agent).
+1. Bonus time quota sync (Server DB -> reports/policy/heartbeat -> Agent).
 2. Schedule preset hover jitter fix (static layout height & scrollbar-gutter).
 3. Per-app-group independent budgets (study unlimited vs games 45 min).
-4. Reward tasks end-to-end (assign -> agent popup -> complete -> approve/reject).
-5. Local HTTP/HTTPS proxy path filtering (NT2/NT4/NT6 + MITM leaf cert + pause).
-6. 2-hour parent break mode (pause all controls, audit log, auto-resume, early end).
+4. Reward tasks e2e (assign -> agent popup -> complete -> approve/reject).
+5. Local HTTP/HTTPS proxy path filter (NT2/NT4/NT6 + MITM leaf cert + pause).
+6. 2-hour parent break (pause controls, audit log, auto-resume, early end).
 7. IP-based rate limits on mutation endpoints + RFC 6238 TOTP parent auth.
 """
 
@@ -81,7 +81,10 @@ def _register_and_login(
 
 
 def _create_child(
-    client: TestClient, headers: dict[str, str], name: str = "Bé Minh", age: int = 10
+    client: TestClient,
+    headers: dict[str, str],
+    name: str = "Bé Minh",
+    age: int = 10,
 ) -> dict[str, Any]:
     res = client.post(
         "/api/v1/policy/children",
@@ -188,7 +191,7 @@ def test_bonus_time_syncs_across_reports_policy_heartbeat_and_agent(
     assert hb_res.status_code == 200
     assert hb_res.json()["bonus_minutes_today"] == 15
 
-    # Agent reconciles GRANT_TIME command + bonus_minutes_today without double count
+    # Reconcile GRANT_TIME + bonus_minutes_today without double counting
     cfg_mgr = AgentConfigManager(tmp_path / "config.json")
     cfg_mgr.save(
         AgentConfig(
@@ -204,7 +207,9 @@ def test_bonus_time_syncs_across_reports_policy_heartbeat_and_agent(
     tracker = TimeTracker(idle_provider=lambda: 0.0, daily_limit_sec=3600.0)
 
     class _FakeHb:
-        def exchange(self, cfg: Any, used: int, st: str, ack: list[str]) -> Any:
+        def exchange(
+            self, cfg: Any, used: int, st: str, ack: list[str]
+        ) -> Any:
             r = client.post(
                 "/api/v1/heartbeat",
                 headers=dev_headers,
@@ -250,7 +255,9 @@ def test_dashboard_hover_jitter_css_and_template() -> None:
     assert "scrollbar-gutter: stable" in css
     assert "min-height: 2.75rem" in css
     assert ".matrix-ghost-banner.is-active" in css
-    assert 'id="matrix-ghost-preview-banner" class="matrix-ghost-banner"' in html
+    assert (
+        'id="matrix-ghost-preview-banner" class="matrix-ghost-banner"' in html
+    )
     assert "ghostBanner.classList.add('is-active')" in html
     assert "ghostBanner.classList.remove('is-active')" in html
     assert "ghostBanner.classList.add('hidden')" not in html
@@ -331,9 +338,8 @@ def test_app_group_budgets_two_independent_counters_and_hmac() -> None:
     assert pol_res.status_code == 200, pol_res.text
     pol_data = pol_res.json()
     assert verify_policy_hmac_sha256(pol_data, dev["hmac_secret"])
-    assert compute_policy_hmac_sha256(pol_data, dev["hmac_secret"]) == pol_data[
-        "hmac_signature"
-    ]
+    expected_hmac = compute_policy_hmac_sha256(pol_data, dev["hmac_secret"])
+    assert expected_hmac == pol_data["hmac_signature"]
 
 
 # ---------------------------------------------------------------------------
@@ -398,7 +404,9 @@ def test_reward_task_lifecycle_and_anti_idor(tmp_path: Path) -> None:
         manage_comm=False,
     )
     coord.handle_server_event({"type": "TASK_ASSIGNED", **task})
-    sync = pipe_srv.handle_request({"action": "SYNC_USER_STATE", "idle_seconds": 0})
+    sync = pipe_srv.handle_request(
+        {"action": "SYNC_USER_STATE", "idle_seconds": 0}
+    )
     assert any(n["kind"] == "task_assigned" for n in sync["notifications"])
 
     # IPC COMPLETE_TASK works cleanly
@@ -499,7 +507,7 @@ def test_local_http_proxy_path_filter_nt2_nt4_nt6_and_pause() -> None:
     )
     assert proxy.check_request("www.youtube.com", "/watch?v=123") == (None, "")
 
-    # Live HTTP proxy request returns 403 Vietnamese NT4 HTML and logs FQDN only
+    # Live HTTP proxy returns 403 Vietnamese NT4 HTML and logs FQDN only
     proxy.start(background=True)
     assert proxy.wait_until_ready(timeout=2.0)
     try:
@@ -676,7 +684,9 @@ def test_totp_setup_enable_login_replay_verify_and_disable() -> None:
         json={"email": email, "password": pw, "totp_code": valid_code},
     )
     assert ok_login.status_code == 200
-    new_headers = {"Authorization": f"Bearer {ok_login.json()['access_token']}"}
+    new_headers = {
+        "Authorization": f"Bearer {ok_login.json()['access_token']}"
+    }
 
     # Replay of same code in same 30s window -> rejected
     replay = client.post(

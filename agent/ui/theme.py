@@ -405,18 +405,28 @@ def make_nav_icon(
     elif kind == "requests":
         top, bot = int(s * 0.24), int(s * 0.76)
         d.rounded_rectangle(
-            (pad, top, s - pad, bot), radius=int(s * 0.10), outline=col, width=w
+            (pad, top, s - pad, bot),
+            radius=int(s * 0.10),
+            outline=col,
+            width=w,
         )
         d.line(
-            [(pad + 2, top + 3), (s // 2, int(s * 0.56)), (s - pad - 2, top + 3)],
+            [
+                (pad + 2, top + 3),
+                (s // 2, int(s * 0.56)),
+                (s - pad - 2, top + 3),
+            ],
             fill=col,
             width=w,
             joint="curve",
         )
     elif kind == "audit":
-        l, r = int(s * 0.20), int(s * 0.80)
+        left, right = int(s * 0.20), int(s * 0.80)
         d.rounded_rectangle(
-            (l, pad, r, s - pad), radius=int(s * 0.09), outline=col, width=w
+            (left, pad, right, s - pad),
+            radius=int(s * 0.09),
+            outline=col,
+            width=w,
         )
         for frac, end_f in ((0.36, 0.68), (0.52, 0.68), (0.68, 0.54)):
             yy = int(s * frac)
@@ -428,7 +438,11 @@ def make_nav_icon(
     elif kind == "clock":
         d.ellipse((pad, pad, s - pad, s - pad), outline=col, width=w)
         d.line(
-            [(s // 2, int(s * 0.29)), (s // 2, s // 2), (int(s * 0.67), int(s * 0.61))],
+            [
+                (s // 2, int(s * 0.29)),
+                (s // 2, s // 2),
+                (int(s * 0.67), int(s * 0.61)),
+            ],
             fill=col,
             width=w,
             joint="curve",
@@ -501,9 +515,19 @@ def make_nav_icon(
             fill=col,
         )
     else:
-        d.arc((pad, pad, s - pad, s - pad), start=35, end=315, fill=col, width=w)
+        d.arc(
+            (pad, pad, s - pad, s - pad),
+            start=35,
+            end=315,
+            fill=col,
+            width=w,
+        )
         d.line(
-            [(int(s * 0.66), int(s * 0.16)), (int(s * 0.81), int(s * 0.26)), (int(s * 0.69), int(s * 0.36))],
+            [
+                (int(s * 0.66), int(s * 0.16)),
+                (int(s * 0.81), int(s * 0.26)),
+                (int(s * 0.69), int(s * 0.36)),
+            ],
             fill=col,
             width=w,
             joint="curve",
@@ -518,7 +542,7 @@ def make_may_mascot(
     height: int = 76,
     scale: int = 2,
 ) -> Image.Image:
-    """Vẽ linh vật Bạn Mây đồng bộ với dashboard/templates/partials/may.html."""
+    """Vẽ linh vật Bạn Mây đồng bộ với partials/may.html."""
     w, h = width * scale, height * scale
     sx, sy = w / 120.0, h / 100.0
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
@@ -527,7 +551,9 @@ def make_may_mascot(
     def p(x: float, y: float) -> tuple[float, float]:
         return (x * sx, y * sy)
 
-    def box(x1: float, y1: float, x2: float, y2: float) -> tuple[float, float, float, float]:
+    def box(
+        x1: float, y1: float, x2: float, y2: float
+    ) -> tuple[float, float, float, float]:
         return (x1 * sx, y1 * sy, x2 * sx, y2 * sy)
 
     outline = (*hex_to_rgb("#9580E8"), 255)
@@ -537,14 +563,15 @@ def make_may_mascot(
     # Bóng mây dưới đất
     d.ellipse(box(20, 84, 96, 94), fill=(*hex_to_rgb("#DCD8FA"), 255))
     # Thân mây trắng ghép từ các hình tròn mềm mại
-    d.ellipse(box(12, 42, 54, 83), fill=(255, 255, 255, 255), outline=outline, width=sw)
-    d.ellipse(box(30, 21, 88, 79), fill=(255, 255, 255, 255), outline=outline, width=sw)
-    d.ellipse(box(64, 41, 108, 83), fill=(255, 255, 255, 255), outline=outline, width=sw)
+    white = (255, 255, 255, 255)
+    d.ellipse(box(12, 42, 54, 83), fill=white, outline=outline, width=sw)
+    d.ellipse(box(30, 21, 88, 79), fill=white, outline=outline, width=sw)
+    d.ellipse(box(64, 41, 108, 83), fill=white, outline=outline, width=sw)
     # Làm liền bên trong thân mây trắng
-    d.ellipse(box(16, 46, 54, 80), fill=(255, 255, 255, 255))
-    d.ellipse(box(34, 25, 84, 76), fill=(255, 255, 255, 255))
-    d.ellipse(box(64, 45, 104, 80), fill=(255, 255, 255, 255))
-    d.rounded_rectangle(box(30, 56, 88, 83), radius=int(8 * sx), fill=(255, 255, 255, 255))
+    d.ellipse(box(16, 46, 54, 80), fill=white)
+    d.ellipse(box(34, 25, 84, 76), fill=white)
+    d.ellipse(box(64, 45, 104, 80), fill=white)
+    d.rounded_rectangle(box(30, 56, 88, 83), radius=int(8 * sx), fill=white)
     d.line([p(29, 82), p(89, 82)], fill=outline, width=sw)
 
     # Má hồng
@@ -562,24 +589,64 @@ def make_may_mascot(
 
     if mood == "soon":
         r = 3.2 * sx
-        d.ellipse((57 * sx - r, 62 * sy - r, 57 * sx + r, 62 * sy + r), fill=dark)
-        d.ellipse(box(81, 56, 113, 88), fill=(*hex_to_rgb("#FFDF8C"), 255), outline=(*hex_to_rgb("#AA6923"), 255), width=sw)
-        d.line([p(97, 63), p(97, 73), p(104, 76)], fill=(*hex_to_rgb("#AA6923"), 255), width=eye_w, joint="curve")
+        cx_dot, cy_dot = 57 * sx, 62 * sy
+        d.ellipse(
+            (cx_dot - r, cy_dot - r, cx_dot + r, cy_dot + r), fill=dark
+        )
+        clk_outline = (*hex_to_rgb("#AA6923"), 255)
+        d.ellipse(
+            box(81, 56, 113, 88),
+            fill=(*hex_to_rgb("#FFDF8C"), 255),
+            outline=clk_outline,
+            width=sw,
+        )
+        d.line(
+            [p(97, 63), p(97, 73), p(104, 76)],
+            fill=clk_outline,
+            width=eye_w,
+            joint="curve",
+        )
     elif mood == "rest":
         d.line([p(53, 62), p(61, 62)], fill=dark, width=eye_w)
         zp = (*hex_to_rgb("#7252CF"), 255)
-        d.line([p(89, 25), p(99, 25), p(89, 36), p(99, 36)], fill=zp, width=max(2, int(2.6 * scale)), joint="curve")
-        d.line([p(103, 9), p(114, 9), p(103, 21), p(114, 21)], fill=zp, width=max(2, int(2.6 * scale)), joint="curve")
+        zw = max(2, int(2.6 * scale))
+        d.line(
+            [p(89, 25), p(99, 25), p(89, 36), p(99, 36)],
+            fill=zp,
+            width=zw,
+            joint="curve",
+        )
+        d.line(
+            [p(103, 9), p(114, 9), p(103, 21), p(114, 21)],
+            fill=zp,
+            width=zw,
+            joint="curve",
+        )
     else:
         d.arc(box(49, 54, 65, 66), start=15, end=165, fill=dark, width=eye_w)
         if mood == "hello":
-            d.ellipse(box(2, 47, 19, 71), fill=(255, 255, 255, 255), outline=outline, width=sw)
-            d.line([p(6, 39), p(4, 32)], fill=(*hex_to_rgb("#8066D5"), 255), width=max(2, int(2.5 * scale)))
-            d.line([p(14, 40), p(17, 33)], fill=(*hex_to_rgb("#8066D5"), 255), width=max(2, int(2.5 * scale)))
+            wave_col = (*hex_to_rgb("#8066D5"), 255)
+            wave_w = max(2, int(2.5 * scale))
+            d.ellipse(
+                box(2, 47, 19, 71), fill=white, outline=outline, width=sw
+            )
+            d.line([p(6, 39), p(4, 32)], fill=wave_col, width=wave_w)
+            d.line([p(14, 40), p(17, 33)], fill=wave_col, width=wave_w)
         elif mood == "sent":
             env_ol = (*hex_to_rgb("#6544C8"), 255)
-            d.rounded_rectangle(box(78, 62, 114, 87), radius=int(4 * sx), fill=(*hex_to_rgb(LAVENDER), 255), outline=env_ol, width=sw)
-            d.line([p(80, 64), p(96, 76), p(112, 64)], fill=env_ol, width=sw, joint="curve")
+            d.rounded_rectangle(
+                box(78, 62, 114, 87),
+                radius=int(4 * sx),
+                fill=(*hex_to_rgb(LAVENDER), 255),
+                outline=env_ol,
+                width=sw,
+            )
+            d.line(
+                [p(80, 64), p(96, 76), p(112, 64)],
+                fill=env_ol,
+                width=sw,
+                joint="curve",
+            )
 
     return img.resize((width, height), Image.Resampling.LANCZOS)
 
@@ -604,7 +671,7 @@ def format_iso_policy_time(
     raw: Any,
     offset_minutes: int = DEFAULT_POLICY_TZ_OFFSET_MINUTES,
 ) -> tuple[str, str, str]:
-    """Chuyển ISO UTC (kể cả naive UTC) sang giờ chính sách (ngày, HH:MM, đủ)."""
+    """Chuyển ISO UTC (cả naive UTC) sang giờ CS (ngày, HH:MM, đủ)."""
     text = str(raw or "").strip()
     if not text:
         return ("Khác", "", "Vừa xong")
@@ -756,7 +823,7 @@ def filter_child_requests(
     items: Sequence[Mapping[str, Any]],
     status_filter: str = "all",
 ) -> list[dict[str, Any]]:
-    """Lọc danh sách yêu cầu theo trạng thái (all/pending/approved/rejected)."""
+    """Lọc danh sách yêu cầu theo trạng thái (all/pending/approved/...)."""
     cleaned = status_filter.strip().lower()
     if cleaned in ("", "all"):
         return [dict(item) for item in items]

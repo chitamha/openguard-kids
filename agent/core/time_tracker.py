@@ -191,7 +191,7 @@ class TimeTracker:
         return self._paused
 
     def set_paused(self, paused: bool) -> None:
-        """Tạm dừng đếm thời gian và cảnh báo hạn mức khi phụ huynh tạm nghỉ."""
+        """Tạm dừng đếm thời gian và cảnh báo khi phụ huynh tạm nghỉ."""
         new_state = bool(paused)
         if new_state != self._paused:
             self._paused = new_state

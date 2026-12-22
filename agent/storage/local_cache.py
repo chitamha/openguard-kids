@@ -489,7 +489,9 @@ class LocalCache:
                     quota_limited_domains, schedule_limited_domains,
                     safesearch_enforced, hmac_signature, updated_at
                 )
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (
+                    1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                )
                 ON CONFLICT(id) DO UPDATE SET
                     policy_id = excluded.policy_id,
                     child_id = excluded.child_id,

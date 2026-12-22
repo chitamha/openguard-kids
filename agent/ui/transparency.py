@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from agent.ipc.pipe_client import NamedPipeClient
 from agent.ui import theme as th
@@ -68,7 +68,7 @@ EMERGENCY_SAFE_SITES: tuple[str, ...] = (
 CHILD_RIGHTS: tuple[str, ...] = (
     "Em luôn biết khi nào ứng dụng đang chạy nhờ biểu tượng trên thanh khay.",
     "Em được xem cùng báo cáo và lịch sử thay đổi quy tắc mà ba mẹ xem.",
-    "Em có thể gửi 'Xin thêm giờ' hoặc 'Báo chặn nhầm' ngay trong mục Yêu cầu.",
+    "Em có thể gửi 'Xin thêm giờ' hoặc 'Báo chặn nhầm' trong mục Yêu cầu.",
     "Tổng đài Quốc gia Bảo vệ Trẻ em 111 luôn miễn chặn mọi lúc.",
 )
 
@@ -197,7 +197,8 @@ def _visual_text_key(content: TransparencyContent) -> tuple[Any, ...]:
     pct = 0
     if content.daily_limit_seconds and content.daily_limit_seconds > 0:
         pct = min(
-            100, int((content.used_seconds / content.daily_limit_seconds) * 100)
+            100,
+            int((content.used_seconds / content.daily_limit_seconds) * 100),
         )
     return (
         content.used_today,
@@ -660,9 +661,9 @@ class TransparencyWindow:
                 self._status_provider() if self._status_provider else None
             )
             if self._active_tab == "requests":
-                label(tab_box, "Yêu cầu của em", PAGE, size=14, bold=True).pack(
-                    fill="x", padx=16, pady=8
-                )
+                label(
+                    tab_box, "Yêu cầu của em", PAGE, size=14, bold=True
+                ).pack(fill="x", padx=16, pady=8)
                 tk_mod.Button(
                     tab_box,
                     text="Xin thêm giờ",
@@ -813,7 +814,9 @@ class TransparencyWindow:
         font_cache: dict[tuple[int, str], Any] = {}
         photo_cache: dict[tuple[Any, ...], Any] = {}
 
-        def get_tk_font(size: int, weight: str = "normal") -> Any:
+        def get_tk_font(
+            size: int, weight: Literal["normal", "bold"] = "normal"
+        ) -> Any:
             import tkinter.font as tkfont
 
             key = (size, weight)
@@ -887,7 +890,17 @@ class TransparencyWindow:
         ) -> Any:
             iw = max(8, int(w))
             ih = max(8, int(h))
-            key = ("gr", iw, ih, int(radius), c_start, c_end, mid_color, border, bg)
+            key = (
+                "gr",
+                iw,
+                ih,
+                int(radius),
+                c_start,
+                c_end,
+                mid_color,
+                border,
+                bg,
+            )
             cached = photo_cache.get(key)
             if cached is not None:
                 bucket.append(cached)
@@ -907,13 +920,17 @@ class TransparencyWindow:
                 key,
             )
 
-        def get_icon_photo(kind: str, color: str, size: int, bucket: list[Any]) -> Any:
+        def get_icon_photo(
+            kind: str, color: str, size: int, bucket: list[Any]
+        ) -> Any:
             key = ("ic", kind, color, size)
             cached = photo_cache.get(key)
             if cached is not None:
                 bucket.append(cached)
                 return cached
-            return keep_img(th.make_nav_icon(kind, color, size=size), bucket, key)
+            return keep_img(
+                th.make_nav_icon(kind, color, size=size), bucket, key
+            )
 
         def _on_close() -> None:
             self._active_win = None
@@ -940,7 +957,7 @@ class TransparencyWindow:
             width_px: int | None = None,
             refs: list[Any],
         ) -> Any:
-            style_w = "bold" if bold else "normal"
+            style_w: Literal["normal", "bold"] = "bold" if bold else "normal"
             f_obj = get_tk_font(font_size, style_w)
             tw = f_obj.measure(text)
             btn_w = width_px if width_px is not None else tw + pad_x * 2
@@ -1058,7 +1075,6 @@ class TransparencyWindow:
             pad_x: int = 18,
             pad_y: int = 14,
             left_accent: str | None = None,
-            gradient: tuple[str, str, str] | None = None,
             builder: Callable[[Any, int], None],
         ) -> Any:
             cv = tk_mod.Canvas(
@@ -1075,30 +1091,16 @@ class TransparencyWindow:
             inner.update_idletasks()
             req_h = inner.winfo_reqheight()
             card_h = max(36, req_h + pad_y * 2)
-            if gradient is not None:
-                c_start, c_mid, c_end = gradient
-                bg_photo = get_gradient_photo(
-                    card_w,
-                    card_h,
-                    radius,
-                    c_start,
-                    c_end,
-                    page_refs,
-                    mid_color=c_mid,
-                    border=border,
-                    bg=parent_bg,
-                )
-            else:
-                bg_photo = get_rounded_photo(
-                    card_w,
-                    card_h,
-                    radius,
-                    fill,
-                    page_refs,
-                    border=border,
-                    left_accent=left_accent,
-                    bg=parent_bg,
-                )
+            bg_photo = get_rounded_photo(
+                card_w,
+                card_h,
+                radius,
+                fill,
+                page_refs,
+                border=border,
+                left_accent=left_accent,
+                bg=parent_bg,
+            )
             cv.configure(width=card_w, height=card_h)
             cv.create_image(0, 0, anchor="nw", image=bg_photo)
             cv.create_window(
@@ -1306,7 +1308,9 @@ class TransparencyWindow:
                     takefocus=1,
                 )
                 bg_id = item_cv.create_image(0, 0, anchor="nw", image=img_n)
-                item_cv.create_image(14, row_h // 2, anchor="w", image=icon_img)
+                item_cv.create_image(
+                    14, row_h // 2, anchor="w", image=icon_img
+                )
                 item_cv.create_text(
                     42,
                     row_h // 2,
@@ -1516,10 +1520,9 @@ class TransparencyWindow:
                             0, 0, anchor="nw", image=fill_photo
                         )
                     live_refs["quota_bar"] = (bcv, bar_w, bar_h, new_fill)
-            for idx, grp_ref in enumerate(live_refs.get("group_rows") or ()):
-                if idx >= len(cur.group_budgets):
-                    break
-                grp = cur.group_budgets[idx]
+            for idx, (grp_ref, grp) in enumerate(
+                zip(live_refs.get("group_rows") or (), cur.group_budgets)
+            ):
                 g_lbl_w, gcv, biw, g_prev, g_lim = grp_ref
                 g_used_s = max(0.0, float(grp.get("used_seconds") or 0.0))
                 lim_txt = (
@@ -1571,6 +1574,7 @@ class TransparencyWindow:
             live_refs.clear()
             live_refs["group_rows"] = []
             # 1) Hero Card + Mascot + Quota Box
+
             def _hero(inner: Any, iw: int) -> None:
                 mood = "sent" if self._sent_mood_until else cur.mascot_mood
                 top_row = tk_mod.Frame(inner, bg=th.LAVENDER_SOFT)
@@ -2056,13 +2060,15 @@ class TransparencyWindow:
                                 font=(font, 8),
                             ).pack(fill="x")
                         if _st == "assigned" and _tid > 0:
+
+                            def _done_and_refresh(id_: int = _tid) -> None:
+                                self._pipe_client.complete_task(id_)
+                                refresh_all(fetch_remote=False)
+
                             make_pill_button(
                                 ri,
                                 "Đã hoàn thành",
-                                lambda id_=_tid: (
-                                    self._pipe_client.complete_task(id_),
-                                    refresh_all(fetch_remote=False),
-                                ),
+                                _done_and_refresh,
                                 bg_fill=MINT,
                                 fg_color=th.SAFE_DARK,
                                 hover_fill="#C6F0DF",
@@ -2343,6 +2349,7 @@ class TransparencyWindow:
         ) -> None:
             gap = 12
             # 1) Header Card
+
             def _hdr(hi: Any, _hiw: int) -> None:
                 tk_mod.Label(
                     hi,
@@ -2465,10 +2472,14 @@ class TransparencyWindow:
                     chip_row = tk_mod.Frame(fi, bg=th.SURFACE)
                     chip_row.pack(fill="x", pady=(0, 8))
                     for m_val in ("10", "15", "30"):
+
+                        def _pick_minutes(v: str = m_val) -> None:
+                            mins_var.set(v)
+
                         make_pill_button(
                             chip_row,
                             f"+{m_val} phút",
-                            lambda v=m_val: mins_var.set(v),
+                            _pick_minutes,
                             bg_fill=th.LAVENDER_SOFT,
                             fg_color=th.PRIMARY_INK,
                             hover_fill=LAVENDER,
@@ -2523,10 +2534,14 @@ class TransparencyWindow:
                 r_chips.pack(fill="x", pady=(0, 6))
                 preset = _MORE_TIME_CHIPS if is_more else _UNBLOCK_CHIPS
                 for lbl_txt, full_txt in preset:
+
+                    def _pick_reason(txt: str = full_txt) -> None:
+                        reason_var.set(txt)
+
                     make_pill_button(
                         r_chips,
                         lbl_txt,
-                        lambda txt=full_txt: reason_var.set(txt),
+                        _pick_reason,
                         bg_fill=th.SOFT,
                         fg_color=th.SUBTLE,
                         hover_fill=LAVENDER,
@@ -2608,7 +2623,9 @@ class TransparencyWindow:
             # 3) 4 Summary KPIs
             reqs = self._requests_cache
             cnt_p = sum(
-                1 for r in reqs if str(r.get("status") or "pending") == "pending"
+                1
+                for r in reqs
+                if str(r.get("status") or "pending") == "pending"
             )
             cnt_a = sum(
                 1 for r in reqs if str(r.get("status") or "") == "approved"

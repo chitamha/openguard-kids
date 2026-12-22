@@ -133,14 +133,8 @@ def _fake_tk_bundle(
         def bind(self, seq: str, cb: Any) -> None:
             bindings.append((seq, cb))
 
-        def bbox(self, *_args: Any) -> tuple[int, int, int, int]:
-            return (0, 0, 600, 400)
-
         grid = grid_columnconfigure = set = yview = pack
         pack_forget = itemconfigure = yview_scroll = pack
-
-        def create_window(self, *_args: Any, **_kwargs: Any) -> int:
-            return 1
 
     class _FakeToplevel(_FakeWidget):
         def __init__(self, _parent: Any = None) -> None:
@@ -543,7 +537,9 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
             lambda _tid: None,
             wait=True,
         )
-        task_done_btn = [b for b in tk_mod.buttons if b.text == "Đã hoàn thành"]
+        task_done_btn = [
+            b for b in tk_mod.buttons if b.text == "Đã hoàn thành"
+        ]
         later_btn = [b for b in tk_mod.buttons if b.text == "Để sau"]
         assert task_done_btn[-1].font == ("Be Vietnam Pro", 10, "bold")
         assert later_btn[-1].font == ("Be Vietnam Pro", 10)
@@ -580,10 +576,6 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
         ui_dispatcher=shared_disp,
     )
     assert "chờ kết nối" in win.open(wait=True).status_summary
-    cfg_evt = type("_Evt", (), {"width": 720})()
-    for seq, cb in list(tk_mod.bindings):
-        if seq == "<Configure>":
-            cb(cfg_evt)
     nav_btns = [
         b
         for b in tk_mod.buttons
@@ -647,7 +639,12 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
 
     assert th_mod.make_shield_badge(32).size == (32, 32)
     assert th_mod.make_rounded_rect(
-        60, 30, 10, th_mod.SURFACE, border=th_mod.BORDER, left_accent=th_mod.TEAL
+        60,
+        30,
+        10,
+        th_mod.SURFACE,
+        border=th_mod.BORDER,
+        left_accent=th_mod.TEAL,
     ).size == (60, 30)
     assert th_mod.make_gradient_rect(
         60, 14, 7, th_mod.TEAL, th_mod.PRIMARY
