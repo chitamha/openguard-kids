@@ -672,6 +672,7 @@ def resolve_device_from_payload(
                 "message": "Token không hợp lệ cho thiết bị.",
             },
         )
+    ensure_token_active(db, payload)
 
     device_id = str(payload.get("sub", ""))
     claim_device_id = str(payload.get("device_id", ""))

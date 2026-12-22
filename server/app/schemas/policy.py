@@ -7,11 +7,17 @@ Các schema Pydantic và tiện ích nén/giải nén ma trận 7x48 (336-bit) c
 
 import base64
 import binascii
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from server.app.core.security import normalize_sha256_hex
 
@@ -47,9 +53,6 @@ def normalize_schedule_bitstring(
     value: str | Sequence[Sequence[bool | int]],
 ) -> str:
     """Chuẩn hóa bitstring 336 ký tự, Base64 42 byte hoặc lưới 7x48."""
-    if isinstance(value, bytes) or not isinstance(value, Sequence):
-        raise ValueError("Unsupported schedule matrix format.")
-
     if isinstance(value, str):
         cleaned = value.strip()
         if len(cleaned) == TOTAL_SCHEDULE_BITS and set(cleaned) <= {"0", "1"}:
@@ -66,7 +69,9 @@ def normalize_schedule_bitstring(
             )
         return "".join(f"{byte:08b}" for byte in raw_bytes)
 
-    return _grid_to_bitstring(value)
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return _grid_to_bitstring(value)
+    raise ValueError("Unsupported schedule matrix format.")
 
 
 def compress_schedule_matrix(
@@ -106,9 +111,11 @@ def build_policy_signing_payload(
     whitelist_domains: list[str] | None = None,
     quota_limited_domains: list[str] | None = None,
     schedule_limited_domains: list[str] | None = None,
+    app_control_mode: str = "blocklist",
+    app_rules: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Tạo cấu trúc dữ liệu chuẩn để ký và xác minh HMAC-SHA256."""
-    return {
+    payload: dict[str, Any] = {
         "child_id": child_id,
         "policy_version": policy_version,
         "daily_limit_minutes": daily_limit_minutes,
@@ -133,6 +140,23 @@ def build_policy_signing_payload(
         ),
         "safesearch_enforced": safesearch_enforced,
     }
+    clean_mode = (app_control_mode or "blocklist").strip().lower()
+    canon_rules = [
+        {
+            "name": str(r.get("name") or "").strip().lower(),
+            "sha256": (
+                str(r.get("sha256")).strip().lower()
+                if r.get("sha256")
+                else None
+            ),
+            "mode": str(r.get("mode") or "block").strip().lower(),
+        }
+        for r in (app_rules or ())
+    ]
+    if clean_mode != "blocklist" or canon_rules:
+        payload["app_control_mode"] = clean_mode
+        payload["app_rules"] = canon_rules
+    return payload
 
 
 def _validate_non_blank_name(value: str) -> str:
@@ -181,13 +205,53 @@ class ChildResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class AppRuleItem(BaseModel):
+    """Luật kiểm soát ứng dụng kết hợp tên tệp thực thi & SHA-256 (F2)."""
+
+    name: str = Field(default="", max_length=255)
+    sha256: str | None = Field(default=None)
+    mode: Literal["allow", "block"] = "block"
+    notes: str = Field(default="", max_length=255)
+
+    @field_validator("name")
+    @classmethod
+    def validate_app_name(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if any(ch in cleaned for ch in ("/", "\\", ":", "?", "*")):
+            raise ValueError("Tên ứng dụng chỉ gồm tên tệp thực thi.")
+        return cleaned
+
+    @field_validator("sha256")
+    @classmethod
+    def validate_app_sha(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return normalize_sha256_hex(value)
+
+    @model_validator(mode="after")
+    def require_name_or_sha(self) -> "AppRuleItem":
+        if not self.name and not self.sha256:
+            raise ValueError("AppRuleItem phải có tên tiến trình hoặc sha256.")
+        return self
+
+
+class ChildViewAccountRequest(BaseModel):
+    """Tạo hoặc đặt lại tài khoản Góc của bé (child-view) theo NT5."""
+
+    email: str = Field(..., min_length=5, max_length=255)
+    password: str = Field(..., min_length=10, max_length=128)
+    full_name: str = Field(default="", max_length=100)
+
+
 class PolicyUpdateRequest(BaseModel):
-    """Dữ liệu cập nhật chính sách quản lý thiết bị của trẻ (F1, F5)."""
+    """Dữ liệu cập nhật chính sách quản lý thiết bị của trẻ (F1, F2, F5)."""
 
     daily_limit_minutes: int | None = Field(default=None, ge=0, le=1440)
     weekend_limit_minutes: int | None = Field(default=None, ge=0, le=1440)
     schedule_matrix: str | list[list[bool | int]] | None = None
     blocked_app_hashes: list[str] | None = None
+    app_control_mode: Literal["blocklist", "allowlist"] | None = None
+    app_rules: list[AppRuleItem] | None = None
     safesearch_enforced: bool | None = None
 
     @field_validator("schedule_matrix", mode="before")
@@ -225,6 +289,8 @@ class PolicyResponse(BaseModel):
     schedule_matrix: str
     schedule_matrix_compressed: str
     blocked_app_hashes: list[str]
+    app_control_mode: str = "blocklist"
+    app_rules: list[dict[str, Any]] = Field(default_factory=list)
     safesearch_enforced: bool
     hmac_signature: str
     updated_at: datetime

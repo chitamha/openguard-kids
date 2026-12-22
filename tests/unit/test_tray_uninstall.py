@@ -11,22 +11,22 @@ Kiểm thử toàn diện cho [Bước 2b] (18/12/2026 — TV1 Thức):
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
 import json
 import os
-from pathlib import Path
 import socket
 import threading
-from typing import Any
 import uuid
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, Self
 
-from fastapi.testclient import TestClient
 import pytest
 import requests
+import uvicorn
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy import event as sa_event
 from sqlalchemy.orm import Session, sessionmaker
-import uvicorn
 
 from agent.comm.tls_pinning import TlsPinningConfig
 from agent.core.config import (
@@ -49,8 +49,10 @@ from agent.tray_app import (
     TrayAppController,
     build_child_dashboard_url,
     configure_user_autostart,
-    main as tray_main,
     resolve_tray_python_executable,
+)
+from agent.tray_app import (
+    main as tray_main,
 )
 from agent.ui import (
     COLOR_LOCKED,
@@ -103,17 +105,43 @@ def _fake_tk_bundle(
     ask_strs: list[Any] | None = None,
 ) -> tuple[Any, Any, Any, list[str]]:
     events: list[str] = []
+    buttons: list[Any] = []
+    bindings: list[tuple[str, Any]] = []
     str_queue = list(ask_strs or [])
+    status_updated = threading.Event()
 
     class _FakeWidget:
         def __init__(self, *_args: Any, **_kwargs: Any) -> None:
             events.append("widget")
             self.command = _kwargs.get("command")
+            self.text = _kwargs.get("text")
+            if self.command is not None:
+                buttons.append(self)
+
+        def configure(self, **kwargs: Any) -> None:
+            if "text" in kwargs:
+                text = kwargs["text"]
+                self.text = text
+                events.append(text)
+                if text.startswith("Phiên bản quy tắc:"):
+                    status_updated.set()
 
         def pack(self, *_args: Any, **_kwargs: Any) -> None:
             pass
 
-    class _FakeToplevel:
+        def bind(self, seq: str, cb: Any) -> None:
+            bindings.append((seq, cb))
+
+        def bbox(self, *_args: Any) -> tuple[int, int, int, int]:
+            return (0, 0, 600, 400)
+
+        grid = grid_columnconfigure = set = yview = pack
+        pack_forget = itemconfigure = yview_scroll = pack
+
+        def create_window(self, *_args: Any, **_kwargs: Any) -> int:
+            return 1
+
+    class _FakeToplevel(_FakeWidget):
         def __init__(self, _parent: Any = None) -> None:
             events.append("toplevel")
             self.close_cb: Any = None
@@ -126,6 +154,14 @@ def _fake_tk_bundle(
 
         def geometry(self, _geom: str) -> None:
             pass
+
+        minsize = _FakeWidget.pack
+
+        def winfo_screenwidth(self) -> int:
+            return 1024
+
+        def winfo_screenheight(self) -> int:
+            return 768
 
         def protocol(self, _name: str, cb: Any) -> None:
             self.close_cb = cb
@@ -176,7 +212,12 @@ def _fake_tk_bundle(
             "Tk": _FakeRoot,
             "Toplevel": _FakeToplevel,
             "Label": _FakeWidget,
+            "status_updated": status_updated,
+            "buttons": buttons,
+            "bindings": bindings,
             "Frame": _FakeWidget,
+            "Canvas": _FakeWidget,
+            "Scrollbar": _FakeWidget,
             "Button": _FakeWidget,
         },
     )()
@@ -377,6 +418,16 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
     full_content = build_transparency_content(
         {"remaining_seconds": 900, "policy_version": 3, "server_online": True}
     )
+    assert "Đã dùng hôm nay" not in full_content.status_summary
+    for elapsed, expected in [
+        (0, "0 phút"), (29, "29 giây"), (90, "2 phút"), (6761, "1 giờ 53 phút")
+    ]:
+        usage = build_transparency_content(
+            {"active_seconds": elapsed, "remaining_seconds": 900}
+        )
+        expected_line = f"Đã dùng hôm nay trên máy này: {expected}"
+        assert expected_line in usage.status_summary
+        assert "Thời gian còn lại hôm nay: 15 phút" in usage.status_summary
     assert "15 phút" in full_content.status_summary
     assert "v3" in full_content.status_summary
     curfew_content = build_transparency_content(
@@ -407,6 +458,35 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
         )
         assert tr_internal._default_tk_module() is tk_mod
 
+    import ctypes as ctypes_mod
+
+    with pytest.MonkeyPatch.context() as mp:
+        tr_internal._dashboard_font.cache_clear()
+        mp.setattr(tr_internal.sys, "platform", "linux")
+        assert tr_internal._dashboard_font() == "Segoe UI"
+
+        gdi_ok = type(
+            "_GdiOk",
+            (),
+            {"AddFontResourceExW": staticmethod(lambda *_a: 1)},
+        )()
+        wd_ok = type("_WdOk", (), {"gdi32": gdi_ok})()
+        tr_internal._dashboard_font.cache_clear()
+        mp.setattr(tr_internal.sys, "platform", "win32")
+        mp.setattr(ctypes_mod, "windll", wd_ok, raising=False)
+        assert tr_internal._dashboard_font() == "Be Vietnam Pro"
+
+        gdi_zero = type(
+            "_GdiZero",
+            (),
+            {"AddFontResourceExW": staticmethod(lambda *_a: 0)},
+        )()
+        wd_zero = type("_WdZero", (), {"gdi32": gdi_zero})()
+        tr_internal._dashboard_font.cache_clear()
+        mp.setattr(ctypes_mod, "windll", wd_zero, raising=False)
+        assert tr_internal._dashboard_font() == "Segoe UI"
+    tr_internal._dashboard_font.cache_clear()
+
     cache = LocalCache(tmp_path / "tr.db")
     pipe_srv = NamedPipeServer(cache=cache)
     # Kiểm tra pipe_server từ chối reason > 255 ký tự (NT3)
@@ -424,18 +504,34 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
         prompt_more_time_fn=lambda: (20, "Ôn thi"),
         prompt_false_block_fn=lambda: ("khanacademy.org", "Học toán"),
     )
+    snapshot: dict[str, Any] = {}
     win = TransparencyWindow(
         pipe_cli,
         dlg_mock,
-        status_provider=lambda: {
-            "remaining_seconds": 600,
-            "policy_version": 2,
-        },
+        status_provider=lambda: snapshot.copy(),
         ui_dispatcher=shared_disp,
     )
-    win.open(wait=True)
+    assert "chờ kết nối" in win.open(wait=True).status_summary
+    cfg_evt = type("_Evt", (), {"width": 720})()
+    for seq, cb in list(tk_mod.bindings):
+        if seq == "<Configure>":
+            cb(cfg_evt)
+    toggle_btns = [b for b in tk_mod.buttons if b.text == "Xem thêm"]
+    assert len(toggle_btns) == 4
+    toggle_btns[0].command()
+    assert toggle_btns[0].text == "Thu gọn"
+    toggle_btns[0].command()
+    assert toggle_btns[0].text == "Xem thêm"
+    snapshot.update(
+        active_seconds=6761, remaining_seconds=600, policy_version=2
+    )
+    assert tk_mod.status_updated.wait(timeout=2)
     # Mở lần 2 khi cửa sổ đang mở sẽ lift/focus chứ không tạo Toplevel mới
     win.open(wait=True)
+    updated = build_transparency_content(snapshot)
+    assert updated.used_today in ev
+    assert updated.remaining_today in ev
+    assert updated.connection in ev
     assert "toplevel" in ev and "lift" in ev and "focus" in ev
     assert ev.count("tk_root") == 1
     win._active_win.close_cb()
@@ -691,10 +787,10 @@ def test_tray_icon_failsafe_and_controller(
     active_hive = {"name": ""}
 
     class _FakeKey:
-        def __enter__(self) -> "_FakeKey":
+        def __enter__(self) -> Self:
             return self
 
-        def __exit__(self, *_a: Any) -> None:
+        def __exit__(self, *_a: object) -> None:
             pass
 
     class _FakeWinreg:
@@ -1280,6 +1376,9 @@ def test_e2e_child_request_ws_response_and_safe_uninstall(
                 manage_comm=True,
                 device_fingerprint=fp,
             )
+            # Load the paired config before IPC so the first request cannot
+            # trigger a live WebSocket connection to the in-process server.
+            coord.bootstrap()
             pipe_cli = NamedPipeClient(
                 transport=coord.pipe_server.handle_raw_message
             )
@@ -1323,6 +1422,7 @@ def test_e2e_child_request_ws_response_and_safe_uninstall(
 
             # 2) WS client -> handle_server_event -> Pipe -> Tray popup
             assert isinstance(coord._get_ws_client(), _ServiceWebSocketClient)
+            assert not coord._get_ws_client().is_running
             ws_events: list[dict[str, Any]] = []
             ws_cli = _ServiceWebSocketClient(
                 cfg_mgr,
@@ -1681,10 +1781,10 @@ def test_e2e_child_request_ws_response_and_safe_uninstall(
 
             # _read_machine_env & _verify_corrupted_device_ownership branches
             class _FakeRegKey:
-                def __enter__(self) -> "_FakeRegKey":
+                def __enter__(self) -> Self:
                     return self
 
-                def __exit__(self, *_a: Any) -> None:
+                def __exit__(self, *_a: object) -> None:
                     pass
 
             class _FakeUninstallWinreg:

@@ -1,5 +1,7 @@
+@import url("../fonts/be-vietnam-pro/fonts.css");
+
 /* ==========================================================================
-   OpenGuard Kids — Design System (ActivityWatch Analytics + StayFree Calm)
+   OpenGuard Kids — Design System (Family dashboard)
    Triết lý: Công cụ đồng hành sáng sủa, ấm áp, trung thực & ưu tiên Mobile-First
    ========================================================================== */
 
@@ -14,11 +16,11 @@
     /* Viền, bo góc, bóng đổ */
     --border-subtle: #E2E8F0;
     --border-strong: #CBD5E1;
-    --radius-sm: 10px;
+    --radius-sm: 8px;
     --radius-md: 14px;
-    --radius-card: 16px;
+    --radius-card: 20px;
     --radius-pill: 999px;
-    --shadow-card: 0 4px 16px rgba(15, 23, 42, 0.05);
+    --shadow-card: 0 6px 22px rgb(28 54 78 / 5%);
     --shadow-float: 0 12px 32px rgba(15, 23, 42, 0.10);
 
     /* Chữ & độ tương phản (>= 4.5:1) */
@@ -26,7 +28,7 @@
     --text-muted: #64748B;
     --text-subtle: #475569;
 
-    /* Thương hiệu StayFree-inspired */
+    /* Thương hiệu */
     --primary: #6D4AFF;
     --primary-hover: #5B38E8;
     --primary-soft: #EDE9FE;
@@ -138,8 +140,11 @@ a {
     color: var(--primary);
 }
 
+button, input, select, textarea, option, code, pre, kbd, samp {
+    font-family: inherit;
+}
+
 code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 0.88em;
     background: var(--bg-muted);
     color: var(--text-main);
@@ -271,7 +276,7 @@ code {
 }
 
 .brand-title-row strong {
-    font-size: 0.98rem;
+    font-size: 1rem;
     font-weight: 800;
     color: var(--text-main);
     white-space: nowrap;
@@ -624,32 +629,6 @@ code {
     color: var(--text-muted);
 }
 
-.footer-inner {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 0.75rem;
-    flex-wrap: wrap;
-}
-
-.footer-minimal-links {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-}
-
-.footer-minimal-links a {
-    color: var(--text-muted);
-    text-decoration: none;
-    font-weight: 500;
-}
-
-.footer-minimal-links a:hover {
-    color: var(--primary);
-    text-decoration: underline;
-}
-
 /* ==========================================================================
    Cards, Buttons, Forms & Pills
    ========================================================================== */
@@ -797,7 +776,7 @@ textarea {
 }
 
 .btn-pill {
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-sm);
 }
 
 .btn-primary {
@@ -1556,7 +1535,7 @@ textarea {
 }
 
 .pin-code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums;
     font-size: clamp(1.85rem, 4vw, 2.45rem);
     font-weight: 800;
     letter-spacing: 0.2em;
@@ -1874,11 +1853,11 @@ textarea {
     top: 12px;
     height: 36px;
     border-radius: 7px;
-    min-width: 6px;
-    padding: 0 0.35rem;
-    display: flex;
-    align-items: center;
-    font-size: 0.72rem;
+    padding: 0 4px;
+    display: block;
+    text-align: center;
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
     font-weight: 700;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1888,10 +1867,49 @@ textarea {
     transition: transform 0.1s ease, box-shadow 0.1s ease;
 }
 
+.timeline-block[aria-expanded="true"] {
+    outline: 2px solid var(--primary);
+    outline-offset: 1px;
+}
+
+#tl-detail-list {
+    margin: 12px 0 0;
+    padding: 0;
+    max-height: 20rem;
+    overflow: auto;
+}
+
+#tl-detail-list li {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 2px 14px;
+    padding: 10px 0;
+    border-top: 1px solid var(--border-subtle);
+    font-size: .9rem;
+    overflow-wrap: anywhere;
+}
+
+#tl-detail-list time {
+    grid-row: span 2;
+    color: var(--primary-ink);
+    font-variant-numeric: tabular-nums;
+}
+
+#tl-detail-list span { font-weight: 600; }
+#tl-detail-list small { font-size: .8rem; }
+
+@media (max-width: 600px) {
+    .timeline-board .timeline-lane-row, .timeline-board .timeline-axis-row {
+        grid-template-columns: 116px 1fr;
+    }
+    .timeline-board .timeline-lane-label { padding: .5rem; }
+    .timeline-board .timeline-lane-label strong { font-size: .76rem; }
+}
+
 .timeline-block:hover {
     transform: translateY(-1px);
     box-shadow: 0 4px 10px rgba(15, 23, 42, 0.14);
-    z-index: 4;
+    z-index: 1;
 }
 
 .timeline-axis-row {
@@ -2141,6 +2159,33 @@ textarea {
     height: 310px;
 }
 
+.daily-report { min-width: 0; }
+.daily-report .chart-stage { height: 150px; }
+.daily-report .chart-stage:last-child { height: 120px; }
+.daily-chart-labels {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    margin: 14px 0 4px;
+    font-size: .84rem;
+}
+.daily-limit-key {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: .78rem;
+    color: var(--text-muted);
+}
+.daily-limit-key::before {
+    content: "";
+    width: 24px;
+    border-top: 2px dashed var(--cat-entertainment);
+}
+.daily-report .chart-fallback { justify-content: safe center; }
+.daily-report .fb-bar-row { grid-template-columns: auto 1fr auto; }
+
 .chart-fallback {
     display: flex;
     flex-direction: column;
@@ -2365,7 +2410,44 @@ textarea {
     display: flex;
     justify-content: flex-end;
     gap: 0.35rem;
-    flex-wrap: wrap;
+    width: max-content;
+    margin-left: auto;
+}
+
+.list-toggle {
+    display: flex;
+    margin: .75rem auto 0;
+    font-size: .84rem;
+}
+
+.domain-table td {
+    padding: .35rem .65rem;
+    overflow-wrap: anywhere;
+}
+
+.domain-table td.num { width: 1%; }
+.domain-table .btn-xs { min-height: 34px; }
+.toolbar-row #filter-status { flex: 0 1 220px; }
+
+@media (pointer: coarse) {
+    .domain-table .btn-xs { min-height: 44px; }
+}
+
+@media (max-width: 760px) {
+    .domain-table thead { display: none; }
+    .domain-table tr {
+        display: flex;
+        flex-wrap: wrap;
+        gap: .4rem;
+        align-items: center;
+        padding: .6rem 0;
+        border-bottom: 1px solid var(--border-subtle);
+    }
+    .domain-table td { padding: 0; border: 0; min-width: 0; }
+    .domain-table td:first-child { flex-basis: 100%; }
+    .domain-table td.num { width: auto; margin-left: auto; }
+    .domain-table td.hide-mobile { display: none; }
+    .toolbar-row #filter-status { flex: 1 1 170px; }
 }
 
 .lock-label {
@@ -2508,16 +2590,17 @@ textarea {
 .audit-timeline-list {
     display: flex;
     flex-direction: column;
-    gap: 0.65rem;
+    gap: 0.4rem;
     margin-bottom: 1rem;
 }
 
 .audit-timeline-card {
     display: flex;
     justify-content: space-between;
-    align-items: flex-start;
-    gap: 0.75rem;
-    padding: 0.85rem 1rem;
+    align-items: center;
+    gap: 0.3rem 0.75rem;
+    padding: 0.5rem 0.8rem;
+    font-size: 0.88rem;
     border-radius: 12px;
     background: var(--bg-soft);
     border: 1px solid var(--border-subtle);
@@ -3088,4 +3171,641 @@ textarea {
     .pagination-bar .btn {
         flex: 1;
     }
+}
+
+/* ==========================================================================
+   UI/UX Support Layer: Bạn Mây (Dual-Persona + Spotlight Tour + Fading),
+   App Quick-Pick, Ghost Preset Preview & Diff Bar
+   ========================================================================== */
+
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+/* Mascot #may SVG moods across all pages (including domains.html & block.html) */
+#may {
+    width: clamp(72px, 9vw, 108px);
+    height: auto;
+    background: none;
+    border: none;
+    box-shadow: none;
+    flex-shrink: 0;
+}
+
+#may svg {
+    width: 100%;
+    height: auto;
+    display: block;
+}
+
+#may [class] {
+    display: none;
+}
+
+#may[data-mood="hello"] .hello,
+#may[data-mood="happy"] .happy,
+#may[data-mood="soon"] .soon,
+#may[data-mood="rest"] .rest,
+#may[data-mood="sent"] .sent,
+#may[data-mood="unsaved"] .unsaved,
+#may[data-mood="radar"] .radar,
+#may:is([data-mood="hello"], [data-mood="soon"], [data-mood="unsaved"], [data-mood="radar"]) .open-eyes,
+#may:is([data-mood="hello"], [data-mood="happy"], [data-mood="sent"], [data-mood="radar"]) .smile {
+    display: inline;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    #may .hello {
+        transform-origin: 17px 70px;
+        animation: may-wave 0.5s ease-in-out 3 alternate;
+    }
+    #may .radar {
+        animation: may-radar-pulse 1.4s ease-in-out infinite alternate;
+    }
+    @keyframes may-wave {
+        to { transform: rotate(18deg); }
+    }
+    @keyframes may-radar-pulse {
+        from { opacity: 0.45; }
+        to { opacity: 1; }
+    }
+}
+
+/* Bạn Mây Assistant Host (Expanded Card + Faded Compact Pill & On-Demand Menu) */
+.may-assistant-host {
+    position: relative;
+}
+
+.may-assistant-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem 1.25rem;
+    flex-wrap: wrap;
+    padding: 1rem 1.25rem;
+    border-radius: 22px;
+    background: linear-gradient(118deg, #efebff 0%, #f8faff 58%, #ddf7ec 100%);
+    border: 1px solid #ded8fa;
+}
+
+.may-assistant-main {
+    display: flex;
+    align-items: center;
+    gap: 0.95rem;
+    flex: 1 1 320px;
+    min-width: 0;
+}
+
+.may-assistant-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.24rem;
+    min-width: 0;
+}
+
+.may-assistant-eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+}
+
+.may-speech-title {
+    font-size: 1rem;
+    color: #202942;
+}
+
+.may-speech-text {
+    margin: 0;
+    font-size: 0.9rem;
+    color: #3a455e;
+    line-height: 1.5;
+}
+
+.may-assistant-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.may-assistant-actions .btn,
+.may-compact-pill,
+.may-menu-item,
+.app-quick-chip,
+.reason-chip {
+    min-height: 44px;
+}
+
+/* Faded Compact Mode ("Giàn giáo tự rút") */
+.may-compact-bar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+}
+
+.may-compact-anchor {
+    position: relative;
+}
+
+.may-compact-pill {
+    background: #efebff;
+    border: 1.5px solid #cfc4fb;
+    color: #452da1;
+    font-weight: 700;
+    padding: 0.45rem 0.95rem;
+    box-shadow: 0 4px 14px rgba(97, 70, 206, 0.1);
+}
+
+.may-compact-pill:hover {
+    background: #e4ddff;
+    border-color: var(--primary);
+}
+
+.may-unsaved-nudge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.42rem 0.85rem;
+    border-radius: var(--radius-pill);
+    background: #fff8e6;
+    border: 1px solid #f5c26b;
+    color: #7c4a03;
+    font-size: 0.83rem;
+    font-weight: 600;
+}
+
+.may-ondemand-menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 0.45rem);
+    width: min(310px, calc(100vw - 24px));
+    background: #ffffff;
+    border: 1.5px solid #d5cdfb;
+    border-radius: 18px;
+    padding: 0.55rem;
+    box-shadow: 0 16px 38px rgba(32, 24, 74, 0.16);
+    z-index: 56;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.may-ondemand-head {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    padding: 0.45rem 0.65rem 0.55rem;
+    border-bottom: 1px solid var(--border-subtle);
+    margin-bottom: 0.15rem;
+}
+
+.may-menu-item {
+    width: 100%;
+    text-align: left;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.55rem 0.7rem;
+    border-radius: 12px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-main);
+    font: 600 0.85rem var(--font-sans);
+    cursor: pointer;
+    transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.may-menu-item svg {
+    flex: 0 0 1.1rem;
+    width: 1.1rem;
+    height: 1.1rem;
+    color: var(--primary);
+}
+
+.may-menu-item:hover {
+    background: #efebff;
+    color: #452da1;
+}
+
+/* Child View & Block Screen Companion Bubble */
+.may-child-companion-strip {
+    margin-top: 0.85rem;
+    padding: 0.75rem 1rem;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.88);
+    border: 1px solid #dbd3fb;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+
+.may-block-companion {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.55rem;
+}
+
+.may-block-companion #may {
+    width: 92px;
+}
+
+.may-block-bubble {
+    background: linear-gradient(118deg, #efebff 0%, #ddf7ec 100%);
+    border: 1px solid #d5cdfb;
+    border-radius: 16px;
+    padding: 0.7rem 0.95rem;
+    color: #292059;
+    font-size: 0.9rem;
+    line-height: 1.5;
+    max-width: 440px;
+}
+
+/* Action-Driven Spotlight Micro-Tour ("Làm Cùng Mây") */
+.may-spotlight-ring {
+    position: fixed;
+    z-index: 70;
+    pointer-events: none;
+    border-radius: 18px;
+    border: 3px solid var(--primary);
+    box-shadow: 0 0 0 9999px rgba(22, 20, 44, 0.44), 0 0 0 7px rgba(97, 70, 206, 0.24);
+    transition: top 0.22s ease, left 0.22s ease, width 0.22s ease, height 0.22s ease;
+}
+
+.may-tour-popover {
+    position: fixed;
+    z-index: 75;
+    width: min(410px, calc(100vw - 24px));
+    background: #ffffff;
+    border: 2px solid var(--primary);
+    border-radius: 22px;
+    padding: 1rem 1.15rem;
+    box-shadow: 0 20px 48px rgba(25, 19, 64, 0.25);
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+}
+
+.may-tour-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.may-tour-step-pill {
+    background: #efebff;
+    color: #462fa3;
+    font-weight: 800;
+    font-size: 0.76rem;
+    padding: 0.22rem 0.65rem;
+    border-radius: var(--radius-pill);
+}
+
+.may-tour-dots {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+}
+
+.may-tour-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #dcd7f8;
+}
+
+.may-tour-dot.is-active {
+    width: 18px;
+    border-radius: 999px;
+    background: var(--primary);
+}
+
+.may-tour-dot.is-done {
+    background: #14B8A6;
+}
+
+.may-tour-title {
+    font-size: 1rem;
+    font-weight: 700;
+    color: #202942;
+    margin: 0;
+}
+
+.may-tour-desc {
+    font-size: 0.89rem;
+    color: #3a455e;
+    line-height: 1.52;
+    margin: 0;
+}
+
+.may-tour-feedback {
+    padding: 0.5rem 0.75rem;
+    border-radius: 12px;
+    background: #ddf7ec;
+    border: 1px solid #9be5c8;
+    color: #0f5f49;
+    font-size: 0.83rem;
+    font-weight: 600;
+}
+
+.may-tour-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    padding-top: 0.35rem;
+    border-top: 1px solid var(--border-subtle);
+}
+
+.may-tour-nav-group {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+}
+
+/* Quick-Pick Chips (Recent Apps & Polite Message Chips) */
+.quick-chip-strip {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    margin-bottom: 0.75rem;
+    padding: 0.7rem 0.85rem;
+    border-radius: 14px;
+    background: #f7f5ff;
+    border: 1px solid #e2dcfa;
+}
+
+.quick-chip-list,
+.polite-reason-chips {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+}
+
+.app-quick-chip,
+.reason-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.42rem 0.82rem;
+    border-radius: var(--radius-pill);
+    border: 1px solid #cbbef8;
+    background: #ffffff;
+    color: #3e2994;
+    font: 600 0.82rem var(--font-sans);
+    cursor: pointer;
+    transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.app-quick-chip:hover,
+.reason-chip:hover {
+    background: #efebff;
+    border-color: var(--primary);
+}
+
+.app-quick-chip[aria-pressed="true"],
+.reason-chip[aria-pressed="true"] {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: #ffffff;
+}
+
+/* Ghost Preset Preview on 7x48 Schedule Matrix (Desktop & Mobile) */
+.matrix-cell.ghost-will-allow {
+    background: repeating-linear-gradient(
+        135deg,
+        #a7f3d0,
+        #a7f3d0 4px,
+        #dcfce7 4px,
+        #dcfce7 8px
+    );
+    outline: 2px dashed #0f766e;
+    outline-offset: -2px;
+}
+
+.matrix-cell.ghost-will-block {
+    background: repeating-linear-gradient(
+        135deg,
+        #fecdd3,
+        #fecdd3 4px,
+        #ffe4e6 4px,
+        #ffe4e6 8px
+    );
+    outline: 2px dashed #b91c1c;
+    outline-offset: -2px;
+}
+
+.matrix-slot-pill.ghost-will-allow {
+    background: #ddf7ec;
+    border: 2px dashed #0f766e;
+    color: #0f5f49;
+}
+
+.matrix-slot-pill.ghost-will-allow::after {
+    content: " +Mở";
+    font-size: 0.68rem;
+    font-weight: 800;
+}
+
+.matrix-slot-pill.ghost-will-block {
+    background: #ffe4e6;
+    border: 2px dashed #b91c1c;
+    color: #991b1b;
+}
+
+.matrix-slot-pill.ghost-will-block::after {
+    content: " −Khóa";
+    font-size: 0.68rem;
+    font-weight: 800;
+}
+
+.matrix-day-tab.has-ghost-diff {
+    border-style: dashed;
+    border-width: 1.5px;
+    border-color: var(--primary);
+}
+
+.matrix-ghost-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    padding: 0.58rem 0.85rem;
+    margin-bottom: 0.55rem;
+    border-radius: 12px;
+    background: linear-gradient(118deg, #efebff 0%, #ddf7ec 100%);
+    border: 1px dashed var(--primary);
+    color: #261d52;
+    font-size: 0.84rem;
+    font-weight: 600;
+}
+
+.ghost-legend-pair {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+    font-size: 0.78rem;
+}
+
+.ghost-swatch-allow {
+    display: inline-block;
+    width: 13px;
+    height: 13px;
+    border-radius: 3px;
+    background: #bbf7d0;
+    border: 1.5px dashed #0f766e;
+    vertical-align: middle;
+    margin-right: 4px;
+}
+
+.ghost-swatch-block {
+    display: inline-block;
+    width: 13px;
+    height: 13px;
+    border-radius: 3px;
+    background: #fecdd3;
+    border: 1.5px dashed #b91c1c;
+    vertical-align: middle;
+    margin-right: 4px;
+}
+
+/* Floating Unsaved Diff Bar on dashboard.html */
+.floating-diff-bar {
+    position: fixed;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 18px;
+    z-index: 52;
+    width: min(880px, calc(100vw - 24px));
+    background: linear-gradient(118deg, #ffffff 0%, #efebff 100%);
+    border: 1.5px solid var(--primary);
+    border-radius: 20px;
+    padding: 0.75rem 1.05rem;
+    box-shadow: 0 14px 36px rgba(38, 26, 94, 0.2);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem 1rem;
+    flex-wrap: wrap;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.floating-diff-copy {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    flex: 1 1 280px;
+    min-width: 0;
+    font-size: 0.88rem;
+    color: #202942;
+}
+
+.floating-diff-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--primary);
+    box-shadow: 0 0 0 4px rgba(97, 70, 206, 0.18);
+    flex-shrink: 0;
+}
+
+.floating-diff-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.floating-diff-actions .btn {
+    min-height: 44px;
+}
+
+@media (max-width: 1140px) {
+    .floating-diff-bar {
+        bottom: calc(88px + env(safe-area-inset-bottom));
+    }
+}
+
+@media (max-width: 640px) {
+    .floating-diff-actions {
+        width: 100%;
+    }
+    .may-assistant-actions {
+        width: 100%;
+    }
+    .may-assistant-actions .btn {
+        flex: 1 1 auto;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+}
+.may-tour-popover {
+    max-width: calc(100% - 24px);
+    max-height: min(48dvh, 420px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+.may-tour-popover .btn, .may-assistant-host button, [data-preset], #may-child-tour-btn,
+#btn-copy-pin, .minute-chip, .tab-btn {
+    min-height: 44px;
+    min-width: 44px;
+}
+@media (max-width: 640px) {
+    .may-tour-popover { left: 12px !important; padding: 0.75rem; gap: 0.4rem; }
+    .may-tour-popover .btn { padding-inline: 0.5rem; font-size: 0.82rem; }
+    .may-tour-controls { gap: 0.35rem; }
+    .may-tour-desc, .may-tour-feedback { font-size: 0.875rem; line-height: 1.45; }
+    .may-tour-nav-group { flex-wrap: wrap; }
+    .floating-diff-bar { max-width: calc(100% - 24px); padding: 0.6rem; gap: 0.5rem; }
+    .floating-diff-actions .btn { flex: 1 1 40%; white-space: normal; }
+}
+@media (prefers-reduced-motion: no-preference) {
+    .floating-diff-bar.hidden {
+        display: flex !important;
+        visibility: hidden;
+        pointer-events: none;
+        opacity: 0;
+        transform: translate(-50%, 12px);
+        transition: visibility 0s 0.18s, opacity 0.18s ease, transform 0.18s ease;
+    }
+}
+body[data-may-tour-active] #parent-dashboard[data-view="overview"] #toggle-add-child-btn {
+    display: inline-flex;
+}
+body[data-may-tour-active] #parent-dashboard[data-view="overview"] #add-child-form:not(.hidden) {
+    display: flex;
+}
+body:has(.floating-diff-bar:not(.hidden)) .toast-container,
+body[data-may-tour-active] .toast-container {
+    top: 4.75rem;
+    bottom: auto;
+    pointer-events: none;
 }

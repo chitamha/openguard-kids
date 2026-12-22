@@ -4,7 +4,7 @@
 html { scrollbar-gutter: stable; }
 body { overflow-x: clip; }
 body .topbar { font-family: var(--font-sans); }
-body .brand-title-row strong { inline-size: 9em; }
+body .brand-title-row strong { inline-size: auto; }
 body .role-pill { min-inline-size: 7.5em; justify-content: center; }
 body .topbar-nav { display: none; }
 body .topbar-inner { grid-template-columns: auto 1fr auto; }
@@ -32,7 +32,7 @@ body .nav-cluster-center { justify-content: start; }
     border-radius: 14px;
     color: #485471;
     text-decoration: none;
-    font: 600 14px "Be Vietnam Pro", sans-serif;
+    font: 600 14px var(--font-sans);
     background: transparent;
     border: 0;
     cursor: pointer;

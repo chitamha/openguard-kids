@@ -132,7 +132,7 @@ def test_demo_seed_rerun_and_dashboard_data(
         assert login.status_code == 200
         headers = {"Authorization": "Bearer " + login.json()["access_token"]}
 
-        def get(path: str) -> Any:
+        def get(path: str, headers: dict[str, str] = headers) -> Any:
             response = client.get("/api/v1/" + path, headers=headers)
             assert response.status_code == 200
             return response.json()
@@ -189,6 +189,7 @@ def test_all_seven_dashboard_pages_routes_and_navigation(
 
     login_res = client.get("/dashboard/login")
     assert login_res.status_code == 200
+    assert 'id="nav-role-badge"' not in login_res.text
     assert "/dashboard/child-view" in login_res.text
 
     # Kiểm tra chi tiết nội dung từng trang Bước 2c
@@ -358,7 +359,13 @@ def test_upgraded_ui_routes_timeline_block_and_design_tokens(
     assert "Dòng thời gian" in tl_res.text
     assert "Trạng thái sử dụng" in tl_res.text
     assert "Truy vấn tên miền (DNS)" in tl_res.text
-    assert "Tổng đài 111" in tl_res.text
+    footer = tl_res.text.split('<footer class="footer">', 1)[1].split(
+        "</footer>", 1
+    )[0]
+    assert "OpenGuard Kids" in footer
+    assert "Tự động xóa nhật ký" not in footer
+    assert "Góc của bé" not in footer
+    assert "Tổng đài 111" not in footer
 
     blk_res = client.get("/dashboard/block")
     assert blk_res.status_code == 200

@@ -17,11 +17,12 @@ Lưu ý kiến trúc Session 0 Isolation:
 from __future__ import annotations
 
 import ctypes
-from dataclasses import dataclass
-from datetime import datetime, timezone
 import logging
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
 
 from agent.core.time_tracker import TimeSnapshot
 
@@ -35,7 +36,7 @@ def _utc_now_iso() -> str:
     """Trả về mốc thời gian UTC hiện tại theo chuẩn ISO 8601 đuôi 'Z'
     khớp theo quy định API_SPECS.md"""
     return (
-        datetime.now(timezone.utc)
+        datetime.now(UTC)
         .replace(microsecond=0)
         .isoformat()
         .replace("+00:00", "Z")

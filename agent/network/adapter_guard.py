@@ -173,6 +173,19 @@ class AdapterGuard:
             return list(self._fixed_adapters)
         return self._enforcer.list_active_adapters()
 
+    def release_local_dns(self) -> None:
+        """Release only adapters still pointing to our loopback proxy."""
+        for name in self._target_adapters():
+            if self.is_dns_compliant(
+                self._enforcer.get_adapter_dns_servers(name)
+            ):
+                self._enforcer.reset_adapter_dns(name)
+            if self._monitor_ipv6:
+                v6 = self._enforcer.get_adapter_dns_v6_servers(name)
+                if v6 and self.is_ipv6_dns_compliant(v6):
+                    self._enforcer.reset_adapter_dns_v6(name)
+        self._enforcer.flush_dns_cache()
+
     def check_adapter(self, adapter_name: str) -> AdapterCheckRecord:
         """Kiểm tra IPv4/IPv6 DNS; nếu sai thì giật ngay về 127.0.0.1 / ::1."""
         observed_v4 = tuple(

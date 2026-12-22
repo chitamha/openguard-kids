@@ -16,16 +16,16 @@ Tính năng:
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
-from dataclasses import dataclass
-from datetime import UTC, datetime
 import json
 import os
-from pathlib import Path
 import socket
 import struct
 import threading
 import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
 
@@ -339,7 +339,7 @@ def measure_dns_latency(
             while not stop_evt.is_set():
                 try:
                     data, addr = sock.recvfrom(4096)
-                except socket.timeout:
+                except TimeoutError:
                     continue
                 req = DNSRecord.parse(data)
                 reply = req.reply()
@@ -1197,46 +1197,72 @@ def build_pdf(
         [
             "1. Đổi DNS card mạng (TV2)",
             "Đổi Wi-Fi/Ethernet DNS -> 8.8.8.8 hoặc DHCP",
-            "AdapterGuard (poll 2s) khôi phục 127.0.0.1 + "
-            "flushdns (SLA <= 5s)",
-            "Unit test pass 100% (test_adapter_guard.py); chạy "
-            "setup_dns.ps1 quyền Admin để khóa thực địa",
+            (
+                "AdapterGuard (poll 2s) khôi phục 127.0.0.1 + "
+                "flushdns (SLA <= 5s)"
+            ),
+            (
+                "Unit test pass 100% (test_adapter_guard.py); chạy "
+                "setup_dns.ps1 quyền Admin để khóa thực địa"
+            ),
         ],
         [
             "2. DoH / DoT 443, 853 (TV2)",
             "Trình duyệt bật DNS-over-HTTPS hoặc gọi 1.1.1.1:853",
-            "Canary use-application-dns.net -> NXDOMAIN; "
-            "sinkhole DoH resolver; "
-            "setup_dns.ps1 chặn Firewall TCP/UDP 443/853 + Registry tắt DoH",
-            "DoHBlocker test pass; cần chạy setup_dns.ps1 quyền "
-            "Admin trên máy thật",
+            (
+                "Canary use-application-dns.net -> NXDOMAIN; "
+                "sinkhole DoH resolver; "
+                "setup_dns.ps1 chặn Firewall TCP/UDP 443/853 + "
+                "Registry tắt DoH"
+            ),
+            (
+                "DoHBlocker test pass; cần chạy setup_dns.ps1 quyền "
+                "Admin trên máy thật"
+            ),
         ],
         [
             "3. VPN Tunnel L3/L4 (TV2)",
             "Cài WireGuard (UDP 51820), OpenVPN (1194), IPsec (500/4500)",
-            "Chặn tên miền nhà cung cấp VPN & app hash SHA-256 (AppBlocker); "
-            "cô lập quyền Standard User không cài được driver TUN/TAP",
-            "Giới hạn MVP: chưa DPI payload mã hóa; chi tiết tại "
-            "docs/THREATMODEL.md",
+            (
+                "Chặn tên miền nhà cung cấp VPN & app hash "
+                "SHA-256 (AppBlocker); "
+                "cô lập quyền Standard User không cài được driver TUN/TAP"
+            ),
+            (
+                "Giới hạn MVP: chưa DPI payload mã hóa; chi tiết tại "
+                "docs/THREATMODEL.md"
+            ),
         ],
         [
             "4. OS Bypass: đổi tên .exe, tắt Tray, gỡ trái phép (TV1)",
-            "Đổi tên game.exe -> word.exe; giết tray_app; "
-            "đầu độc env OGK_* / lật byte DPAPI",
-            "AppBlocker SHA-256 64KB; Tray TTL 15s -> WTSDisconnect; "
-            "uninstall_auth apply_env=False + AES-GCM/DPAPI + SCM restart",
-            "Đã chặn 100%: SHA-256 khớp, fallback lock 0.16ms, "
-            "DPAPI 1-byte tamper bị từ chối. Giới hạn: Safe Mode/Boot USB "
-            "cần BIOS password + BitLocker",
+            (
+                "Đổi tên game.exe -> word.exe; giết tray_app; "
+                "đầu độc env OGK_* / lật byte DPAPI"
+            ),
+            (
+                "AppBlocker SHA-256 64KB; Tray TTL 15s -> WTSDisconnect; "
+                "uninstall_auth apply_env=False + AES-GCM/DPAPI + SCM restart"
+            ),
+            (
+                "Đã chặn 100%: SHA-256 khớp, fallback lock 0.16ms, "
+                "DPAPI 1-byte tamper bị từ chối. Giới hạn: Safe Mode/Boot USB "
+                "cần BIOS password + BitLocker"
+            ),
         ],
         [
             "5. IP thô & Web Proxy Relay (TV3)",
             "Gửi HTTP trực tiếp qua IP hoặc qua relay.example.com chưa chặn",
-            "LocalDNSProxy chặn tên miền gốc và chặn tên relay khi cập nhật "
-            "luật (0.0.0.0)",
-            "Lab (test_ip_and_fixed_web_proxy): IP thô & relay chưa chặn trả "
-            "HTTP 200 (giới hạn tầng DNS); thêm relay vào danh sách "
-            "-> 0.0.0.0",
+            (
+                "LocalDNSProxy chặn tên miền gốc và chặn tên "
+                "relay khi cập nhật "
+                "luật (0.0.0.0)"
+            ),
+            (
+                "Lab (test_ip_and_fixed_web_proxy): IP thô & "
+                "relay chưa chặn trả "
+                "HTTP 200 (giới hạn tầng DNS); thêm relay vào danh sách "
+                "-> 0.0.0.0"
+            ),
         ],
     ]
     story.append(
@@ -1366,37 +1392,53 @@ def build_pdf(
             [
                 "Service — Rảnh (Idle)",
                 str(a_idle["rss_mb"]["count"]),
-                f"{a_idle['cpu_system_normalized_pct']['p50']:.2f} / "
-                f"{a_idle['cpu_system_normalized_pct']['p95']:.2f}",
-                f"{a_idle['rss_mb']['p50']:.2f} / "
-                f"{a_idle['rss_mb']['p95']:.2f}",
+                (
+                    f"{a_idle['cpu_system_normalized_pct']['p50']:.2f} / "
+                    f"{a_idle['cpu_system_normalized_pct']['p95']:.2f}"
+                ),
+                (
+                    f"{a_idle['rss_mb']['p50']:.2f} / "
+                    f"{a_idle['rss_mb']['p95']:.2f}"
+                ),
                 f"{a_idle['uss_mb']['p50']:.2f}",
             ],
             [
                 "Service — Cao điểm (Peak)",
                 str(a_peak["rss_mb"]["count"]),
-                f"{a_peak['cpu_system_normalized_pct']['p50']:.2f} / "
-                f"{a_peak['cpu_system_normalized_pct']['p95']:.2f}",
-                f"{a_peak['rss_mb']['p50']:.2f} / "
-                f"{a_peak['rss_mb']['p95']:.2f}",
+                (
+                    f"{a_peak['cpu_system_normalized_pct']['p50']:.2f} / "
+                    f"{a_peak['cpu_system_normalized_pct']['p95']:.2f}"
+                ),
+                (
+                    f"{a_peak['rss_mb']['p50']:.2f} / "
+                    f"{a_peak['rss_mb']['p95']:.2f}"
+                ),
                 f"{a_peak['uss_mb']['p50']:.2f}",
             ],
             [
                 "Tray UI (agent/tray_app.py)",
                 str(a_tray["rss_mb"]["count"]),
-                f"{a_tray['cpu_system_normalized_pct']['p50']:.2f} / "
-                f"{a_tray['cpu_system_normalized_pct']['p95']:.2f}",
-                f"{a_tray['rss_mb']['p50']:.2f} / "
-                f"{a_tray['rss_mb']['p95']:.2f}",
+                (
+                    f"{a_tray['cpu_system_normalized_pct']['p50']:.2f} / "
+                    f"{a_tray['cpu_system_normalized_pct']['p95']:.2f}"
+                ),
+                (
+                    f"{a_tray['rss_mb']['p50']:.2f} / "
+                    f"{a_tray['rss_mb']['p95']:.2f}"
+                ),
                 f"{a_tray['uss_mb']['p50']:.2f}",
             ],
             [
                 "Tổng hệ thống (Peak + Tray)",
                 str(a_comb["rss_mb"]["count"]),
-                f"{a_comb['cpu_system_normalized_pct']['p50']:.2f} / "
-                f"{a_comb['cpu_system_normalized_pct']['p95']:.2f}",
-                f"{a_comb['rss_mb']['p50']:.2f} / "
-                f"{a_comb['rss_mb']['p95']:.2f}",
+                (
+                    f"{a_comb['cpu_system_normalized_pct']['p50']:.2f} / "
+                    f"{a_comb['cpu_system_normalized_pct']['p95']:.2f}"
+                ),
+                (
+                    f"{a_comb['rss_mb']['p50']:.2f} / "
+                    f"{a_comb['rss_mb']['p95']:.2f}"
+                ),
                 f"{a_comb['uss_mb']['p50']:.2f}",
             ],
         ]
@@ -1487,37 +1529,50 @@ def build_pdf(
             "M5",
             "Mất mạng & Mất ACK sau commit (TV2/TV3)",
             "SQLite WAL (cached_policy + event_queue gắn idempotency_key)",
-            "0s gián đoạn lọc cục bộ; retry gửi lại ghi thêm 0 bản ghi trùng "
-            "(1 EventBatch/key)",
+            (
+                "0s gián đoạn lọc cục bộ; retry gửi lại ghi thêm "
+                "0 bản ghi trùng "
+                "(1 EventBatch/key)"
+            ),
         ],
         [
             "M5",
             "Dừng đột ngột Server ghi WAL (TV3)",
             "SQLite PRAGMA journal_mode=WAL + synchronous=NORMAL",
-            "os._exit giữ đủ 30/30 dòng commit, 0/1 chưa commit, "
-            "integrity_check=ok, checkpoint (0,0,0)",
+            (
+                "os._exit giữ đủ 30/30 dòng commit, 0/1 chưa commit, "
+                "integrity_check=ok, checkpoint (0,0,0)"
+            ),
         ],
         [
             "M5",
             "Quá hạn offline_max_days (TV1/TV3)",
             "fail_open (giữ luật cache + cảnh báo) / fail_closed (tự khóa)",
-            "Đã kiểm chứng (test_offline_mode.py): fail_open=0 lock, "
-            "fail_closed=1 lock (<1ms)",
+            (
+                "Đã kiểm chứng (test_offline_mode.py): fail_open=0 lock, "
+                "fail_closed=1 lock (<1ms)"
+            ),
         ],
         [
             "M5",
             "Phục hồi SQLite WAL & Hard-kill Service (TV1)",
             "bootstrap() WAL + Windows SCM failure restart/5000 + DPAPI/ACL",
-            "WAL bootstrap n=15: p50=26.14ms, p95=30.65ms; cold restart "
-            "n=10: p50=2.784ms (SCM ~7.8s)",
+            (
+                "WAL bootstrap n=15: p50=26.14ms, p95=30.65ms; cold restart "
+                "n=10: p50=2.784ms (SCM ~7.8s)"
+            ),
         ],
         [
             "M6",
             "Lùi/đẩy đồng hồ Windows ±3 giờ & Reboot (TV1)",
-            "ClockGuard 3 lớp: time.monotonic(), max_seen_utc "
-            "SQLite, Cloud UTC",
-            "Lùi 3h: 12.155ms; sau reboot: 2.340ms; đẩy +3h: 15.304ms; "
-            "Cloud UTC+7 offset = 0.0s",
+            (
+                "ClockGuard 3 lớp: time.monotonic(), max_seen_utc "
+                "SQLite, Cloud UTC"
+            ),
+            (
+                "Lùi 3h: 12.155ms; sau reboot: 2.340ms; đẩy +3h: 15.304ms; "
+                "Cloud UTC+7 offset = 0.0s"
+            ),
         ],
     ]
     story.append(

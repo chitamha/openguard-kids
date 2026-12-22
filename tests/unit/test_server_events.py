@@ -554,6 +554,36 @@ def test_events_query_idor_and_erase_my_child_data_f3(
             == 1
         )
 
+    # Until the device confirms deletion, stale offline data cannot return.
+    assert (
+        client.post(
+            "/api/v1/events/batch",
+            json={
+                "idempotency_key": "stale-batch-0001",
+                "events": [
+                    {
+                        "event_type": "app_usage",
+                        "subject": "old.exe",
+                        "duration_sec": 5,
+                    }
+                ],
+            },
+            headers=dev_a_hdrs,
+        ).status_code
+        == 409
+    )
+    beat = {"status": "active", "quota_used_sec": 15, "policy_version": 0}
+    sync = client.post("/api/v1/heartbeat", json=beat, headers=dev_a_hdrs)
+    assert sync.status_code == 200
+    pending_cmds = sync.json()["pending_commands"]
+    assert pending_cmds[0]["command_id"] == purge_frame["command_id"]
+    confirmed = client.post(
+        "/api/v1/heartbeat",
+        json={**beat, "acknowledged": [purge_frame["command_id"]]},
+        headers=dev_a_hdrs,
+    )
+    assert confirmed.json()["pending_commands"] == []
+
     # Nạp lại dữ liệu cho child_a rồi test /my-data và delete_profile
     client.post(
         "/api/v1/events/batch",

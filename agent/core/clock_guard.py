@@ -12,13 +12,13 @@ Tuân thủ:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime, timezone, tzinfo
 import logging
 import math
 import threading
 import time
-from typing import Callable
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, tzinfo
 
 from agent.storage.local_cache import LocalCache
 
@@ -33,16 +33,16 @@ STATE_KEY_MAX_SEEN_UTC: str = "clock_max_seen_utc"
 def _format_utc_iso(epoch_sec: float) -> str:
     """Định dạng mốc Unix Epoch UTC sang chuỗi ISO 8601 đuôi 'Z'."""
     return (
-        datetime.fromtimestamp(epoch_sec, tz=timezone.utc)
+        datetime.fromtimestamp(epoch_sec, tz=UTC)
         .replace(microsecond=0)
         .isoformat()
         .replace("+00:00", "Z")
     )
 
 
-def parse_utc_timestamp(value: str | float | int | datetime) -> float:
+def parse_utc_timestamp(value: str | float | datetime) -> float:
     """Chuyển đổi chuỗi ISO 8601, datetime hoặc số giây sang Unix Epoch UTC."""
-    if isinstance(value, bool):
+    if value is True or value is False:
         raise ValueError("Timestamp must not be a boolean.")
 
     if isinstance(value, (int, float)):
@@ -53,9 +53,9 @@ def parse_utc_timestamp(value: str | float | int | datetime) -> float:
 
     if isinstance(value, datetime):
         dt = (
-            value.replace(tzinfo=timezone.utc)
+            value.replace(tzinfo=UTC)
             if value.tzinfo is None
-            else value.astimezone(timezone.utc)
+            else value.astimezone(UTC)
         )
         return dt.timestamp()
 
@@ -66,9 +66,9 @@ def parse_utc_timestamp(value: str | float | int | datetime) -> float:
         cleaned = f"{cleaned[:-1]}+00:00"
     parsed = datetime.fromisoformat(cleaned)
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     else:
-        parsed = parsed.astimezone(timezone.utc)
+        parsed = parsed.astimezone(UTC)
     return parsed.timestamp()
 
 
@@ -203,7 +203,7 @@ class ClockGuard:
                 )
             else:
                 effective = max(anchor_estimate, self._max_seen_utc)
-            return datetime.fromtimestamp(effective, tz=timezone.utc)
+            return datetime.fromtimestamp(effective, tz=UTC)
 
     def effective_local_now(self, tz: tzinfo | None = None) -> datetime:
         """Quy đổi thời gian thực tế tin cậy sang múi giờ chính sách."""
@@ -326,7 +326,7 @@ class ClockGuard:
 
     def sync_server_time(
         self,
-        server_time: str | float | int | datetime,
+        server_time: str | float | datetime,
     ) -> ClockCheckResult:
         """Đối chiếu giờ UTC từ Cloud Server mỗi nhịp tim (heartbeat)."""
         server_utc = parse_utc_timestamp(server_time)

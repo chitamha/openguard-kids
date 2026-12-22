@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -87,7 +86,7 @@ def normalize_domain_pattern(raw_domain: str) -> str:
 def is_protected_nt6_domain(domain_pattern: str) -> bool:
     """Kiểm tra tên miền/wildcard có đụng 7 miền Whitelist tối thượng NT6."""
     cleaned = domain_pattern.strip().lower().removesuffix(".")
-    base = cleaned[2:] if cleaned.startswith("*.") else cleaned
+    base = cleaned.removeprefix("*.")
     for protected in PERMANENT_NT6_WHITELIST:
         if base == protected or base.endswith(f".{protected}"):
             return True

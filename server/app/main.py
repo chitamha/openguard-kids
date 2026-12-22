@@ -5,9 +5,11 @@ Supports local HTTP development and HTTPS Cloud VPS behind Reverse Proxy.
 
 import asyncio
 import hmac
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,23 +21,25 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 import server.app.models  # noqa: F401
+from server.app.api.v1.audit import router as audit_router
 from server.app.api.v1.auth import (
     ACCESS_COOKIE_NAME,
     CSRF_COOKIE_NAME,
     CSRF_HEADER_NAME,
     REFRESH_COOKIE_NAME,
+)
+from server.app.api.v1.auth import (
     router as auth_router,
 )
-from server.app.api.v1.audit import router as audit_router
 from server.app.api.v1.domains import router as domains_router
 from server.app.api.v1.enroll import router as enroll_router
 from server.app.api.v1.events import router as events_router
 from server.app.api.v1.export import router as export_router
+from server.app.api.v1.heartbeat import router as heartbeat_router
 from server.app.api.v1.policy import router as policy_router
 from server.app.api.v1.reports import router as reports_router
 from server.app.api.v1.requests import router as requests_router
 from server.app.api.v1.ws import router as ws_router
-from server.app.core.tls import build_uvicorn_tls_kwargs
 from server.app.core.cleanup_tasks import run_periodic_cleanup
 from server.app.core.config import ROOT_DIR, settings
 from server.app.core.rate_limit import (
@@ -47,8 +51,10 @@ from server.app.core.security import (
     is_https_request,
     is_same_origin_request,
 )
+from server.app.core.tls import build_uvicorn_tls_kwargs
 from server.app.db.session import get_db, initialize_database
 
+logger = logging.getLogger(__name__)
 DASHBOARD_DIR = ROOT_DIR / "dashboard"
 TEMPLATES_DIR = DASHBOARD_DIR / "templates"
 STATIC_DIR = DASHBOARD_DIR / "static"
@@ -98,6 +104,7 @@ _CSRF_TOKEN_EXEMPT_PATHS = frozenset(
 )
 
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+templates.env.globals["policy_offset"] = settings.policy_offset_minutes
 app.mount(
     "/dashboard/static",
     StaticFiles(directory=str(STATIC_DIR)),
@@ -195,6 +202,7 @@ app.include_router(auth_router, prefix=settings.API_V1_STR)
 app.include_router(domains_router, prefix=settings.API_V1_STR)
 app.include_router(enroll_router, prefix=settings.API_V1_STR)
 app.include_router(events_router, prefix=settings.API_V1_STR)
+app.include_router(heartbeat_router, prefix=settings.API_V1_STR)
 app.include_router(export_router, prefix=settings.API_V1_STR)
 app.include_router(policy_router, prefix=settings.API_V1_STR)
 app.include_router(reports_router, prefix=settings.API_V1_STR)
@@ -315,7 +323,7 @@ def redirect_login() -> RedirectResponse:
 @app.get("/health")
 # Endpoint GET /health truy vấn PRAGMA journal_mode;
 # để xác nhận DB đang ở trạng thái "wal" và trả về 200 OK.
-def health_check(db: Session = Depends(get_db)):
+def health_check(db: Annotated[Session, Depends(get_db)]):
     try:
         result = db.execute(text("PRAGMA journal_mode;")).scalar()
         wal_status = str(result).lower()
@@ -332,6 +340,7 @@ def health_check(db: Session = Depends(get_db)):
             "timestamp": datetime.now(UTC).isoformat(),
         }
     except Exception as e:
+        logger.debug("Database health check failed", exc_info=True)
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={

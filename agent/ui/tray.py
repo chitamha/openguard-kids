@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import importlib
 import logging
-from typing import Any, Callable, Mapping
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from PIL import Image, ImageDraw
 
@@ -112,7 +113,7 @@ def _load_pystray_module() -> Any:
     """Nạp động pystray; ném TrayVisibilityError nếu thiếu hoặc lỗi."""
     try:
         return importlib.import_module("pystray")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise TrayVisibilityError(
             f"Không thể nạp thư viện pystray để hiển thị biểu tượng: {exc}"
         ) from exc
@@ -194,7 +195,7 @@ class SystemTrayIcon:
                 _run_cb(self._on_report_false_block),
             ),
             pystray_mod.MenuItem(
-                "Xem báo cáo & nhật ký của em",
+                "Xem báo cáo nhật ký của em",
                 _run_cb(self._on_open_child_dashboard),
             ),
         )
@@ -289,7 +290,7 @@ class SystemTrayIcon:
             if not visibility_error:
                 _fail(exc)
             raise visibility_error[0] from exc
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             wrapped = TrayVisibilityError(
                 f"Biểu tượng khay hệ thống gặp lỗi và buộc dừng (F5): {exc}"
             )

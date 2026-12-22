@@ -16,13 +16,13 @@ from __future__ import annotations
 
 import base64
 import binascii
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 import hashlib
 import hmac
 import os
 import re
 import ssl
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Literal
 
 import certifi
@@ -292,7 +292,7 @@ class TlsPinningConfig:
         *,
         ca_bundle_path: str | None = None,
         pinned_spki_sha256: Sequence[str] = LETS_ENCRYPT_ROOT_SPKI_PINS,
-    ) -> "TlsPinningConfig":
+    ) -> TlsPinningConfig:
         """Preset Cloud VPS Let's Encrypt (an toàn khi cert tự gia hạn)."""
         return cls(
             verify_tls=True,
@@ -308,7 +308,7 @@ class TlsPinningConfig:
         *,
         pinned_spki_sha256: Sequence[str] = (),
         pin_mode: PinMode = "ca_or_peer",
-    ) -> "TlsPinningConfig":
+    ) -> TlsPinningConfig:
         """Preset Local Lab sử dụng chứng chỉ CA tự ký riêng."""
         return cls(
             verify_tls=True,
@@ -321,7 +321,7 @@ class TlsPinningConfig:
     def from_env(
         cls,
         env: Mapping[str, str] | None = None,
-    ) -> "TlsPinningConfig":
+    ) -> TlsPinningConfig:
         """Nạp cấu hình TLS pinning từ biến môi trường OGK_*."""
         source = os.environ if env is None else env
         raw_verify = str(source.get("OGK_VERIFY_TLS", "true")).strip().lower()

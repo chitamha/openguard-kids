@@ -33,7 +33,8 @@ from server.app.api.v1.auth import (
     record_audit_log,
 )
 from server.app.api.v1.policy import (
-    _policy_snapshot,
+    _parse_app_rules,
+    _parse_blocked_hashes,
     _verify_and_build_policy_response,
     create_signed_policy_row,
     ensure_latest_policy,
@@ -46,10 +47,12 @@ from server.app.db.session import get_db
 from server.app.models.child import Child
 from server.app.models.device import Device
 from server.app.models.domain_rule import DomainRule
+from server.app.models.pending_command import enqueue, purge_pending
 from server.app.models.request import ChildRequest
 from server.app.models.user import User
 from server.app.schemas.auth import USER_ROLE_ADMIN, USER_ROLE_CHILD_VIEW
 from server.app.schemas.domain import (
+    EMERGENCY_CATEGORY,
     is_protected_nt6_domain,
     normalize_domain_pattern,
 )
@@ -63,7 +66,12 @@ from server.app.schemas.event import (
 router = APIRouter(prefix="/requests", tags=["Child Requests (NT3)"])
 
 VALID_STATUSES = frozenset({"pending", "approved", "rejected"})
-_BINARY_SUFFIXES = (".exe", ".msi", ".bat", ".cmd", ".com", ".lnk", ".app")
+_BINARY_SUFFIXES = (".exe", ".msi", ".bat", ".cmd", ".lnk")
+_HEX_DIGITS = frozenset("0123456789abcdef")
+
+
+def _is_sha256_subject(subject: str) -> bool:
+    return len(subject) == 64 and all(ch in _HEX_DIGITS for ch in subject)
 
 
 def _clean_subject(raw_subject: str) -> str:
@@ -78,14 +86,16 @@ def _clean_subject(raw_subject: str) -> str:
         raise ValueError(
             "Vi phạm NT2: target_subject chỉ được là FQDN hoặc tên tệp."
         )
-    candidate = cleaned[2:] if cleaned.startswith("*.") else cleaned
+    candidate = cleaned.removeprefix("*.")
     if _BINARY_NAME_PATTERN.match(cleaned) or _FQDN_PATTERN.match(candidate):
         return cleaned
     raise ValueError("target_subject không đúng định dạng FQDN/binary.")
 
 
 def _is_domain_subject(subject: str) -> bool:
-    candidate = subject[2:] if subject.startswith("*.") else subject
+    if _is_sha256_subject(subject):
+        return False
+    candidate = subject.removeprefix("*.")
     return (
         "." in candidate
         and not subject.endswith(_BINARY_SUFFIXES)
@@ -181,7 +191,7 @@ def _has_covering_restriction(
     db: Session, *, child_id: int, domain: str
 ) -> bool:
     """Kiểm tra tên miền có đang bị luật cha hoặc wildcard chặn hay không."""
-    clean = domain[2:] if domain.startswith("*.") else domain
+    clean = domain.removeprefix("*.")
     parts = clean.split(".")
     ancestors = {".".join(parts[i:]) for i in range(1, len(parts) - 1)}
     candidates: set[str] = {clean if domain.startswith("*.") else f"*.{clean}"}
@@ -216,7 +226,7 @@ def _apply_unblock_domain(
                 parent_id=child.parent_id,
                 child_id=child.id,
                 domain=norm,
-                category="emergency_111" if nt6 else "uncategorized",
+                category=EMERGENCY_CATEGORY if nt6 else "uncategorized",
                 access_mode=target_mode,
                 is_blocked=False,
                 is_whitelist=use_whitelist,
@@ -236,7 +246,94 @@ def _apply_unblock_domain(
         daily_limit_minutes=current.daily_limit_minutes,
         weekend_limit_minutes=current.weekend_limit_minutes,
         schedule_matrix=current.schedule_matrix,
-        blocked_app_hashes=_policy_snapshot(current)["blocked_app_hashes"],
+        blocked_app_hashes=_parse_blocked_hashes(current.blocked_app_hashes),
+        app_control_mode=current.app_control_mode or "blocklist",
+        app_rules=_parse_app_rules(current.app_rules),
+        safesearch_enforced=current.safesearch_enforced,
+    )
+    db.flush()
+    resp = _verify_and_build_policy_response(db, new_policy)
+    return new_policy.version, resp.hmac_signature
+
+
+def _apply_unblock_app(
+    db: Session, *, child: Child, target_subject: str
+) -> tuple[int, str]:
+    """Gỡ chặn ứng dụng theo tên tệp hoặc SHA-256 và cập nhật Policy ký số."""
+    target = target_subject.strip().lower()
+    current = ensure_latest_policy(db, child.id)
+    hashes = _parse_blocked_hashes(current.blocked_app_hashes)
+    rules = _parse_app_rules(current.app_rules)
+    app_mode = current.app_control_mode or "blocklist"
+
+    if _is_sha256_subject(target):
+        hashes = [h for h in hashes if h.lower() != target]
+        updated_rules: list[dict[str, Any]] = []
+        matched = False
+        for rule in rules:
+            r_sha = str(rule.get("sha256") or "").strip().lower()
+            if r_sha == target:
+                matched = True
+                updated_rules.append(
+                    {
+                        **rule,
+                        "mode": "allow",
+                        "notes": "Mở chặn theo yêu cầu của trẻ",
+                    }
+                )
+            else:
+                updated_rules.append(rule)
+        if not matched:
+            updated_rules.append(
+                {
+                    "name": "",
+                    "sha256": target,
+                    "mode": "allow",
+                    "notes": "Mở chặn theo yêu cầu của trẻ",
+                }
+            )
+    else:
+        matched_shas: set[str] = set()
+        updated_rules = []
+        matched = False
+        for rule in rules:
+            r_name = str(rule.get("name") or "").strip().lower()
+            r_sha = str(rule.get("sha256") or "").strip().lower()
+            if r_name == target:
+                matched = True
+                if r_sha:
+                    matched_shas.add(r_sha)
+                updated_rules.append(
+                    {
+                        **rule,
+                        "mode": "allow",
+                        "notes": "Mở chặn theo yêu cầu của trẻ",
+                    }
+                )
+            else:
+                updated_rules.append(rule)
+        if matched_shas:
+            hashes = [h for h in hashes if h.lower() not in matched_shas]
+        if not matched:
+            updated_rules.append(
+                {
+                    "name": target,
+                    "sha256": None,
+                    "mode": "allow",
+                    "notes": "Mở chặn theo yêu cầu của trẻ",
+                }
+            )
+
+    new_policy = create_signed_policy_row(
+        db,
+        child_id=child.id,
+        version=current.version + 1,
+        daily_limit_minutes=current.daily_limit_minutes,
+        weekend_limit_minutes=current.weekend_limit_minutes,
+        schedule_matrix=current.schedule_matrix,
+        blocked_app_hashes=hashes,
+        app_control_mode=app_mode,
+        app_rules=updated_rules,
         safesearch_enforced=current.safesearch_enforced,
     )
     db.flush()
@@ -260,6 +357,8 @@ async def create_child_request(
     """Trẻ/thiết bị tạo yêu cầu NT3 và thông báo tức thời qua WebSocket."""
     user, device = actor
     if device is not None:
+        if purge_pending(db, device.device_id):
+            raise HTTPException(409, "PURGE_REQUIRED")
         cid = (
             payload.child_id
             if payload.child_id is not None
@@ -439,6 +538,10 @@ async def resolve_child_request(
             sync_meta = _apply_unblock_domain(
                 db, child=child, domain=req_row.target_subject
             )
+        elif req_row.target_subject.strip():
+            sync_meta = _apply_unblock_app(
+                db, child=child, target_subject=req_row.target_subject
+            )
     req_row.granted_minutes = granted
 
     record_audit_log(
@@ -459,6 +562,20 @@ async def resolve_child_request(
         ),
         ip_address=extract_client_ip(request),
     )
+    dev_rows = (
+        db.query(Device.device_id)
+        .filter(Device.child_id == child.id, Device.is_active.is_(True))
+        .all()
+    )
+    grants: dict[str, dict[str, Any]] = {}
+    if granted > 0:
+        for (dev_id,) in dev_rows:
+            grants[dev_id] = {
+                "minutes": granted,
+                "request_id": req_row.id,
+                "command_id": f"cmd_req_{uuid.uuid4().hex}",
+            }
+            enqueue(db, dev_id, "GRANT_TIME", grants[dev_id])
     db.commit()
     db.refresh(req_row)
 
@@ -478,11 +595,6 @@ async def resolve_child_request(
             else None
         ),
     }
-    dev_rows = (
-        db.query(Device.device_id)
-        .filter(Device.child_id == child.id, Device.is_active.is_(True))
-        .all()
-    )
     dispatches: list[dict[str, Any]] = []
     for (dev_id,) in dev_rows:
         if granted > 0:
@@ -490,11 +602,7 @@ async def resolve_child_request(
                 await manager.send_emergency_command(
                     device_id=str(dev_id),
                     action="GRANT_TIME",
-                    params={
-                        "minutes": granted,
-                        "request_id": req_row.id,
-                        "command_id": f"cmd_req_{uuid.uuid4().hex[:10]}",
-                    },
+                    params=grants[dev_id],
                 )
             )
         if sync_meta is not None:

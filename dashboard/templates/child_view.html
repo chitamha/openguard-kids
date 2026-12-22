@@ -3,7 +3,7 @@
 {% set active_nav = 'child_view' %}
 
 {% block body_class %}child-view-theme{% endblock %}
-{% block title %}Hôm nay em đã dùng gì — OpenGuard Kids{% endblock %}
+{% block title %}Hôm nay em đã dùng gì - OpenGuard Kids{% endblock %}
 
 {% block content %}
 <div class="dashboard-shell">
@@ -27,6 +27,15 @@
                 </div>
                 <button type="button" id="cv-refresh-btn" class="btn btn-outline btn-sm">Làm mới</button>
             </div>
+        </div>
+
+        <div class="may-child-companion-strip" aria-label="Bạn Mây đồng hành">
+            <p id="may-child-speech" class="may-speech-text" aria-live="polite">
+                Chào em! Mình cùng xem hoạt động hôm nay nhé.
+            </p>
+            <button type="button" id="may-child-tour-btn" class="btn btn-primary-soft btn-sm btn-pill">
+                ☁️ Làm cùng Mây (4 bước)
+            </button>
         </div>
 
         <div id="cv-quota-box" class="child-quota-box hidden">
@@ -133,41 +142,52 @@
                     <h3>Nhắn cho ba mẹ</h3>
                 </div>
 
-                <div class="tab-bar" role="tablist" aria-label="Chọn loại yêu cầu của em">
-                    <button type="button" id="cv-tab-more-time" class="tab-btn active" role="tab" aria-selected="true">
-                        ⏰ Xin thêm giờ
-                    </button>
-                    <button type="button" id="cv-tab-unblock" class="tab-btn" role="tab" aria-selected="false">
-                        🔓 Báo chặn nhầm
-                    </button>
-                </div>
-
                 <form id="cv-request-form" class="stack-form">
-                    <div id="cv-more-time-fields">
-                        <div class="minute-chip-group" aria-label="Chọn nhanh số phút">
-                            <button type="button" class="minute-chip" data-mins="10">+10 phút</button>
-                            <button type="button" class="minute-chip active" data-mins="15">+15 phút</button>
-                            <button type="button" class="minute-chip" data-mins="30">+30 phút</button>
+                    <div id="cv-tour-request-choice">
+                        <div class="tab-bar" role="tablist" aria-label="Chọn loại yêu cầu của em">
+                            <button type="button" id="cv-tab-more-time" class="tab-btn active" role="tab" aria-selected="true">
+                                ⏰ Xin thêm giờ
+                            </button>
+                            <button type="button" id="cv-tab-unblock" class="tab-btn" role="tab" aria-selected="false">
+                                🔓 Báo chặn nhầm
+                            </button>
                         </div>
-                        <div class="form-group">
-                            <label for="cv-req-minutes">Em cần thêm bao nhiêu phút? (1–180)</label>
-                            <input id="cv-req-minutes" type="number" min="1" max="180" value="15" required>
+
+                        <div id="cv-more-time-fields">
+                            <div class="minute-chip-group" aria-label="Chọn nhanh số phút">
+                                <button type="button" class="minute-chip" data-mins="10">+10 phút</button>
+                                <button type="button" class="minute-chip active" data-mins="15">+15 phút</button>
+                                <button type="button" class="minute-chip" data-mins="30">+30 phút</button>
+                            </div>
+                            <div class="form-group">
+                                <label for="cv-req-minutes">Em cần thêm bao nhiêu phút? (1–180)</label>
+                                <input id="cv-req-minutes" type="number" min="1" max="180" value="15" required>
+                            </div>
+                        </div>
+
+                        <div id="cv-unblock-fields" class="hidden">
+                            <div class="form-group">
+                                <label for="cv-req-subject">Tên trang web hoặc phần mềm bị chặn nhầm</label>
+                                <input id="cv-req-subject" type="text" maxlength="255" placeholder="vd: khanacademy.org hoặc scratch.exe">
+                                <small class="muted">Chỉ ghi tên trang web ngắn gọn (không dán cả đường dẫn <code>https://...</code> nhé).</small>
+                            </div>
                         </div>
                     </div>
 
-                    <div id="cv-unblock-fields" class="hidden">
+                    <div id="cv-tour-submit-area">
                         <div class="form-group">
-                            <label for="cv-req-subject">Tên trang web hoặc phần mềm bị chặn nhầm</label>
-                            <input id="cv-req-subject" type="text" maxlength="255" placeholder="vd: khanacademy.org hoặc scratch.exe">
-                            <small class="muted">Chỉ ghi tên trang web ngắn gọn (không dán cả đường dẫn <code>https://...</code> nhé).</small>
+                            <label for="cv-req-reason">Lời nhắn gửi ba mẹ</label>
+                            <div id="cv-polite-reason-chips" class="polite-reason-chips mb-1" role="group" aria-label="Gợi ý lời nhắn lịch sự">
+                                <button type="button" class="reason-chip" data-reason-mode="more_time" data-reason-text="Em đang làm nốt bài tập trực tuyến ạ" aria-pressed="false">📚 Làm nốt bài tập ạ</button>
+                                <button type="button" class="reason-chip" data-reason-mode="more_time" data-reason-text="Cho em xin thêm ít phút để lưu bài đang dở ạ" aria-pressed="false">💾 Kịp lưu dự án ạ</button>
+                                <button type="button" class="reason-chip" data-reason-mode="more_time" data-reason-text="Hôm nay em xong bài sớm, xin giải trí thêm chút ạ" aria-pressed="false">🌟 Xin thưởng giải trí ạ</button>
+                                <button type="button" class="reason-chip hidden" data-reason-mode="unblock" data-reason-text="Đây là trang học tập thầy cô giao trên lớp ạ" aria-pressed="false">🏫 Trang bài học trên lớp ạ</button>
+                                <button type="button" class="reason-chip hidden" data-reason-mode="unblock" data-reason-text="Em cần phần mềm này để thực hành bài học ạ" aria-pressed="false">💻 Phần mềm thực hành ạ</button>
+                            </div>
+                            <input id="cv-req-reason" type="text" maxlength="255" placeholder="Ví dụ: Em đang làm nốt bài tập Toán trực tuyến">
                         </div>
+                        <button type="submit" id="cv-req-submit" class="btn btn-primary btn-pill btn-block">Gửi lời nhắn cho ba mẹ</button>
                     </div>
-
-                    <div class="form-group">
-                        <label for="cv-req-reason">Lời nhắn gửi ba mẹ</label>
-                        <input id="cv-req-reason" type="text" maxlength="255" placeholder="Ví dụ: Em đang làm nốt bài tập Toán trực tuyến">
-                    </div>
-                    <button type="submit" id="cv-req-submit" class="btn btn-primary btn-pill btn-block">Gửi lời nhắn cho ba mẹ</button>
                 </form>
 
                 <div class="mt-1">
@@ -210,6 +230,7 @@
 
 {% block scripts %}
 <script src="/dashboard/static/js/common.js"></script>
+<script src="/dashboard/static/js/may_assistant.js"></script>
 <script>
 (function initChildViewPage() {
     'use strict';
@@ -233,7 +254,7 @@
     let quotaMood = 'hello';
     let sentTimer;
     function showMood(mood) {
-        clearTimeout(sentTimer);
+        if (mood === 'sent') clearTimeout(sentTimer);
         may.dataset.mood = mood;
     }
 
@@ -450,11 +471,11 @@
 
     function updateQuotaProgress(report, policy) {
         const usedMin = Number(report.total_active_minutes || 0);
-        const dayOfWeek = new Date().getDay();
+        const dayOfWeek = window.OGKCommon.policyClock().getUTCDay();
         const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
         const activeLimit = isWeekend
-            ? Number(report.weekend_limit_minutes || 180)
-            : Number(report.daily_limit_minutes || 120);
+            ? Number(report.weekend_limit_minutes ?? 180)
+            : Number(report.daily_limit_minutes ?? 120);
 
         const quotaBasis = currentPeriod === 'day'
             ? usedMin
@@ -470,12 +491,35 @@
             : '7 ngày qua em đã dùng: ' + formatMinutes(usedMin) + ' (Trung bình ' + formatMinutes(report.avg_daily_active_minutes) + '/ngày)';
 
         const remaining = Math.max(0, activeLimit - usedMin);
-        quotaMood = currentPeriod !== 'day' || usedMin === 0 ? 'hello'
-            : remaining === 0 ? 'rest' : remaining <= 15 ? 'soon' : 'happy';
+        const pClock = window.OGKCommon.policyClock();
+        const matrixDay = (pClock.getUTCDay() + 6) % 7;
+        const slotIdx = pClock.getUTCHours() * 2 + (pClock.getUTCMinutes() >= 30 ? 1 : 0);
+        const isCurfew = Boolean(
+            currentPeriod === 'day' &&
+            policy &&
+            typeof policy.schedule_matrix === 'string' &&
+            policy.schedule_matrix.length === 336 &&
+            policy.schedule_matrix[matrixDay * 48 + slotIdx] === '0'
+        );
+        quotaMood = currentPeriod !== 'day'
+            ? 'hello'
+            : (remaining === 0 || isCurfew)
+                ? 'rest'
+                : remaining < 15
+                    ? 'soon'
+                    : (usedMin === 0 ? 'hello' : 'happy');
         showMood(quotaMood);
+        if (window.OGKMay) {
+            window.OGKMay.updateContext({
+                remainingMinutes: currentPeriod === 'day' ? remaining : null,
+                usedMinutes: usedMin,
+                isCurfew
+            });
+        }
         document.getElementById('remaining').textContent = currentPeriod !== 'day' ? ''
             : remaining === 0 ? 'Đã đến giờ nghỉ rồi!'
-            : 'Em còn ' + formatMinutes(remaining) + (remaining <= 15 ? ' · Nhớ lưu bài nhé!' : '');
+            : isCurfew ? 'Đang trong khung giờ nghỉ theo lịch tuần'
+            : 'Em còn ' + formatMinutes(remaining) + (remaining < 15 ? ' · Nhớ lưu bài nhé!' : '');
         fill.style.width = pct + '%';
         fill.className = 'quota-progress-fill' + (pct >= 95 ? ' level-limit' : (pct >= 75 ? ' level-warn' : ''));
         bar.setAttribute('aria-valuenow', String(pct));
@@ -487,14 +531,39 @@
         quotaBox.classList.remove('hidden');
     }
 
+    let quotaRevision = 0;
+    async function refreshQuota() {
+        if (!currentChildId || currentPeriod !== 'day' || document.hidden) return;
+        const revision = ++quotaRevision;
+        const id = encodeURIComponent(currentChildId);
+        try {
+            const [usage, schedule] = await Promise.all([
+                apiFetch('/api/v1/reports/children/' + id + '?period=day&tz_offset_minutes=' + window.OGKCommon.policyOffset),
+                apiFetch('/api/v1/policy/' + id)
+            ]);
+            if (!usage.ok || !schedule.ok) return;
+            const report = await usage.json();
+            const policy = await schedule.json();
+            if (revision === quotaRevision && currentPeriod === 'day' && String(currentChildId) === id) {
+                updateQuotaProgress(report, policy);
+            }
+        } catch {
+            // Keep the last known quota until the next refresh.
+        }
+    }
+    setInterval(refreshQuota, 60000);
+    document.addEventListener('visibilitychange', refreshQuota);
+
     async function loadChildViewData() {
+        quotaRevision++;
         if (!currentChildId) {
             return;
         }
+        const tzOffset = encodeURIComponent(String(window.OGKCommon.policyOffset));
         const [repRes, polRes, evRes, reqRes, audRes, catRes] = await Promise.all([
-            apiFetch('/api/v1/reports/children/' + encodeURIComponent(currentChildId) + '?period=' + currentPeriod),
+            apiFetch('/api/v1/reports/children/' + encodeURIComponent(currentChildId) + '?period=' + currentPeriod + '&tz_offset_minutes=' + tzOffset),
             apiFetch('/api/v1/policy/' + encodeURIComponent(currentChildId)),
-            apiFetch('/api/v1/events/children/' + encodeURIComponent(currentChildId) + '?limit=15'),
+            apiFetch('/api/v1/events/children/' + encodeURIComponent(currentChildId) + '?limit=15&activity_only=true'),
             apiFetch('/api/v1/requests?child_id=' + encodeURIComponent(currentChildId) + '&limit=10'),
             apiFetch('/api/v1/audit?child_id=' + encodeURIComponent(currentChildId) + '&limit=10'),
             apiFetch('/api/v1/domains/categories?child_id=' + encodeURIComponent(currentChildId))
@@ -549,6 +618,12 @@
             true
         );
         renderMyRequests(reqData.items);
+        if (window.OGKMay) {
+            window.OGKMay.updateContext({
+                dataReady: true,
+                myRequestsCount: Array.isArray(reqData.items) ? reqData.items.length : 0
+            });
+        }
         renderKidAudit(audData.items);
         renderRecentEvents(eventsSummary.events);
 
@@ -573,6 +648,11 @@
         unblockFields.classList.toggle('hidden', isMoreTime);
         reqMinutesInput.required = isMoreTime;
         reqSubjectInput.required = !isMoreTime;
+        document.querySelectorAll('#cv-polite-reason-chips .reason-chip').forEach((chip) => {
+            const chipMode = chip.getAttribute('data-reason-mode');
+            chip.classList.toggle('hidden', chipMode !== mode);
+            chip.setAttribute('aria-pressed', 'false');
+        });
     }
 
     async function bootstrap() {
@@ -582,6 +662,9 @@
         }
         currentUser = await meRes.json();
         initNavigationShell(currentUser);
+        if (window.OGKMay) {
+            window.OGKMay.init({ page: 'child_view', user: currentUser });
+        }
 
         const childRes = await apiFetch('/api/v1/policy/children');
         const children = childRes.ok ? await childRes.json() : [];
@@ -616,16 +699,39 @@
         emptyState.classList.add('hidden');
         workspace.classList.remove('hidden');
         await loadChildViewData();
+        if (window.OGKMay) {
+            window.OGKMay.updateContext({ checkTourParam: true });
+        }
     }
 
     tabMoreTime.addEventListener('click', () => switchRequestTab('more_time'));
     tabUnblock.addEventListener('click', () => switchRequestTab('unblock'));
 
+    function syncMinuteChips() {
+        document.querySelectorAll('.minute-chip').forEach(chip => {
+            const selected = chip.dataset.mins === reqMinutesInput.value;
+            chip.classList.toggle('active', selected);
+            chip.setAttribute('aria-pressed', String(selected));
+        });
+    }
+    syncMinuteChips();
+    reqMinutesInput.addEventListener('input', syncMinuteChips);
     document.querySelectorAll('.minute-chip').forEach((chip) => {
         chip.addEventListener('click', () => {
-            document.querySelectorAll('.minute-chip').forEach((c) => c.classList.remove('active'));
-            chip.classList.add('active');
-            reqMinutesInput.value = chip.getAttribute('data-mins') || '15';
+            reqMinutesInput.value = chip.dataset.mins;
+            syncMinuteChips();
+        });
+    });
+
+    document.querySelectorAll('#cv-polite-reason-chips .reason-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+            const text = chip.getAttribute('data-reason-text') || '';
+            const reasonInput = document.getElementById('cv-req-reason');
+            reasonInput.value = text;
+            document.querySelectorAll('#cv-polite-reason-chips .reason-chip').forEach((c) => {
+                c.setAttribute('aria-pressed', String(c === chip));
+            });
+            document.getElementById('cv-req-submit').focus();
         });
     });
 
@@ -679,12 +785,24 @@
             }
             reqSubjectInput.value = '';
             document.getElementById('cv-req-reason').value = '';
+            document.querySelectorAll('#cv-polite-reason-chips .reason-chip').forEach((c) => {
+                c.setAttribute('aria-pressed', 'false');
+            });
             showToast('Đã gửi lời nhắn tới ba mẹ thành công!', 'success');
+            window.dispatchEvent(new CustomEvent('ogk:child-request-sent'));
             const recipient = payload.child_id;
             await loadChildViewData();
             if (recipient === currentChildId) {
                 showMood('sent');
-                sentTimer = setTimeout(() => showMood(quotaMood), 4500);
+                if (window.OGKMay) {
+                    window.OGKMay.updateContext({ justSentRequest: true });
+                }
+                sentTimer = setTimeout(() => {
+                    if (window.OGKMay) {
+                        window.OGKMay.updateContext({ justSentRequest: false });
+                    }
+                    showMood(quotaMood);
+                }, 4500);
             }
         } finally {
             submitBtn.disabled = false;

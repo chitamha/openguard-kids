@@ -154,7 +154,11 @@ if %TRAY_ERR% neq 0 (
     exit /b 1
 )
 
-echo [6/6] Khoi dong dich vu %SERVICE_NAME%...
+echo [6/6] Ap dung bao ve DNS/DoH va khoi dong dich vu %SERVICE_NAME%...
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT_DIR%setup_dns.ps1" -Mode Apply -SkipAdapterDns -ServerUrl "%TARGET_URL%"
+if %errorlevel% neq 0 (
+    echo [CANH BAO] Khong the ap dung ngay setup_dns.ps1 ^(AdapterGuard trong Service se tiep tuc giam sat^).
+)
 sc.exe start "%SERVICE_NAME%"
 if %errorlevel% neq 0 (
     echo [LOI] Khong the khoi dong dich vu %SERVICE_NAME%!
@@ -162,6 +166,9 @@ if %errorlevel% neq 0 (
 )
 
 echo.
+REM Ask the interactive desktop to launch the tray without inheriting SYSTEM.
+powershell.exe -NoProfile -Command "$shell = New-Object -ComObject Shell.Application; $exe = (Get-Command $env:PYTHON_EXE).Source; $pyw = Join-Path (Split-Path $exe) 'pythonw.exe'; if (Test-Path -LiteralPath $pyw) { $exe = $pyw }; $shell.ShellExecute($exe, '-m agent.tray_app', $env:REPO_ROOT, 'open', 1)"
+if errorlevel 1 echo [CANH BAO] Hay mo Tray trong phien nguoi dung hoac khoi dong lai Windows.
 echo [HOAN TAT] Da cai dat %SERVICE_NAME% ket noi toi: %TARGET_URL%
 echo Kiem tra trang thai : sc.exe queryex %SERVICE_NAME%
 echo Kiem tra tu phuc hoi: sc.exe qfailure %SERVICE_NAME%

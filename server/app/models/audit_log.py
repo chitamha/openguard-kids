@@ -5,8 +5,10 @@ Logs policy adjustments made by parents so both parent and child can inspect.
 """
 
 from datetime import datetime
-from sqlalchemy import Integer, String, DateTime, Text
+
+from sqlalchemy import DateTime, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
+
 from server.app.db.base import Base, utc_now
 
 

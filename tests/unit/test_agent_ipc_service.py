@@ -6,23 +6,24 @@ Kiểm thử đơn vị cho Nhiệm vụ 04/12 của TV1 (NT1, NT3, NT4, M5, Ses
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 import contextlib
-from datetime import datetime, timedelta, timezone
 import importlib
 import json
 import logging
-from pathlib import Path
 import re
 import sqlite3
 import sys
 import threading
 import types
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
 import requests
 
+from agent import service as service_mod
 from agent.core.clock_guard import ClockGuard
 from agent.core.config import AgentConfig, AgentConfigManager
 from agent.core.schedule_matrix import BLOCKS_PER_DAY, DAYS_PER_WEEK
@@ -56,7 +57,6 @@ from agent.network.dns_proxy import (
     EMERGENCY_WHITELIST,
     LocalDNSProxy,
 )
-from agent import service as service_mod
 from agent.service import (
     SERVICE_NAME,
     AgentServiceCoordinator,
@@ -243,6 +243,17 @@ class _FakeHttpResponse:
     def json(self) -> dict[str, Any]:
         """Trả về body JSON."""
         return self._payload
+
+
+def test_missing_windll_never_confirms_a_session_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delattr(pipe_client_mod.ctypes, "windll", raising=False)
+    assert not pipe_client_mod.interactive_desktop()
+    assert pipe_client_mod.session_not_confirmed_locked()
+    assert not pipe_client_mod.confirmed_lock(
+        lock_fn=lambda: True, sleep_fn=lambda _: None, polls=1
+    )
 
 
 def test_foreground_binary_and_usage_retry(
@@ -850,7 +861,7 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
 
     tracker = TimeTracker(
         idle_threshold_sec=300.0,
-        idle_provider=lambda: coordinator._read_user_idle(),
+        idle_provider=lambda: 0.0,  # Simulated continuous input for quota test
         clock=lambda: mono_state["now"],
     )
     warning_mgr = WarningManager(
@@ -871,7 +882,7 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
         if health_calls["fail"]:
             raise requests.ConnectionError("Cloud VPS unreachable")
         utc_iso = (
-            datetime.fromtimestamp(server_utc_state["now"], tz=timezone.utc)
+            datetime.fromtimestamp(server_utc_state["now"], tz=UTC)
             .isoformat()
             .replace("+00:00", "Z")
         )
@@ -967,6 +978,16 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
         idle_provider=lambda: 5.0,
         lock_fn=lambda: True,
     )
+    original_lock = coordinator.pipe_server.request_user_lock
+
+    def deliver_and_confirm(reason: str, *, command_id: str = "") -> None:
+        original_lock(reason, command_id=command_id)
+        bridge.poll_once()
+        bridge.poll_once()
+
+    monkeypatch.setattr(
+        coordinator.pipe_server, "request_user_lock", deliver_and_confirm
+    )
     sync_resp = bridge.poll_once()
     assert sync_resp["status"]["server_online"] is True
     assert len(sync_resp["notifications"]) >= 3
@@ -990,7 +1011,7 @@ def test_service_coordinator_bootstrap_cloud_offline_lock_and_ws_commands(
             "params": {"grace_period_sec": 2},
         }
     )
-    assert ack_grace["status"] == "EXECUTED"
+    assert ack_grace["status"] == "SCHEDULED"
     assert coordinator.run_once()["locked"] is False
     mono_state["now"] += 2.0
     wall_state["now"] += 2.0
@@ -1372,6 +1393,9 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
         servicemanager_mod=fake_mgr,
     )
     assert svc_cls._svc_name_ == SERVICE_NAME
+    assert svc_cls._exe_name_ == sys.executable
+    expected_svc_path = Path(service_mod.__file__).resolve()
+    assert svc_cls._exe_args_ == f'-I -B "{expected_svc_path}" --scm'
     svc_inst = svc_cls(["ogk"])
     svc_inst._runner = WindowsServiceRunner(coord_bg)
     monkeypatch.setattr(svc_inst._runner, "run", lambda: 1)
@@ -1475,6 +1499,23 @@ def test_service_fail_closed_loops_runner_win32_and_cli(
     assert service_mod.main(["install"]) == 1
     with pytest.raises(OSError, match="pywin32 service modules"):
         create_win32_service_class()
+
+
+def test_scm_dispatches_registered_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agent import service
+
+    calls = []
+    manager = types.SimpleNamespace(
+        Initialize=lambda: calls.append("init"),
+        PrepareToHostSingle=calls.append,
+        StartServiceCtrlDispatcher=lambda: calls.append("dispatch"),
+    )
+    monkeypatch.setitem(sys.modules, "servicemanager", manager)
+    monkeypatch.setattr(service, "OpenGuardKidsService", object)
+    assert service.main(["--scm"]) == 0
+    assert calls == ["init", object, "dispatch"]
 
 
 def test_install_service_bat_contains_required_scm_and_acl_rules() -> None:
@@ -1635,6 +1676,10 @@ def test_service_comm_tls_acl_recovery_purge_and_cli_pair(
         service_mod, "build_pinned_requests_session", _fake_sess
     )
     monkeypatch.setattr(
+        coord._heartbeat_client, "exchange",
+        lambda cfg, *_args: (cfg, {"pending_commands": []}),
+    )
+    monkeypatch.setattr(
         coord._heartbeat_client,
         "as_comm_sync_callback",
         lambda: (lambda _cfg: {"policy_version": 3, "blocked_domains": []}),
@@ -1686,6 +1731,9 @@ def test_service_comm_tls_acl_recovery_purge_and_cli_pair(
     started: list[str] = []
     coord._manage_adapter_guard = True
     monkeypatch.setattr(
+        coord._adapter_guard, "release_local_dns", lambda: None
+    )
+    monkeypatch.setattr(
         coord._ws_client, "start", lambda: started.append("ws_start")
     )
     monkeypatch.setattr(
@@ -1706,6 +1754,13 @@ def test_service_comm_tls_acl_recovery_purge_and_cli_pair(
     coord._start_auxiliary_services()
     coord._stop_auxiliary_services(timeout_sec=0.1)
     assert started == ["ws_start", "ag_start", "ag_stop", "ws_stop"]
+    coord._manage_dns_proxy = True
+    monkeypatch.setattr(coord, "start_dns_proxy", lambda: None)
+    monkeypatch.setattr(
+        coord.dns_proxy, "wait_until_ready", lambda timeout: False
+    )
+    coord._start_monitoring()
+    assert started.count("ag_start") == 1
 
     # CLI --pair thành công & thất bại
     pair_dir = tmp_path / "cli_pair"

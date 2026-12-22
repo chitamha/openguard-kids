@@ -1,0 +1,52 @@
+<section id="may-assistant-host" class="may-assistant-host" data-persona="parent" aria-label="Trợ lý Bạn Mây">
+    <div id="may-expanded-card" class="card may-assistant-card">
+        <div class="may-assistant-main">
+            {% include 'partials/may.html' %}
+            <div class="may-assistant-copy">
+                <div class="may-assistant-eyebrow">
+                    <span id="may-persona-badge" class="pill pill-primary">Bạn Mây</span>
+                    <span id="may-state-pill" class="pill pill-safe hidden">Trực tuyến</span>
+                </div>
+                <strong id="may-speech-title" class="may-speech-title">Bạn Mây sẵn sàng hỗ trợ thiết lập</strong>
+                <p id="may-speech-text" class="may-speech-text" aria-live="polite">
+                    Đang kiểm tra trạng thái hồ sơ và kết nối thiết bị của gia đình...
+                </p>
+            </div>
+        </div>
+        <div class="may-assistant-actions">
+            <button type="button" id="may-tour-start-btn" class="btn btn-primary btn-sm btn-pill">
+                ☁️ Làm cùng Mây (5 bước)
+            </button>
+            <button type="button" id="may-context-action-btn" class="btn btn-primary-soft btn-sm btn-pill hidden"></button>
+            <button type="button" id="may-collapse-btn" class="btn btn-outline btn-sm btn-pill" aria-label="Thu gọn Bạn Mây">
+                Thu gọn
+            </button>
+        </div>
+    </div>
+
+    <div id="may-compact-bar" class="may-compact-bar hidden">
+        <span id="may-unsaved-nudge" class="may-unsaved-nudge hidden" aria-live="polite"></span>
+        <div class="may-compact-anchor">
+            <button type="button" id="may-compact-pill" class="btn btn-primary-soft btn-sm btn-pill may-compact-pill" aria-expanded="false" aria-controls="may-ondemand-menu">
+                <span aria-hidden="true">☁️</span>
+                <span>Mây trợ giúp</span>
+            </button>
+            <div id="may-ondemand-menu" class="may-ondemand-menu hidden" role="region" aria-label="Menu trợ giúp Bạn Mây">
+                <div class="may-ondemand-head">
+                    <strong>Bạn Mây trợ giúp</strong>
+                    <span id="may-ondemand-status" class="small-text muted">Sẵn sàng hỗ trợ theo yêu cầu</span>
+                </div>
+                <button type="button" id="may-menu-run-tour" class="may-menu-item">
+                    <svg aria-hidden="true" viewBox="0 0 20 20" fill="currentColor"><path d="M5 3l12 7-12 7Z"/></svg>
+                    <span>Hướng dẫn cùng Mây</span>
+                </button>
+                <button type="button" id="may-menu-expand" class="may-menu-item" aria-controls="may-expanded-card">
+                    <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+                        <path d="M5 3h10a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H9l-5 3v-3a3 3 0 0 1-2-3V6a3 3 0 0 1 3-3Z"/>
+                    </svg>
+                    <span>Mở thẻ trạng thái đầy đủ của Mây</span>
+                </button>
+            </div>
+        </div>
+    </div>
+</section>

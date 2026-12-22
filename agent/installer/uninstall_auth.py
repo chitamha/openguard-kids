@@ -13,30 +13,30 @@ Tuân thủ:
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
-from datetime import UTC, datetime
 import getpass
 import importlib
 import json
 import logging
 import os
-from pathlib import Path
 import socket
 import sys
-from typing import Any, Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 import requests
 
-_REPO_ROOT = str(Path(__file__).resolve().parent.parent.parent)
-if _REPO_ROOT not in sys.path:  # pragma: no cover
+if (_REPO_ROOT := str(Path(__file__).resolve().parents[2])) not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from agent.comm.tls_pinning import (  # noqa: E402
+from agent.comm.tls_pinning import (
     TlsPinningConfig,
     build_pinned_requests_session,
     resolve_default_tls_config,
 )
-from agent.core.config import (  # noqa: E402
+from agent.core.config import (
     DEFAULT_SERVER_URL,
     ENV_CA_BUNDLE,
     ENV_SERVER_SPKI_PIN,
@@ -47,7 +47,7 @@ from agent.core.config import (  # noqa: E402
     parse_spki_pins,
     verify_uninstall_recovery_code,
 )
-from agent.storage.local_cache import default_data_dir  # noqa: E402
+from agent.storage.local_cache import default_data_dir
 
 logger = logging.getLogger("OGK-UninstallAuth")
 

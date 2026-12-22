@@ -27,7 +27,10 @@ class ScheduleMatrixEditor {
         }
         this.container = container;
         this.onChange = typeof options.onChange === 'function' ? options.onChange : () => {};
+        this.onPreviewChange = typeof options.onPreviewChange === 'function' ? options.onPreviewChange : null;
         this.grid = this._createGrid(true);
+        this.ghostGrid = null;
+        this.ghostPresetName = null;
         this.cells = [];
         this.mobileSlots = [];
         this.mobileDayButtons = [];
@@ -61,6 +64,7 @@ class ScheduleMatrixEditor {
     }
 
     setBitstring(bitstring) {
+        if (this.ghostGrid) this.clearPreview();
         const cleaned = String(bitstring || '').trim();
         if (cleaned.length !== TOTAL_BITS || /[^01]/.test(cleaned)) {
             this.grid = this._createGrid(true);
@@ -101,66 +105,120 @@ class ScheduleMatrixEditor {
     }
 
     setAll(allowed) {
+        this.ghostGrid = null;
+        this.ghostPresetName = null;
         this.grid = this._createGrid(Boolean(allowed));
         this._refreshCells();
+        if (this.onPreviewChange) {
+            this.onPreviewChange(null);
+        }
         this.onChange(this.getBitstring());
     }
 
-    applyPreset(presetName) {
+    _computePresetGrid(presetName) {
         if (presetName === 'allow_all') {
-            this.setAll(true);
-            return;
+            return this._createGrid(true);
         }
         if (presetName === 'block_all') {
-            this.setAll(false);
-            return;
+            return this._createGrid(false);
         }
         if (presetName === 'school_hours') {
-            // Ngày đi học: 07:00 (14) -> 21:30 (43) allowed
-            for (let d = 0; d < DAYS_PER_WEEK; d += 1) {
-                for (let b = 0; b < BLOCKS_PER_DAY; b += 1) {
-                    this.grid[d][b] = b >= 14 && b < 43;
-                }
-            }
-            this._refreshCells();
-            this.onChange(this.getBitstring());
-            return;
+            return Array.from({ length: DAYS_PER_WEEK }, () =>
+                Array.from({ length: BLOCKS_PER_DAY }, (_, b) => b >= 14 && b < 43)
+            );
         }
         if (presetName === 'weekday_study') {
-            // Mon-Fri: 07:00-21:00 (14..41), Sat-Sun: 07:00-22:00 (14..43)
-            for (let d = 0; d < DAYS_PER_WEEK; d += 1) {
+            return Array.from({ length: DAYS_PER_WEEK }, (_, d) => {
                 const endBlock = d < 5 ? 42 : 44;
-                for (let b = 0; b < BLOCKS_PER_DAY; b += 1) {
-                    this.grid[d][b] = b >= 14 && b < endBlock;
-                }
-            }
-            this._refreshCells();
-            this.onChange(this.getBitstring());
-            return;
+                return Array.from({ length: BLOCKS_PER_DAY }, (__, b) => b >= 14 && b < endBlock);
+            });
         }
         if (presetName === 'weekend_relax') {
-            // T2-T6: 16:00-21:00 (32..41), T7-CN: 08:00-22:00 (16..43)
-            for (let d = 0; d < DAYS_PER_WEEK; d += 1) {
+            return Array.from({ length: DAYS_PER_WEEK }, (_, d) => {
                 const startBlock = d < 5 ? 32 : 16;
                 const endBlock = d < 5 ? 42 : 44;
-                for (let b = 0; b < BLOCKS_PER_DAY; b += 1) {
-                    this.grid[d][b] = b >= startBlock && b < endBlock;
-                }
-            }
-            this._refreshCells();
-            this.onChange(this.getBitstring());
-            return;
+                return Array.from({ length: BLOCKS_PER_DAY }, (__, b) => b >= startBlock && b < endBlock);
+            });
         }
         if (presetName === 'bedtime_curfew') {
-            // Giờ ngủ: khóa từ 21:30 -> 06:30 sáng (13..42 cho phép)
-            for (let d = 0; d < DAYS_PER_WEEK; d += 1) {
-                for (let b = 0; b < BLOCKS_PER_DAY; b += 1) {
-                    this.grid[d][b] = b >= 13 && b < 43;
+            return Array.from({ length: DAYS_PER_WEEK }, () =>
+                Array.from({ length: BLOCKS_PER_DAY }, (_, b) => b >= 13 && b < 43)
+            );
+        }
+        return null;
+    }
+
+    previewPreset(presetName) {
+        const targetGrid = this._computePresetGrid(presetName);
+        if (!targetGrid) {
+            this.clearPreview();
+            return null;
+        }
+        this.ghostGrid = targetGrid;
+        this.ghostPresetName = String(presetName);
+
+        let addedSlots = 0;
+        let removedSlots = 0;
+        let targetAllowedSlots = 0;
+        const changedDays = Array.from({ length: DAYS_PER_WEEK }, () => false);
+
+        for (let d = 0; d < DAYS_PER_WEEK; d += 1) {
+            for (let b = 0; b < BLOCKS_PER_DAY; b += 1) {
+                const curr = Boolean(this.grid[d][b]);
+                const next = Boolean(targetGrid[d][b]);
+                if (next) {
+                    targetAllowedSlots += 1;
+                }
+                if (!curr && next) {
+                    addedSlots += 1;
+                    changedDays[d] = true;
+                } else if (curr && !next) {
+                    removedSlots += 1;
+                    changedDays[d] = true;
                 }
             }
-            this._refreshCells();
-            this.onChange(this.getBitstring());
         }
+
+        this._refreshCells();
+        const summary = {
+            presetName: this.ghostPresetName,
+            addedSlots,
+            removedSlots,
+            addedHours: addedSlots * 0.5,
+            removedHours: removedSlots * 0.5,
+            netHours: (addedSlots - removedSlots) * 0.5,
+            targetAllowedHours: targetAllowedSlots * 0.5,
+            changedDays
+        };
+        if (this.onPreviewChange) {
+            this.onPreviewChange(summary);
+        }
+        return summary;
+    }
+
+    clearPreview() {
+        const hadPreview = Boolean(this.ghostGrid);
+        this.ghostGrid = null;
+        this.ghostPresetName = null;
+        this._refreshCells();
+        if (hadPreview && this.onPreviewChange) {
+            this.onPreviewChange(null);
+        }
+    }
+
+    applyPreset(presetName) {
+        const targetGrid = this._computePresetGrid(presetName);
+        if (!targetGrid) {
+            return;
+        }
+        this.ghostGrid = null;
+        this.ghostPresetName = null;
+        this.grid = targetGrid;
+        this._refreshCells();
+        if (this.onPreviewChange) {
+            this.onPreviewChange(null);
+        }
+        this.onChange(this.getBitstring());
     }
 
     _render() {
@@ -354,6 +412,14 @@ class ScheduleMatrixEditor {
                 cell.className = 'matrix-cell ' + (this.grid[d][b] ? 'allowed' : 'blocked');
                 if (inSelection) {
                     cell.classList.add(this.dragTargetValue ? 'preview-allow' : 'preview-block');
+                } else if (this.ghostGrid && this.ghostGrid[d]) {
+                    const curr = Boolean(this.grid[d][b]);
+                    const next = Boolean(this.ghostGrid[d][b]);
+                    if (!curr && next) {
+                        cell.classList.add('ghost-will-allow');
+                    } else if (curr && !next) {
+                        cell.classList.add('ghost-will-block');
+                    }
                 }
                 cell.setAttribute('aria-selected', String(this.grid[d][b]));
             }
@@ -361,11 +427,33 @@ class ScheduleMatrixEditor {
 
         this.mobileDayButtons.forEach((btn, d) => {
             btn.classList.toggle('active', d === this.activeMobileDay);
+            const dayHasDiff = Boolean(
+                this.ghostGrid &&
+                this.grid[d] &&
+                this.ghostGrid[d] &&
+                this.grid[d].some((val, b) => Boolean(val) !== Boolean(this.ghostGrid[d][b]))
+            );
+            btn.classList.toggle('has-ghost-diff', dayHasDiff);
         });
         const activeRow = this.grid[this.activeMobileDay] || [];
+        const ghostRow = (this.ghostGrid && this.ghostGrid[this.activeMobileDay]) || null;
         this.mobileSlots.forEach((slotBtn, b) => {
             const allowed = Boolean(activeRow[b]);
             slotBtn.className = 'matrix-slot-pill ' + (allowed ? 'allowed' : 'blocked');
+            if (ghostRow) {
+                const targetAllowed = Boolean(ghostRow[b]);
+                if (!allowed && targetAllowed) {
+                    slotBtn.classList.add('ghost-will-allow');
+                    slotBtn.dataset.ghost = 'allow';
+                } else if (allowed && !targetAllowed) {
+                    slotBtn.classList.add('ghost-will-block');
+                    slotBtn.dataset.ghost = 'block';
+                } else {
+                    delete slotBtn.dataset.ghost;
+                }
+            } else {
+                delete slotBtn.dataset.ghost;
+            }
             slotBtn.setAttribute('aria-pressed', String(allowed));
         });
     }

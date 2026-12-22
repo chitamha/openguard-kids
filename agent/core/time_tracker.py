@@ -17,10 +17,11 @@ Lưu ý kiến trúc Session 0 Isolation:
 from __future__ import annotations
 
 import ctypes
-from dataclasses import dataclass
 import logging
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
 
 logger = logging.getLogger("OGK-TimeTracker")
 
@@ -84,6 +85,7 @@ class TimeTracker:
         *,
         daily_limit_sec: float | None = None,
         idle_provider: Callable[[], float] = get_idle_seconds,
+        session_locked_provider: Callable[[], bool] | None = None,
         clock: Callable[[], float] = time.monotonic,
         on_limit_reached: Callable[[TimeSnapshot], None] | None = None,
     ) -> None:
@@ -98,6 +100,8 @@ class TimeTracker:
             float(daily_limit_sec) if daily_limit_sec is not None else None
         )
         self._idle_provider = idle_provider
+        self._session_locked_provider = session_locked_provider
+        self._session_locked: bool = False
         self._clock = clock
         self._on_limit_reached = on_limit_reached
 
@@ -189,6 +193,23 @@ class TimeTracker:
         if not self.is_limit_exceeded:
             self._limit_notified = False
 
+    @property
+    def is_session_locked(self) -> bool:
+        """Trả về True khi phiên người dùng bị khóa hoặc không hoạt động."""
+        if self._session_locked:
+            return True
+        if self._session_locked_provider is not None:
+            return bool(self._session_locked_provider())
+        return False
+
+    def set_session_locked(self, locked: bool) -> None:
+        """Cập nhật trực tiếp trạng thái khóa màn hình / mất phiên."""
+        self._session_locked = bool(locked)
+
+    def rebase(self) -> None:
+        """Exclude service startup before the first visible tray sample."""
+        self._last_tick = float(self._clock())
+
     def reset_daily(self) -> None:
         """Đặt lại bộ đếm đầu ngày mới và neo lại đồng hồ đơn điệu."""
         self._active_seconds = 0.0
@@ -212,10 +233,10 @@ class TimeTracker:
         delta = max(0.0, now - self._last_tick)
         self._last_tick = now
 
-        # Tạm dừng cộng Active Time khi thời gian không tương tác >= 300s
-        # và tự động đếm tiếp khi trẻ thao tác chuột/bàn phím trở lại
+        # Dừng tính ngay nếu phiên khóa, hoặc khi không thao tác >= 300s
+        locked_now = self.is_session_locked
         idle_sec = self._safe_get_idle_seconds()
-        if idle_sec >= self._idle_threshold_sec:
+        if locked_now or idle_sec >= self._idle_threshold_sec:
             self._is_idle = True
             self._idle_paused_seconds += delta
         else:

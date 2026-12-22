@@ -115,6 +115,7 @@ def test_event_model_nt2_data_minimization():
         "device_id",
         "child_id",
         "event_type",
+        "policy_id",
         "subject",
         "duration_sec",
         "timestamp",

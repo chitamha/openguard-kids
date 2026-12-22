@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import requests
-from dnslib import A, RR, DNSRecord
+from dnslib import RR, A, DNSRecord
 
 from agent.network.dns_proxy import LocalDNSProxy
 from server.app.db.session import set_sqlite_pragma

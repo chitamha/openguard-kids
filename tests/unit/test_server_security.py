@@ -592,6 +592,11 @@ def test_enrollment_pin_flow_fingerprint_and_device_tokens(
         child_id
     )
 
+    assert client.post(
+        "/api/v1/enroll/refresh",
+        json={"refresh_token": dev_refresh, "device_fingerprint": FP_A},
+    ).status_code == 401
+    dev_refresh = refresh_ok.json()["refresh_token"]
     refresh_mismatch = client.post(
         "/api/v1/enroll/refresh",
         json={"refresh_token": dev_refresh, "device_fingerprint": FP_B},
@@ -900,7 +905,13 @@ def test_policy_crud_versioning_audit_logs_and_ws_sync_policy(
     tamper_res = client.get(
         f"/api/v1/policy/{child_id}", headers=parent_headers
     )
-    assert tamper_res.status_code == 500
+    assert tamper_res.status_code == 409
+    rejected = client.put(
+        f"/api/v1/policy/{child_id}",
+        json={"safesearch_enforced": True},
+        headers=parent_headers,
+    )
+    assert rejected.status_code == 409
     tamper_err = tamper_res.json()["detail"]["error_code"]
     assert tamper_err == "POLICY_INTEGRITY_ERROR"
 

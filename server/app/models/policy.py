@@ -3,8 +3,10 @@ Policy entity model.
 """
 
 from datetime import datetime
-from sqlalchemy import Integer, String, DateTime, ForeignKey, Text, Boolean
+
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+
 from server.app.db.base import Base, utc_now
 
 
@@ -30,6 +32,12 @@ class Policy(Base):
         String(336), default="1" * 336, nullable=False
     )
     blocked_app_hashes: Mapped[str] = mapped_column(
+        Text, default="[]", nullable=False
+    )
+    app_control_mode: Mapped[str] = mapped_column(
+        String(24), default="blocklist", nullable=False
+    )
+    app_rules: Mapped[str] = mapped_column(
         Text, default="[]", nullable=False
     )
     safesearch_enforced: Mapped[bool] = mapped_column(

@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 import uvicorn
-from fastapi import HTTPException
+from fastapi import HTTPException, WebSocketDisconnect
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import create_engine, inspect, text
@@ -48,6 +48,8 @@ from server.app.core.tls import (
     build_uvicorn_tls_kwargs,
     compute_cert_spki_pin,
     generate_local_lab_ca_bundle,
+)
+from server.app.core.tls import (
     main as tls_cli_main,
 )
 from server.app.db.session import (
@@ -234,19 +236,21 @@ def test_tls_config_local_ca_and_live_https(
         )
         ctx = build_ssl_context(pin_cfg)
         addr = ("127.0.0.1", port)
-        with socket.create_connection(addr, timeout=5.0) as tcp:
-            with ctx.wrap_socket(tcp, server_hostname="localhost") as tls_s:
-                assert (
-                    verify_ssl_object_spki(tls_s, [info["leaf_spki_pin"]])
-                    == info["leaf_spki_pin"]
-                )
-                tls_s.sendall(
-                    f"GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
-                    "Connection: close\r\n\r\n".encode("ascii")
-                )
-                raw = b""
-                while chunk := tls_s.recv(4096):
-                    raw += chunk
+        with (
+            socket.create_connection(addr, timeout=5.0) as tcp,
+            ctx.wrap_socket(tcp, server_hostname="localhost") as tls_s,
+        ):
+            assert (
+                verify_ssl_object_spki(tls_s, [info["leaf_spki_pin"]])
+                == info["leaf_spki_pin"]
+            )
+            tls_s.sendall(
+                f"GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                "Connection: close\r\n\r\n".encode("ascii")
+            )
+            raw = b""
+            while chunk := tls_s.recv(4096):
+                raw += chunk
         text_resp = raw.decode("utf-8", errors="replace").lower()
         assert "200 ok" in text_resp
         assert "strict-transport-security:" in text_resp
@@ -261,9 +265,11 @@ def test_tls_config_local_ca_and_live_https(
                 pin_mode="strict_peer",
             )
         )
-        with pytest.raises(CertificatePinningError):
-            with socket.create_connection(addr, timeout=2.0) as tcp_bad:
-                bad_ctx.wrap_socket(tcp_bad, server_hostname="localhost")
+        with (
+            pytest.raises(CertificatePinningError),
+            socket.create_connection(addr, timeout=2.0) as tcp_bad,
+        ):
+            bad_ctx.wrap_socket(tcp_bad, server_hostname="localhost")
 
         tls11 = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         tls11.check_hostname = False
@@ -271,21 +277,25 @@ def test_tls_config_local_ca_and_live_https(
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
             tls11.maximum_version = ssl.TLSVersion.TLSv1_1
-        with pytest.raises(ssl.SSLError):
-            with socket.create_connection(addr, timeout=2.0) as tcp_old:
-                tls11.wrap_socket(tcp_old, server_hostname="localhost")
+        with (
+            pytest.raises(ssl.SSLError),
+            socket.create_connection(addr, timeout=2.0) as tcp_old,
+        ):
+            tls11.wrap_socket(tcp_old, server_hostname="localhost")
 
         strict_ctx = ssl.create_default_context(cafile=info["ca_cert_path"])
         strict_ctx.verify_flags |= ssl.VERIFY_X509_STRICT
-        with socket.create_connection(addr, timeout=5.0) as tcp_strict:
-            with strict_ctx.wrap_socket(
+        with (
+            socket.create_connection(addr, timeout=5.0) as tcp_strict,
+            strict_ctx.wrap_socket(
                 tcp_strict, server_hostname="localhost"
-            ) as s_strict:
-                s_strict.sendall(
-                    f"GET /health HTTP/1.1\r\nHost: localhost:{port}\r\n"
-                    "Connection: close\r\n\r\n".encode("ascii")
-                )
-                assert b"200 OK" in s_strict.recv(1024)
+            ) as s_strict,
+        ):
+            s_strict.sendall(
+                f"GET /health HTTP/1.1\r\nHost: localhost:{port}\r\n"
+                "Connection: close\r\n\r\n".encode("ascii")
+            )
+            assert b"200 OK" in s_strict.recv(1024)
     finally:
         srv.should_exit = True
         thread.join(timeout=5.0)
@@ -322,17 +332,21 @@ def test_tls_config_local_ca_and_live_https(
         only12.verify_mode = ssl.CERT_NONE
         only12.minimum_version = ssl.TLSVersion.TLSv1_2
         only12.maximum_version = ssl.TLSVersion.TLSv1_2
-        with pytest.raises(ssl.SSLError):
-            with socket.create_connection(addr13, timeout=2.0) as tcp_12:
-                only12.wrap_socket(tcp_12, server_hostname="localhost")
+        with (
+            pytest.raises(ssl.SSLError),
+            socket.create_connection(addr13, timeout=2.0) as tcp_12,
+        ):
+            only12.wrap_socket(tcp_12, server_hostname="localhost")
 
         strict13 = ssl.create_default_context(cafile=info["ca_cert_path"])
         strict13.verify_flags |= ssl.VERIFY_X509_STRICT
-        with socket.create_connection(addr13, timeout=5.0) as tcp_ok13:
-            with strict13.wrap_socket(
+        with (
+            socket.create_connection(addr13, timeout=5.0) as tcp_ok13,
+            strict13.wrap_socket(
                 tcp_ok13, server_hostname="localhost"
-            ) as s_ok13:
-                assert s_ok13.version() == "TLSv1.3"
+            ) as s_ok13,
+        ):
+            assert s_ok13.version() == "TLSv1.3"
     finally:
         srv13.should_exit = True
         thread13.join(timeout=5.0)
@@ -617,10 +631,11 @@ def test_migration_rbac_cookie_csrf_and_routers() -> None:
 
     dev_id = dev_a["device_id"]
     ws_url = f"/ws/commands?client_type=dashboard&device_id={dev_id}"
-    with pytest.raises(Exception):
+    with pytest.raises(WebSocketDisconnect) as denied:
         client.websocket_connect(
             ws_url, headers={"Authorization": f"Bearer {tok_cv}"}
         ).__enter__()
+    assert denied.value.code == 1008
     with client.websocket_connect(
         ws_url, headers={"Authorization": f"Bearer {tok_adm}"}
     ) as adm_ws:

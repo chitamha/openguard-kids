@@ -13,17 +13,19 @@ Tuân thủ:
 
 from __future__ import annotations
 
-from collections import deque
-from dataclasses import dataclass
-from datetime import datetime, timezone
 import hashlib
 import json
 import logging
 import os
-from pathlib import Path
+import sys
 import threading
 import time
-from typing import Any, Callable, Iterable
+from collections import deque
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 import psutil  # type: ignore
 
@@ -38,7 +40,7 @@ _HEX_CHARS = frozenset("0123456789abcdef")
 def _utc_now_iso() -> str:
     """Trả về mốc thời gian UTC hiện tại theo chuẩn ISO 8601 đuôi 'Z'."""
     return (
-        datetime.now(timezone.utc)
+        datetime.now(UTC)
         .replace(microsecond=0)
         .isoformat()
         .replace("+00:00", "Z")
@@ -123,6 +125,8 @@ class AppBlocker:
         self,
         blocked_hashes: Iterable[str] = (),
         *,
+        mode: str = "blocklist",
+        system_roots: Iterable[str | Path] | None = None,
         log_file: str | Path | None = None,
         on_violation: Callable[[ViolationRecord], None] | None = None,
         skip_self: bool = True,
@@ -131,9 +135,26 @@ class AppBlocker:
         """Khởi tạo bộ chặn ứng dụng với tập mã băm và tùy chọn ghi log."""
         if max_violations <= 0:
             raise ValueError("max_violations must be positive.")
+        if mode not in ("blocklist", "allowlist"):
+            raise ValueError("mode must be 'blocklist' or 'allowlist'.")
         # Khóa đồng bộ đa luồng bảo vệ tập cấm, cache SHA-256 và danh sách log
         self._lock = threading.RLock()
+        self._mode: str = mode
         self._blocked_hashes: set[str] = set()
+        self._blocked_names: set[str] = set()
+        self._allowed_hashes: set[str] = set()
+        self._allowed_names: set[str] = set()
+        self._allowed_pairs: set[tuple[str, str]] = set()
+        if system_roots is None:
+            win_root = os.environ.get("SystemRoot", r"C:\Windows")
+            raw_roots: list[str | Path] = [win_root, sys.executable]
+        else:
+            raw_roots = list(system_roots)
+        self._system_roots: tuple[str, ...] = tuple(
+            os.path.normcase(os.path.abspath(str(p)))
+            for p in raw_roots
+            if str(p).strip()
+        )
         self.update_blocked_hashes(blocked_hashes)
         self._log_file: Path | None = (
             Path(log_file) if log_file is not None else None
@@ -147,6 +168,12 @@ class AppBlocker:
         )
 
     @property
+    def mode(self) -> str:
+        """Trả về chế độ kiểm soát ứng dụng ('blocklist' hoặc 'allowlist')."""
+        with self._lock:
+            return self._mode
+
+    @property
     def blocked_hashes(self) -> frozenset[str]:
         """Trả về bản sao bất biến của tập mã băm SHA-256 đang bị cấm."""
         with self._lock:
@@ -157,6 +184,62 @@ class AppBlocker:
         """Trả về lịch sử các vi phạm đã ghi nhận trong bộ nhớ."""
         with self._lock:
             return tuple(self._violations)
+
+    def configure_policy(
+        self,
+        *,
+        mode: str = "blocklist",
+        blocked_hashes: Iterable[str] = (),
+        app_rules: Iterable[Mapping[str, Any]] = (),
+    ) -> None:
+        """Cập nhật đồng bộ chế độ cho phép/chặn, tên tiến trình & SHA-256."""
+        cleaned_mode = mode.strip().lower()
+        if cleaned_mode not in ("blocklist", "allowlist"):
+            raise ValueError(f"Unsupported app_control_mode: {mode!r}")
+
+        blk_hashes = {normalize_sha256(h) for h in blocked_hashes}
+        blk_names: set[str] = set()
+        allow_hashes: set[str] = set()
+        allow_names: set[str] = set()
+        allow_pairs: set[tuple[str, str]] = set()
+
+        for rule in app_rules:
+            r_name = os.path.basename(str(rule.get("name") or "")).strip()
+            r_name_low = r_name.lower()
+            raw_sha = rule.get("sha256")
+            r_sha = (
+                normalize_sha256(str(raw_sha))
+                if raw_sha and str(raw_sha).strip()
+                else ""
+            )
+            r_mode = str(rule.get("mode") or "block").strip().lower()
+            if r_mode == "allow":
+                if r_name_low and r_sha:
+                    allow_pairs.add((r_name_low, r_sha))
+                elif r_sha:
+                    allow_hashes.add(r_sha)
+                elif r_name_low:
+                    allow_names.add(r_name_low)
+            else:
+                if r_sha:
+                    blk_hashes.add(r_sha)
+                if r_name_low:
+                    blk_names.add(r_name_low)
+
+        with self._lock:
+            self._mode = cleaned_mode
+            self._blocked_hashes = blk_hashes
+            self._blocked_names = blk_names
+            self._allowed_hashes = allow_hashes
+            self._allowed_names = allow_names
+            self._allowed_pairs = allow_pairs
+
+    def _is_system_exempt(self, exe_path: str) -> bool:
+        norm = os.path.normcase(os.path.abspath(exe_path))
+        for root in self._system_roots:
+            if norm == root or norm.startswith(root + os.sep):
+                return True
+        return False
 
     def update_blocked_hashes(self, blocked_hashes: Iterable[str]) -> None:
         """Thay thế toàn bộ tập SHA-256 cấm bằng các mã đã chuẩn hóa."""
@@ -212,10 +295,20 @@ class AppBlocker:
             return None
 
     def scan_once(self) -> list[ViolationRecord]:
-        """Quét một lượt các tiến trình đang chạy và diệt ứng dụng cấm."""
-        # Lấy ảnh chụp bất biến tập mã cấm để tránh lỗi khi luồng khác sửa tập
-        blocked_snapshot = self.blocked_hashes
-        if not blocked_snapshot:
+        """Quét một lượt các tiến trình đang chạy và diệt ứng dụng vi phạm."""
+        with self._lock:
+            mode = self._mode
+            blocked_snapshot = frozenset(self._blocked_hashes)
+            blocked_names = frozenset(self._blocked_names)
+            allowed_hashes = frozenset(self._allowed_hashes)
+            allowed_names = frozenset(self._allowed_names)
+            allowed_pairs = frozenset(self._allowed_pairs)
+
+        if (
+            mode == "blocklist"
+            and not blocked_snapshot
+            and not blocked_names
+        ):
             return []
 
         current_pid = os.getpid()
@@ -232,8 +325,36 @@ class AppBlocker:
                 continue
 
             file_hash = self.get_file_sha256(exe_path)
-            if file_hash is None or file_hash not in blocked_snapshot:
-                continue
+            names = {
+                os.path.basename(exe_path).strip().lower(),
+                proc_name.strip().lower(),
+            } - {""}
+            pair_ok = bool(
+                file_hash
+                and any((n, file_hash) in allowed_pairs for n in names)
+            )
+            hash_ok = bool(file_hash and file_hash in allowed_hashes)
+            name_ok = bool(names & allowed_names)
+
+            if mode == "blocklist":
+                if pair_ok or hash_ok:
+                    continue
+                hash_hit = bool(file_hash and file_hash in blocked_snapshot)
+                name_hit = bool((names & blocked_names) and not name_ok)
+                if not hash_hit and not name_hit:
+                    continue
+                if file_hash is None:
+                    continue
+            else:
+                hash_hit = bool(file_hash and file_hash in blocked_snapshot)
+                name_hit = bool(names & blocked_names)
+                if not hash_hit and not name_hit:
+                    if pair_ok or hash_ok or name_ok:
+                        continue
+                    if self._is_system_exempt(exe_path):
+                        continue
+                if file_hash is None:
+                    continue
 
             record = self._enforce_process(
                 proc=proc,

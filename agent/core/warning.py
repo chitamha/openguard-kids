@@ -10,11 +10,11 @@ Tuân thủ:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime
 import logging
 import time
-from typing import Callable, Iterable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import datetime
 
 from agent.core.schedule_matrix import ScheduleMatrix
 
@@ -62,8 +62,10 @@ class WarningManager:
         self._on_event = on_event
 
         self._triggered: set[int] = set()
+        self._prev_remaining: float | None = None
         self._grace_started_at: float | None = None
         self._lock_triggered: bool = False
+        self._curfew_locked: bool = False
 
     @property
     def warning_minutes(self) -> tuple[int, ...]:
@@ -89,8 +91,8 @@ class WarningManager:
 
     @property
     def is_lock_due(self) -> bool:
-        """Trả về True khi đã hết ân hạn và cần khóa màn hình ngay."""
-        return self._lock_triggered
+        """Trả về True khi đang ngoài khung giờ hoặc đã hết ân hạn."""
+        return self._lock_triggered or self._curfew_locked
 
     @property
     def grace_remaining_seconds(self) -> float | None:
@@ -103,8 +105,10 @@ class WarningManager:
     def reset(self) -> None:
         """Đặt lại toàn bộ trạng thái cảnh báo và đồng hồ ân hạn."""
         self._triggered.clear()
+        self._prev_remaining = None
         self._grace_started_at = None
         self._lock_triggered = False
+        self._curfew_locked = False
 
     def _emit(self, event: WarningEvent) -> WarningEvent:
         """Ghi log cảnh báo và đẩy sự kiện ra callback nếu đã cấu hình."""
@@ -126,30 +130,46 @@ class WarningManager:
             # Hủy trạng thái ân hạn nếu vừa được cộng thêm giờ hoặc đổi lịch
             self._grace_started_at = None
             self._lock_triggered = False
+            prev = self._prev_remaining
+            self._prev_remaining = float(remaining_seconds)
 
-            # Mở lại các mốc cảnh báo cao hơn nếu tổng giờ còn lại tăng lên
-            for minutes in list(self._triggered):
-                if remaining_seconds > minutes * 60.0:
-                    self._triggered.discard(minutes)
+            if prev is None:
+                # Quota ngắn (ví dụ 3 phút): bỏ qua các ngưỡng lớn hơn đã qua
+                for minutes in self._warning_minutes:
+                    if minutes * 60.0 > remaining_seconds:
+                        self._triggered.add(minutes)
+            elif remaining_seconds > prev:
+                # Mở lại các mốc cao hơn mức mới, giữ mốc lớn hơn chưa chạm
+                for minutes in self._warning_minutes:
+                    if remaining_seconds > minutes * 60.0:
+                        self._triggered.discard(minutes)
+                    elif minutes * 60.0 > remaining_seconds:
+                        self._triggered.add(minutes)
 
-            for minutes in self._warning_minutes:
-                if (
-                    remaining_seconds <= minutes * 60.0
-                    and minutes not in self._triggered
-                ):
-                    self._triggered.add(minutes)
-                    msg = (
-                        f"Cảnh báo: Còn {minutes} phút trước khi hết "
-                        f"{reason_label}."
-                    )
-                    event = WarningEvent(
-                        event_kind="warning",
-                        reason=msg,
-                        remaining_seconds=float(remaining_seconds),
-                        threshold_minutes=minutes,
-                    )
-                    emitted.append(self._emit(event))
+            crossed = [
+                minutes
+                for minutes in self._warning_minutes
+                if remaining_seconds <= minutes * 60.0
+                and minutes not in self._triggered
+            ]
+            for minutes in crossed:
+                self._triggered.add(minutes)
+            if crossed:
+                chosen = crossed[-1]
+                msg = (
+                    f"Cảnh báo: Còn {chosen} phút trước khi hết "
+                    f"{reason_label}."
+                )
+                event = WarningEvent(
+                    event_kind="warning",
+                    reason=msg,
+                    remaining_seconds=float(remaining_seconds),
+                    threshold_minutes=chosen,
+                )
+                emitted.append(self._emit(event))
             return emitted
+
+        self._prev_remaining = 0.0
 
         # Khi đã chạm 0 giây: bắt đầu thời gian ân hạn (grace period) 60s
         if self._grace_started_at is None:
@@ -196,6 +216,26 @@ class WarningManager:
     ) -> list[WarningEvent]:
         """Kết hợp ma trận lịch 7x48 và hạn mức ngày để đánh giá cảnh báo."""
         curfew_sec = schedule.seconds_until_curfew(now_dt)
+        if curfew_sec == 0:
+            # A curfew must not restart an exhausted quota's grace period.
+            if quota_remaining_sec is None or quota_remaining_sec > 0:
+                self._grace_started_at = None
+                self._lock_triggered = False
+            elif self._grace_started_at is None:
+                self._grace_started_at = float(self._clock())
+            if self._curfew_locked:
+                return []
+            self._curfew_locked = True
+            return [
+                self._emit(
+                    WarningEvent(
+                        event_kind="lock_due",
+                        reason="Ngoài khung giờ cho phép",
+                        remaining_seconds=0.0,
+                    )
+                )
+            ]
+        self._curfew_locked = False
         # Ưu tiên mốc nào sắp tới gần nhất giữa giờ giới nghiêm và hạn mức
         if curfew_sec is not None and (
             quota_remaining_sec is None or curfew_sec <= quota_remaining_sec
@@ -207,4 +247,5 @@ class WarningManager:
             return self.evaluate(
                 quota_remaining_sec, reason_label="hạn mức ngày"
             )
+        self.reset()
         return []

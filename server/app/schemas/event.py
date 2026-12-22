@@ -19,6 +19,19 @@ from pydantic import (
 
 from server.app.core.security import normalize_sha256_hex
 
+F3_CANONICAL_EVENT_TYPES: frozenset[str] = frozenset(
+    {
+        "app_start",
+        "app_stop",
+        "domain_query",
+        "blocked_app",
+        "blocked_domain",
+        "quota_warning",
+        "locked",
+        "unlock_request",
+        "override_granted",
+    }
+)
 ALLOWED_EVENT_TYPES: frozenset[str] = frozenset(
     {
         "app_usage",
@@ -73,6 +86,42 @@ WEB_BLOCKED_EVENT_TYPES: frozenset[str] = frozenset(
 SECURITY_ALERT_EVENT_TYPES: frozenset[str] = frozenset(
     {"clock_tampered", "dns_tampered"}
 )
+ACTIVITY_EVENT_TYPES: frozenset[str] = (
+    ALLOWED_EVENT_TYPES - SECURITY_ALERT_EVENT_TYPES
+)
+_MULTIPART_PUBLIC_SUFFIXES: frozenset[str] = frozenset(
+    {
+        "edu.vn",
+        "gov.vn",
+        "com.vn",
+        "net.vn",
+        "org.vn",
+        "info.vn",
+        "ac.vn",
+        "co.uk",
+        "org.uk",
+        "ac.uk",
+        "com.au",
+        "edu.au",
+        "co.jp",
+        "ne.jp",
+    }
+)
+
+
+def normalize_second_level_domain(raw_domain: str) -> str:
+    """Rút gọn FQDN về tên miền cấp hai trước khi lưu (F3, NT2)."""
+    host = raw_domain.strip().lower()
+    host = host.removeprefix("*.")
+    host = host.rstrip(".")
+    parts = [part for part in host.split(".") if part]
+    if len(parts) <= 2:
+        return host
+    tail2 = ".".join(parts[-2:])
+    if tail2 in _MULTIPART_PUBLIC_SUFFIXES:
+        return ".".join(parts[-3:])
+    return tail2
+
 
 FORBIDDEN_NT2_KEYS: frozenset[str] = frozenset(
     {
@@ -133,6 +182,7 @@ class EventItemRequest(BaseModel):
     duration_sec: int = Field(default=0, ge=0, le=86400)
     timestamp: datetime | None = Field(default=None)
     sha256: str | None = Field(default=None)
+    policy_id: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="before")
     @classmethod
@@ -200,7 +250,7 @@ class EventItemRequest(BaseModel):
                     "INVALID_PAYLOAD_STRUCTURE: Web event subject must be "
                     "a pure FQDN without URL path or query."
                 )
-            self.subject = lowered
+            self.subject = normalize_second_level_domain(lowered)
         else:
             if not _BINARY_NAME_PATTERN.match(cleaned):
                 raise ValueError(
@@ -271,6 +321,7 @@ class EventResponse(BaseModel):
     event_type: str
     subject: str
     duration_sec: int
+    policy_id: int | None = None
     timestamp: datetime
 
     model_config = ConfigDict(from_attributes=True)
@@ -283,6 +334,9 @@ class ChildEventsSummaryResponse(BaseModel):
     total_events: int
     total_active_seconds: int
     blocked_attempts: int
+    technical_alerts: int = 0
+    limit: int = 50
+    offset: int = 0
     events: list[EventResponse]
 
 

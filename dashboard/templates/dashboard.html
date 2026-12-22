@@ -2,10 +2,12 @@
 {% block head %}<link rel="stylesheet" href="/dashboard/static/css/family.css">{% endblock %}
 {% set active_nav = 'overview' %}
 
-{% block title %}OpenGuard Kids{% endblock %}
+{% block title %}Tổng quan - OpenGuard Kids{% endblock %}
 
 {% block content %}
 <div class="dashboard-shell" id="parent-dashboard" data-view="overview">
+    {% include 'partials/may_assistant_bar.html' %}
+
     <!-- 1. Header & Điều khiển nhanh -->
     <section class="card overview-hero">
         <div class="overview-hero-top">
@@ -84,7 +86,7 @@
                         <button type="button" class="seg-btn" data-range="30">30 ngày</button>
                     </div>
                     <div class="date-stepper">
-                        <span class="small-text muted">Ngày UTC</span>
+                        <span class="small-text muted">Ngày theo múi giờ chính sách</span>
                         <button type="button" id="btn-prev-date" class="btn-step" aria-label="Ngày trước">&lsaquo;</button>
                         <input id="overview-date-input" type="date" aria-label="Chọn ngày">
                         <button type="button" id="btn-next-date" class="btn-step" aria-label="Ngày sau">&rsaquo;</button>
@@ -108,6 +110,7 @@
                 </select>
                 <button type="button" id="btn-reset-overview-filter" class="btn btn-outline btn-xs">Xóa lọc</button>
             </div>
+
 
             <details class="compact-disclosure">
                 <summary>Chọn nhanh trong 14 ngày qua</summary>
@@ -146,7 +149,7 @@
                 </article>
 
                 </section>
-            <details class="extra-charts">
+            <details class="card compact-disclosure">
                 <summary>Xem thêm biểu đồ và trang web</summary>
                 <section class="analytics-grid-3">
                 <article class="card analytics-card">
@@ -162,7 +165,7 @@
 
                 <article class="card analytics-card">
                     <div class="analytics-card-head">
-                        <h3>Theo giờ UTC (0–60p)</h3>
+                        <h3>Theo giờ chính sách (0–60p)</h3>
                         <a href="/dashboard/timeline" class="section-head-link">Dòng thời gian &rarr;</a>
                     </div>
                     <div class="chart-box-compact">
@@ -222,7 +225,7 @@
         </div>
 
         <details class="card compact-disclosure">
-            <summary>Hoạt động và thay đổi gần đây (UTC)</summary>
+            <summary>Hoạt động và thay đổi gần đây (giờ chính sách)</summary>
                     <div class="stats-row" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; margin-bottom: 0.75rem;">
                         <div class="stat-tile" style="background: var(--bg-soft); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 0.5rem;">
                             <span class="small-text muted">Sự kiện</span>
@@ -259,6 +262,7 @@
                     <button type="button" id="btn-save-policy" class="btn btn-primary btn-sm">Lưu thay đổi</button>
                 </div>
 
+                <div id="schedule-tour-target">
                 <div class="quota-grid">
                     <div class="form-group">
                         <label for="daily-limit-input">Ngày thường (phút/ngày)</label>
@@ -289,6 +293,16 @@
                     </div>
                     <span id="matrix-stats" class="pill pill-primary tabular-nums">168.0 giờ/tuần</span>
                 </div>
+                </div>
+
+                <div id="matrix-ghost-preview-banner" class="matrix-ghost-banner hidden" aria-live="polite">
+                    <span id="matrix-ghost-preview-text"></span>
+                    <span class="ghost-legend-pair">
+                        <span><i class="ghost-swatch-allow" aria-hidden="true"></i>Sắp mở thêm</span>
+                        <span><i class="ghost-swatch-block" aria-hidden="true"></i>Sắp khóa lại</span>
+                    </span>
+                </div>
+
 
                 <p class="matrix-hint muted">Kéo chuột để bật/tắt khung 30 phút (Xanh = Cho phép).</p>
 
@@ -303,7 +317,10 @@
                     </label>
                 </div>
 
-                    <label for="blocked-hashes-input">Mã SHA-256 của ứng dụng bị chặn</label>
+                    <div class="safesearch-row">
+                        <label for="blocked-hashes-input">Mã SHA-256 của ứng dụng bị chặn</label>
+                        <a href="/dashboard/domains#app-hash-section" class="section-head-link">Chọn nhanh theo tên phần mềm bé vừa dùng &rarr;</a>
+                    </div>
                     <div class="form-group mt-1" style="margin-bottom: 0;">
                         <textarea id="blocked-hashes-input" rows="2" placeholder="Mỗi dòng 1 mã hex 64 ký tự (tùy chọn)"></textarea>
                     </div>
@@ -338,13 +355,23 @@
                 </section>
 
                 <details class="card compact-disclosure">
+                    <summary>Tài khoản Góc của bé (NT5)</summary>
+                    <p class="small-text muted">Cấp hoặc đổi mật khẩu tài khoản xem báo cáo &amp; nhật ký riêng cho bé đang chọn.</p>
+                    <form id="child-view-account-form" class="inline-form" style="margin-top: 0.5rem;">
+                        <input id="cv-account-email" type="email" maxlength="255" placeholder="Email của bé (vd: be@openguard.vn)" required>
+                        <input id="cv-account-password" type="password" minlength="10" maxlength="128" placeholder="Mật khẩu (≥ 10 ký tự)" required>
+                        <button type="submit" id="btn-save-cv-account" class="btn btn-primary btn-sm">Lưu tài khoản bé</button>
+                    </form>
+                </details>
+
+                <details class="card compact-disclosure">
                     <summary>Quản lý dữ liệu của con</summary>
-                    <p>Xóa vĩnh viễn nhật ký và yêu cầu của bé đang chọn.</p>
+                    <p>Xóa vĩnh viễn nhật ký hoạt động và yêu cầu của bé trên Server lẫn bộ đệm Agent (kể cả khi máy ngoại tuyến). Chính sách hiện hành và bộ đếm hạn mức trong ngày vẫn được giữ để đảm bảo thực thi giới hạn giờ.</p>
                     <button type="button" id="btn-erase-data" class="btn btn-danger btn-sm">
                         Xóa toàn bộ dữ liệu của con tôi
                     </button>
                     <div id="erase-confirm-box" class="alert alert-error hidden mt-1">
-                        <div>Xác nhận xóa vĩnh viễn toàn bộ nhật ký hoạt động và yêu cầu của bé?</div>
+                        <div>Xác nhận xóa vĩnh viễn toàn bộ nhật ký hoạt động và yêu cầu của bé (giữ nguyên hạn mức &amp; chính sách đang áp dụng)?</div>
                         <div class="confirm-actions">
                             <button type="button" id="btn-confirm-erase" class="btn btn-danger btn-xs">Xóa vĩnh viễn</button>
                             <button type="button" id="btn-cancel-erase" class="btn btn-outline btn-xs">Hủy</button>
@@ -353,12 +380,24 @@
                 </details>
             </div>
     </div>
+
+    <div id="unsaved-policy-diff-bar" class="floating-diff-bar hidden" role="region" aria-label="Tóm tắt thay đổi lịch chưa lưu" aria-live="polite">
+        <div class="floating-diff-copy">
+            <span class="floating-diff-dot" aria-hidden="true"></span>
+            <span id="unsaved-policy-diff-text">Lịch tuần có thay đổi chưa lưu so với lịch đang chạy.</span>
+        </div>
+        <div class="floating-diff-actions">
+            <button type="button" id="btn-revert-policy-diff" class="btn btn-outline btn-sm btn-pill">Hoàn tác về lịch đang chạy</button>
+            <button type="button" id="btn-save-policy-diff" class="btn btn-primary btn-sm btn-pill">Lưu &amp; Đồng bộ</button>
+        </div>
+    </div>
 </div>
 {% endblock %}
 
 {% block scripts %}
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.js" integrity="sha384-tgbB5AKnszdcfwcZtTfuhR3Ko1XZdlDfsLtkxiiAZiVkkXCkFmp+FQFh+V/UTo54" crossorigin="anonymous"></script>
 <script src="/dashboard/static/js/common.js"></script>
+<script src="/dashboard/static/js/may_assistant.js"></script>
 <script src="/dashboard/static/js/charts.js"></script>
 <script src="/dashboard/static/js/websocket.js"></script>
 <script src="/dashboard/static/js/matrix_editor.js"></script>
@@ -405,9 +444,107 @@
     let cachedDomainCatMap = new Map();
     let cachedReport = null;
     let cachedEvents = [];
+    let currentUser = null;
+    let currentDevicesCount = 0;
+    let currentPendingCount = 0;
+    let currentWsStatus = '';
 
-    function todayIsoUtc() {
-        return new Date().toISOString().slice(0, 10);
+    const PRESET_LABELS = {
+        school_hours: 'Ngày đi học (07:00–21:30)',
+        weekend_relax: 'Cuối tuần thư giãn',
+        bedtime_curfew: 'Giờ ngủ (khóa 21:30–06:30)',
+        allow_all: 'Mở hết cả tuần',
+        block_all: 'Khóa hết cả tuần'
+    };
+
+    function parseNormalizedHashes(rawText) {
+        return String(rawText || '')
+            .split(/[\r\n,]+/)
+            .map((s) => s.trim().toLowerCase())
+            .filter(Boolean);
+    }
+
+    function evaluatePolicyDiff() {
+        const diffBar = document.getElementById('unsaved-policy-diff-bar');
+        const diffText = document.getElementById('unsaved-policy-diff-text');
+        if (!diffBar || !diffText) {
+            return { hasDiff: false, summary: '' };
+        }
+        if (!currentPolicy || !matrixEditor || !currentChildId) {
+            diffBar.classList.add('hidden');
+            if (window.OGKMay) {
+                window.OGKMay.updateContext({ hasUnsavedChanges: false, unsavedSummary: '' });
+            }
+            return { hasDiff: false, summary: '' };
+        }
+
+        const parts = [];
+        const savedBits = String(currentPolicy.schedule_matrix || '');
+        const draftBits = matrixEditor.getBitstring();
+        if (savedBits.length === 336 && draftBits.length === 336 && savedBits !== draftBits) {
+            let openedSlots = 0;
+            let lockedSlots = 0;
+            for (let i = 0; i < 336; i += 1) {
+                if (savedBits[i] === '0' && draftBits[i] === '1') {
+                    openedSlots += 1;
+                } else if (savedBits[i] === '1' && draftBits[i] === '0') {
+                    lockedSlots += 1;
+                }
+            }
+            const netHours = (openedSlots - lockedSlots) * 0.5;
+            if (netHours > 0) {
+                parts.push('Lịch mới mở thêm +' + netHours.toFixed(1) + ' giờ/tuần');
+            } else if (netHours < 0) {
+                parts.push('Lịch mới giảm ' + netHours.toFixed(1) + ' giờ/tuần');
+            } else if (openedSlots > 0) {
+                parts.push('Lịch mới dịch chuyển ' + (openedSlots * 0.5).toFixed(1) + ' giờ/tuần');
+            }
+        }
+
+        const oldDaily = Number(currentPolicy.daily_limit_minutes);
+        const newDaily = Number(document.getElementById('daily-limit-input').value);
+        if (Number.isFinite(newDaily) && newDaily !== oldDaily) {
+            parts.push('đổi hạn mức ngày thường ' + oldDaily + 'p → ' + newDaily + 'p');
+        }
+
+        const oldWeekend = Number(currentPolicy.weekend_limit_minutes);
+        const newWeekend = Number(document.getElementById('weekend-limit-input').value);
+        if (Number.isFinite(newWeekend) && newWeekend !== oldWeekend) {
+            parts.push('hạn mức cuối tuần ' + oldWeekend + 'p → ' + newWeekend + 'p');
+        }
+
+        const oldSS = Boolean(currentPolicy.safesearch_enforced);
+        const newSS = Boolean(document.getElementById('safesearch-toggle').checked);
+        if (newSS !== oldSS) {
+            parts.push('SafeSearch ' + (newSS ? 'BẬT' : 'TẮT'));
+        }
+
+        const oldHashes = (currentPolicy.blocked_app_hashes || []).map((h) => String(h).trim().toLowerCase()).filter(Boolean);
+        const newHashes = parseNormalizedHashes(document.getElementById('blocked-hashes-input').value);
+        if (oldHashes.join('\n') !== newHashes.join('\n')) {
+            parts.push('danh sách mã SHA-256 (' + oldHashes.length + ' → ' + newHashes.length + ' mục)');
+        }
+
+        const hasDiff = parts.length > 0;
+        let summary = '';
+        if (hasDiff) {
+            const first = parts[0].charAt(0).toUpperCase() + parts[0].slice(1);
+            summary = (parts.length > 1 ? first + ', ' + parts.slice(1).join(', ') : first) + ' so với lịch đang chạy.';
+            diffText.textContent = summary;
+            diffBar.classList.remove('hidden');
+        } else {
+            diffBar.classList.add('hidden');
+        }
+        if (window.OGKMay) {
+            window.OGKMay.updateContext({ hasUnsavedChanges: hasDiff, unsavedSummary: summary });
+        }
+        return { hasDiff, summary };
+    }
+
+    const localIsoDate = window.OGKCommon.policyDay;
+
+    function todayPolicyDate() {
+        return localIsoDate(new Date());
     }
 
     function shiftIsoDate(isoDate, deltaDays) {
@@ -449,6 +586,8 @@
             }
             matrixEditor.setBitstring(bits.join(''));
             updateMatrixStats();
+            evaluatePolicyDiff();
+            window.dispatchEvent(new CustomEvent('ogk:schedule-edited', { detail: { commitStep: true } }));
             undo.disabled = false;
         }
         document.getElementById('allow-hours').onclick = () => editHours('1');
@@ -456,18 +595,67 @@
         undo.onclick = () => {
             matrixEditor.setBitstring(previous);
             updateMatrixStats();
+            evaluatePolicyDiff();
             undo.disabled = true;
         };
+        const ghostBanner = document.getElementById('matrix-ghost-preview-banner');
+        const ghostText = document.getElementById('matrix-ghost-preview-text');
         const container = document.getElementById('schedule-matrix-container');
         matrixEditor = new window.ScheduleMatrixEditor(container, {
-            onChange: () => { undo.disabled = true; updateMatrixStats(); }
+            onChange: () => {
+                undo.disabled = true;
+                updateMatrixStats();
+                evaluatePolicyDiff();
+                window.dispatchEvent(new CustomEvent('ogk:schedule-edited', { detail: { commitStep: true } }));
+            },
+            onPreviewChange: (summary) => {
+                if (!ghostBanner || !ghostText) {
+                    return;
+                }
+                if (!summary) {
+                    ghostBanner.classList.add('hidden');
+                    ghostText.textContent = '';
+                    return;
+                }
+                const label = PRESET_LABELS[summary.presetName] || summary.presetName;
+                if (summary.addedSlots === 0 && summary.removedSlots === 0) {
+                    ghostText.textContent = 'Xem trước "' + label + '": Trùng khớp 100% với lưới hiện tại (' + summary.targetAllowedHours.toFixed(1) + ' giờ/tuần).';
+                } else {
+                    const segs = [];
+                    if (summary.addedSlots > 0) {
+                        segs.push('mở thêm +' + summary.addedHours.toFixed(1) + ' giờ');
+                    }
+                    if (summary.removedSlots > 0) {
+                        segs.push('khóa lại -' + summary.removedHours.toFixed(1) + ' giờ');
+                    }
+                    ghostText.textContent = 'Xem trước "' + label + '": Sẽ ' + segs.join(' và ') + ' → Tổng ' + summary.targetAllowedHours.toFixed(1) + ' giờ/tuần (nhấn để áp dụng).';
+                }
+                ghostBanner.classList.remove('hidden');
+            }
         });
         updateMatrixStats();
         document.querySelectorAll('[data-preset]').forEach((btn) => {
+            const presetName = btn.getAttribute('data-preset');
+            const label = PRESET_LABELS[presetName] || presetName;
+            const handlePreview = () => {
+                const summary = matrixEditor.previewPreset(presetName);
+                window.dispatchEvent(new CustomEvent('ogk:preset-previewed', { detail: { presetName, label, summary } }));
+            };
+            btn.addEventListener('mouseenter', handlePreview);
+            btn.addEventListener('focus', handlePreview);
+            btn.addEventListener('mouseleave', () => matrixEditor.clearPreview());
+            btn.addEventListener('blur', () => matrixEditor.clearPreview());
+            btn.addEventListener('keydown', (ev) => {
+                if (ev.key === 'Escape' && matrixEditor.ghostGrid) {
+                    ev.preventDefault();
+                    matrixEditor.clearPreview();
+                }
+            });
             btn.addEventListener('click', () => {
                 undo.disabled = true;
-                matrixEditor.applyPreset(btn.getAttribute('data-preset'));
+                matrixEditor.applyPreset(presetName);
                 updateMatrixStats();
+                evaluatePolicyDiff();
             });
         });
     }
@@ -493,6 +681,10 @@
             wsClient = new window.OpenGuardWebSocketClient({
                 deviceId: deviceId || 'no_device_selected',
                 onStatusChange: (status) => {
+                    currentWsStatus = String(status || '');
+                    if (window.OGKMay) {
+                        window.OGKMay.updateContext({ wsStatus: currentWsStatus });
+                    }
                     if (!badge) {
                         return;
                     }
@@ -506,7 +698,9 @@
                 },
                 onDispatchResult: async (data) => {
                     document.getElementById('command-status-feedback').textContent =
-                        data.action + ': ' + data.status + ' (' + data.dispatch_latency_ms + 'ms)';
+                        data.queued
+                            ? 'Máy đang ngoại tuyến. Lệnh đang chờ đồng bộ.'
+                            : data.action + ' · ' + data.status + ' (' + data.dispatch_latency_ms + 'ms)';
                     if (currentChildId) {
                         const auditRes = await apiFetch('/api/v1/policy/' + currentChildId + '/audit-logs');
                         if (auditRes.ok) {
@@ -518,6 +712,16 @@
                     if (deviceSelect.value && ack.device_id && ack.device_id !== deviceSelect.value) {
                         return;
                     }
+                    if (ack.device_id && ack.device_id === deviceSelect.value) {
+                        window.dispatchEvent(new CustomEvent('ogk:ws-connected'));
+                    }
+                    const result = {
+                        EXECUTED: 'Thiết bị xác nhận đã thực hiện lệnh.',
+                        SCHEDULED: 'Thiết bị đã hẹn giờ khóa.',
+                        FAILED: 'Thiết bị chưa xác nhận thực hiện thành công.'
+                    };
+                    document.getElementById('command-status-feedback').textContent =
+                        result[ack.status] || 'Đã nhận phản hồi từ thiết bị.';
                     document.getElementById('command-latency-metric').textContent =
                         '· Độ trễ: ' + ack.execution_latency_ms + 'ms';
                 },
@@ -566,6 +770,10 @@
     }
 
     function renderDevices(devices) {
+        currentDevicesCount = Array.isArray(devices) ? devices.length : 0;
+        if (window.OGKMay) {
+            window.OGKMay.updateContext({ devicesCount: currentDevicesCount });
+        }
         document.getElementById('parent-dashboard').classList.toggle('no-devices', !devices.length);
         deviceSelect.textContent = '';
         const listEl = document.getElementById('device-list');
@@ -640,9 +848,55 @@
             matrixEditor.setBitstring(policy.schedule_matrix);
             updateMatrixStats();
         }
+        evaluatePolicyDiff();
+        if (window.OGKMay) {
+            window.OGKMay.updateContext({
+                policyVersion: Number(policy.policy_version || 1),
+                hasUnsavedChanges: false,
+                unsavedSummary: ''
+            });
+        }
+    }
+
+    let pairingCheck;
+    function stopPairingCheck() {
+        clearTimeout(pairingCheck);
+        pairingCheck = null;
+        window.OGKMay?.updateContext({ pairing: false });
+    }
+
+    // Dashboard socket readiness alone cannot confirm enrollment of a new Agent.
+    function watchPairing(childId) {
+        stopPairingCheck();
+        window.OGKMay?.updateContext({ pairing: true });
+        const known = new Set(Array.from(deviceSelect.options, opt => opt.value));
+        function scheduleCheck() {
+            const timer = setTimeout(async () => {
+                try {
+                    if (document.hidden) return;
+                    const response = await apiFetch('/api/v1/enroll/devices?child_id=' + childId);
+                    if (!response.ok) return;
+                    const devices = await response.json();
+                    if (timer !== pairingCheck || currentChildId !== childId) return;
+                    const added = devices.find(dev => !known.has(dev.device_id));
+                    if (!added) return;
+                    stopPairingCheck();
+                    renderDevices([added, ...devices.filter(dev => dev !== added)]);
+                    showToast('Đã ghép máy ' + added.hostname, 'success');
+                    window.dispatchEvent(new CustomEvent('ogk:device-paired'));
+                } catch {
+                    // Retry until PIN expiration.
+                } finally {
+                    if (timer === pairingCheck) scheduleCheck();
+                }
+            }, 5000);
+            pairingCheck = timer;
+        }
+        scheduleCheck();
     }
 
     function hidePinResultBox() {
+        stopPairingCheck();
         if (pinCountdownTimer) {
             clearInterval(pinCountdownTimer);
             pinCountdownTimer = null;
@@ -659,6 +913,7 @@
 
         function renderTick() {
             if (remaining <= 0) {
+                stopPairingCheck();
                 countdownEl.textContent = 'Hết hạn';
                 clearInterval(pinCountdownTimer);
                 pinCountdownTimer = null;
@@ -687,6 +942,10 @@
         }
         const data = await res.json();
         const items = Array.isArray(data.items) ? data.items : [];
+        currentPendingCount = Number(data.total || items.length || 0);
+        if (window.OGKMay) {
+            window.OGKMay.updateContext({ pendingRequestsCount: currentPendingCount });
+        }
         if (!items.length) {
             banner.classList.add('hidden');
             return;
@@ -769,8 +1028,8 @@
             return;
         }
         const maxMin = Math.max(15, ...daily.map((d) => Number(d.active_minutes) || 0));
-        const selectedDate = dateInput.value || todayIsoUtc();
-        const today = todayIsoUtc();
+        const selectedDate = dateInput.value || todayPolicyDate();
+        const today = todayPolicyDate();
 
         daily.forEach((pt) => {
             const btn = document.createElement('button');
@@ -923,6 +1182,12 @@
                 blockSpan.style.color = '#B91C1C';
                 blockSpan.style.fontWeight = '700';
                 subLine.appendChild(blockSpan);
+            } else if (!opts.isDomain && item.subject) {
+                const pickLink = document.createElement('a');
+                pickLink.className = 'section-head-link';
+                pickLink.href = '/dashboard/domains?pick_app=' + encodeURIComponent(item.subject) + '#app-hash-section';
+                pickLink.textContent = 'Kiểm soát →';
+                subLine.appendChild(pickLink);
             }
 
             body.appendChild(topLine);
@@ -936,7 +1201,7 @@
     }
 
     function computeEventAnalytics(report, events) {
-        const targetDate = dateInput.value || todayIsoUtc();
+        const targetDate = dateInput.value || todayPolicyDate();
         const startDate = report ? report.start_date : targetDate;
         const endDate = report ? report.end_date : targetDate;
 
@@ -967,10 +1232,9 @@
         });
 
         events.forEach((ev) => {
-            // The reports API groups days by UTC.
             const parsed = parseUtcDate(ev.timestamp);
             if (Number.isNaN(parsed.getTime())) return;
-            const evDate = parsed.toISOString().slice(0, 10);
+            const evDate = localIsoDate(parsed);
             if (evDate < startDate || evDate > endDate) {
                 return;
             }
@@ -995,7 +1259,7 @@
                 const cMap = catItems[catKey];
                 cMap.set(displaySubj, (cMap.get(displaySubj) || 0) + durMin);
 
-                const hour = parsed.getUTCHours();
+                const hour = window.OGKCommon.policyClock(parsed).getUTCHours();
                 if (currentRangeDays === 1 && evDate === targetDate) {
                     hourlyTotals[hour].minutes += durMin;
                 }
@@ -1145,7 +1409,7 @@
         const sldDomains = aggregateSecondLevelDomains(report.top_domains);
         const blockedDomains = aggregateSecondLevelDomains(report.top_blocked_domains);
 
-        const dayOfWeek = new Date((dateInput.value || todayIsoUtc()) + 'T00:00:00Z').getUTCDay();
+        const dayOfWeek = new Date((dateInput.value || todayPolicyDate()) + 'T00:00:00Z').getUTCDay();
         const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
         const limitMin = isWeekend ? (report.weekend_limit_minutes || 180) : (report.daily_limit_minutes || 120);
         const usedMinutes = Number(report.total_active_minutes || 0);
@@ -1159,8 +1423,8 @@
         const dayTotalEl = document.getElementById('overview-day-total');
 
         if (currentRangeDays === 1) {
-            trendTitle.textContent = 'Thời lượng theo giờ UTC';
-            rangePill.textContent = dateInput.value || todayIsoUtc();
+            trendTitle.textContent = 'Thời lượng theo giờ chính sách';
+            rangePill.textContent = dateInput.value || todayPolicyDate();
             dayTotalEl.textContent = formatShortDuration(report.total_active_minutes);
             dayTotalEl.classList.remove('hidden');
             window.OpenGuardCharts.renderHourlyAreaChart(
@@ -1245,16 +1509,16 @@
 
             const timeSpan = document.createElement('span');
             timeSpan.className = 'muted small-text tabular-nums';
-            timeSpan.textContent = utcClock(ev.timestamp);
+            timeSpan.textContent = policyTime(ev.timestamp);
             li.appendChild(left);
             li.appendChild(timeSpan);
             listEl.appendChild(li);
         });
     }
 
-    function utcClock(timestamp) {
+    function policyTime(timestamp) {
         const date = parseUtcDate(timestamp);
-        return Number.isNaN(date.getTime()) ? '—' : date.toISOString().slice(11, 19);
+        return Number.isNaN(date.getTime()) ? '—' : window.OGKCommon.policyClock(date).toISOString().slice(11, 19);
     }
 
     function renderAuditLogs(logs) {
@@ -1274,21 +1538,28 @@
 
             const timeSpan = document.createElement('span');
             timeSpan.className = 'muted small-text tabular-nums';
-            timeSpan.textContent = utcClock(entry.timestamp);
+            timeSpan.textContent = policyTime(entry.timestamp);
             li.appendChild(left);
             li.appendChild(timeSpan);
             listEl.appendChild(li);
         });
     }
 
+    let overviewLoadId = 0;
     async function loadOverviewAnalytics() {
+        const loadId = ++overviewLoadId;
+        const childId = currentChildId;
+        const isCurrent = () => loadId === overviewLoadId && childId === currentChildId;
         if (!currentChildId) {
             return;
         }
-        const targetDate = dateInput.value || todayIsoUtc();
+        const targetDate = dateInput.value || todayPolicyDate();
+        const tzOffset = String(window.OGKCommon.policyOffset);
+        const startDate = shiftIsoDate(targetDate, -(currentRangeDays - 1));
         const repQs = new URLSearchParams({
             period: currentRangeDays === 1 ? 'day' : 'week',
-            target_date: targetDate
+            target_date: targetDate,
+            tz_offset_minutes: tzOffset
         });
         if (currentRangeDays > 1) {
             repQs.set('days', String(currentRangeDays));
@@ -1296,11 +1567,16 @@
 
         const [repRes, miniRes, evRes, domRes] = await Promise.all([
             apiFetch('/api/v1/reports/children/' + currentChildId + '?' + repQs.toString()),
-            apiFetch('/api/v1/reports/children/' + currentChildId + '?days=14&target_date=' + encodeURIComponent(todayIsoUtc())),
-            apiFetch('/api/v1/events/children/' + currentChildId + '?limit=500'),
+            apiFetch('/api/v1/reports/children/' + currentChildId + '?days=14&target_date=' + encodeURIComponent(todayPolicyDate()) + '&tz_offset_minutes=' + encodeURIComponent(tzOffset)),
+            window.OGKCommon.fetchEventPages('/api/v1/events/children/' + currentChildId + '?limit=1000&activity_only=true&start_date=' + encodeURIComponent(startDate) + '&end_date=' + encodeURIComponent(targetDate) + '&tz_offset_minutes=' + encodeURIComponent(tzOffset), isCurrent)
+                .catch(err => {
+                    if (isCurrent()) showToast(err.message, 'error');
+                    return null;
+                }),
             apiFetch('/api/v1/domains?child_id=' + currentChildId + '&limit=500')
         ]);
 
+        if (!isCurrent() || !evRes) return;
         cachedDomainCatMap = new Map();
         if (domRes.ok) {
             const rules = await domRes.json();
@@ -1308,11 +1584,9 @@
                 cachedDomainCatMap.set(String(r.domain || '').toLowerCase(), r.category);
             });
         }
-        if (evRes.ok) {
-            const evSummary = await evRes.json();
-            cachedEvents = Array.isArray(evSummary.events) ? evSummary.events : [];
-            renderEventsSummary(evSummary);
-        }
+        if (!isCurrent()) return;
+        cachedEvents = evRes.events;
+        renderEventsSummary(evRes);
         if (miniRes.ok) {
             renderMiniDayStrip(await miniRes.json());
         }
@@ -1328,6 +1602,8 @@
         }
         document.getElementById('undo-hours').disabled = true;
         currentChildId = Number(childId);
+        currentPolicy = null;
+        evaluatePolicyDiff();
         hidePinResultBox();
         document.getElementById('erase-confirm-box').classList.add('hidden');
         const [devRes, polRes, auditRes] = await Promise.all([
@@ -1336,6 +1612,7 @@
             apiFetch('/api/v1/policy/' + currentChildId + '/audit-logs')
         ]);
 
+        if (currentChildId !== Number(childId)) return;
         if (devRes.ok) {
             renderDevices(await devRes.json());
         }
@@ -1366,7 +1643,7 @@
         const title = { overview: 'Tổng quan', schedule: 'Lịch tuần', settings: 'Cài đặt' }[view];
         document.getElementById('parent-dashboard').dataset.view = view;
         document.getElementById('overview-heading').textContent = title;
-        document.title = title + ' — OpenGuard Kids';
+        document.title = title + ' - OpenGuard Kids';
         document.querySelectorAll('.family-nav [data-key]').forEach(link => {
             if (link.dataset.key === view) link.setAttribute('aria-current', 'page');
             else link.removeAttribute('aria-current');
@@ -1376,7 +1653,7 @@
         });
         document.getElementById('erase-confirm-box').classList.add('hidden');
         if (view === 'overview' && cachedReport) renderAllOverviewViews();
-        window.scrollTo({top: 0, behavior: 'instant'});
+        if (!window.OGKMay?.isTourActive()) window.scrollTo({top: 0, behavior: 'instant'});
     }
 
     async function loadChildrenList(preferredId) {
@@ -1390,6 +1667,9 @@
         childSelect.textContent = '';
 
         if (!children.length) {
+            currentPolicy = null;
+            currentDevicesCount = 0;
+            evaluatePolicyDiff();
             const opt = document.createElement('option');
             opt.value = '';
             opt.textContent = '-- Chưa có hồ sơ --';
@@ -1404,7 +1684,18 @@
             workspaceGrid.classList.add('hidden');
             emptyChildState.classList.remove('hidden');
             initWebSocketClient(null);
+            if (window.OGKMay) {
+                window.OGKMay.updateContext({
+                    dataReady: true,
+                    childrenCount: 0,
+                    devicesCount: 0
+                });
+            }
             return;
+        }
+
+        if (window.OGKMay) {
+            window.OGKMay.updateContext({ childrenCount: children.length });
         }
 
         deviceSelect.classList.remove('hidden');
@@ -1426,6 +1717,9 @@
         childSelect.value = String(selected);
         rememberDashboardChild(selected);
         await loadChildWorkspace(selected);
+        if (window.OGKMay) {
+            window.OGKMay.updateContext({ dataReady: true, childrenCount: children.length });
+        }
     }
 
     function switchSubtab(tabKey) {
@@ -1491,6 +1785,7 @@
             addChildForm.classList.add('hidden');
             showToast('Đã tạo hồ sơ ' + data.name, 'success');
             await loadChildrenList(data.id);
+            window.dispatchEvent(new CustomEvent('ogk:child-created', { detail: data }));
         });
 
         document.querySelectorAll('[data-range]').forEach((btn) => {
@@ -1506,11 +1801,11 @@
             loadOverviewAnalytics();
         });
         document.getElementById('btn-prev-date').addEventListener('click', () => {
-            dateInput.value = shiftIsoDate(dateInput.value || todayIsoUtc(), -1);
+            dateInput.value = shiftIsoDate(dateInput.value || todayPolicyDate(), -1);
             loadOverviewAnalytics();
         });
         document.getElementById('btn-next-date').addEventListener('click', () => {
-            dateInput.value = shiftIsoDate(dateInput.value || todayIsoUtc(), 1);
+            dateInput.value = shiftIsoDate(dateInput.value || todayPolicyDate(), 1);
             loadOverviewAnalytics();
         });
         document.getElementById('btn-toggle-filters').addEventListener('click', () => {
@@ -1548,6 +1843,7 @@
             if (!currentChildId) {
                 return;
             }
+            const pinChild = currentChildId;
             const res = await apiFetch('/api/v1/enroll/pin', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -1561,11 +1857,14 @@
                 showToast((data.detail && data.detail.message) || 'Không thể sinh mã PIN.', 'error');
                 return;
             }
+            if (pinChild !== currentChildId) return;
+            watchPairing(pinChild);
             document.getElementById('pin-code-display').textContent = data.pin_code;
             document.getElementById('pin-qr-payload').textContent = data.qr_payload;
             document.getElementById('pin-result-box').classList.remove('hidden');
             startPinCountdown(data.expires_in_seconds);
             showToast('Đã sinh mã PIN!', 'success');
+            window.dispatchEvent(new CustomEvent('ogk:pin-generated'));
         });
 
         document.getElementById('btn-copy-pin').addEventListener('click', async () => {
@@ -1576,7 +1875,10 @@
             try {
                 if (navigator.clipboard && navigator.clipboard.writeText) {
                     await navigator.clipboard.writeText(code);
-                    showToast('Đã sao chép ' + code, 'success');
+                    showToast('Đã sao chép mã PIN.', 'success');
+                    window.dispatchEvent(new CustomEvent('ogk:pin-copied'));
+                } else {
+                    showToast('Hãy chọn và sao chép mã PIN trên màn hình.', 'info');
                 }
             } catch (_err) {
                 showToast('Mã PIN: ' + code, 'info');
@@ -1623,9 +1925,15 @@
             }
         });
 
-        document.getElementById('btn-save-policy').addEventListener('click', async () => {
-            if (!currentChildId || !matrixEditor) {
+        async function saveCurrentPolicy() {
+            if (!currentChildId || !currentPolicy || !matrixEditor) {
                 return;
+            }
+            const savingChild = currentChildId;
+            for (const id of ['daily-limit-input', 'weekend-limit-input']) {
+                const input = document.getElementById(id);
+                input.required = true;
+                if (!input.reportValidity()) return;
             }
             const rawHashes = document.getElementById('blocked-hashes-input').value
                 .split(/[\r\n,]+/)
@@ -1649,13 +1957,76 @@
                 showToast('Lỗi cập nhật chính sách.', 'error');
                 return;
             }
+            if (currentChildId !== savingChild) return;
             renderPolicy(data);
-            showToast('Đã lưu chính sách v' + data.policy_version, 'success');
+            // PUT already sends SYNC_POLICY to every active device for this child.
+            const offline = (data.sync_dispatch || []).filter(item => item.status === 'AGENT_OFFLINE');
+            const saved = 'Đã lưu lịch v' + data.policy_version + '.';
+            showToast(offline.length ? saved + ' Có ' + offline.length + ' máy đang ngoại tuyến.' : saved,
+                offline.length ? 'info' : 'success');
+            window.dispatchEvent(new CustomEvent('ogk:policy-saved'));
             const auditRes = await apiFetch('/api/v1/policy/' + currentChildId + '/audit-logs');
             if (auditRes.ok) {
                 renderAuditLogs(await auditRes.json());
             }
+        }
+
+        const saveButtons = ['btn-save-policy', 'btn-save-policy-diff'].map(id => document.getElementById(id));
+        async function handleSavePolicy() {
+            if (saveButtons.some(button => button.disabled)) return;
+            saveButtons.forEach(button => { button.disabled = true; });
+            try {
+                await saveCurrentPolicy();
+            } finally {
+                saveButtons.forEach(button => { button.disabled = false; });
+            }
+        }
+        saveButtons.forEach(button => button.addEventListener('click', handleSavePolicy));
+        document.getElementById('btn-revert-policy-diff').addEventListener('click', () => {
+            if (currentPolicy) {
+                renderPolicy(currentPolicy);
+                showToast('Đã hoàn tác về lịch đang chạy.', 'info');
+            }
         });
+
+        ['daily-limit-input', 'weekend-limit-input', 'blocked-hashes-input'].forEach((id) => {
+            const inputEl = document.getElementById(id);
+            if (inputEl) {
+                inputEl.addEventListener('input', () => {
+                    evaluatePolicyDiff();
+                    window.dispatchEvent(new CustomEvent('ogk:schedule-edited', { detail: { commitStep: false } }));
+                });
+                inputEl.addEventListener('change', () => {
+                    evaluatePolicyDiff();
+                    window.dispatchEvent(new CustomEvent('ogk:schedule-edited', { detail: { commitStep: true } }));
+                });
+            }
+        });
+        document.getElementById('safesearch-toggle').addEventListener('change', () => {
+            evaluatePolicyDiff();
+            window.dispatchEvent(new CustomEvent('ogk:schedule-edited', { detail: { commitStep: false } }));
+        });
+
+        const cvForm = document.getElementById('child-view-account-form');
+        if (cvForm) {
+            cvForm.addEventListener('submit', async (ev) => {
+                ev.preventDefault();
+                if (!currentChildId) return;
+                const email = document.getElementById('cv-account-email').value.trim();
+                const password = document.getElementById('cv-account-password').value;
+                const res = await apiFetch('/api/v1/policy/children/' + currentChildId + '/child-view-account', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email, password })
+                });
+                if (!res.ok) {
+                    showToast(await extractErrorMessage(res, 'Không thể lưu tài khoản của bé.'), 'error');
+                    return;
+                }
+                document.getElementById('cv-account-password').value = '';
+                showToast('Đã lưu tài khoản Góc của bé (' + email + ').', 'success');
+            });
+        }
 
         document.getElementById('btn-erase-data').addEventListener('click', () => {
             document.getElementById('erase-confirm-box').classList.remove('hidden');
@@ -1682,7 +2053,7 @@
     }
 
     async function bootstrap() {
-        dateInput.value = todayIsoUtc();
+        dateInput.value = todayPolicyDate();
         // Keep the shared heading visible even on a second click on the current view.
         document.querySelectorAll('a[href^="/dashboard#"]').forEach(link => {
             // Fragment-only links retain the current child_id without reloading the document.
@@ -1705,12 +2076,19 @@
             return;
         }
         const me = await meRes.json();
+        currentUser = me;
         initNavigationShell(me, () => wsClient);
         if (me.role === 'child-view') {
             window.location.replace('/dashboard/child-view');
             return;
         }
+        if (window.OGKMay) {
+            window.OGKMay.init({ page: 'dashboard', user: me });
+        }
         await loadChildrenList();
+        if (window.OGKMay) {
+            window.OGKMay.updateContext({ checkTourParam: true });
+        }
     }
 
     bootstrap();

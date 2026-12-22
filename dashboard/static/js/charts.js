@@ -33,6 +33,13 @@
 
     const instances = new Map();
 
+    if (global.Chart?.defaults?.font && global.document?.body) {
+        global.Chart.defaults.font.family = global.getComputedStyle(document.body).fontFamily;
+        document.fonts?.ready.then(() => {
+            instances.forEach(chart => chart.update('none'));
+        });
+    }
+
     function hasChartJs() {
         return typeof global.Chart === 'function';
     }
@@ -103,7 +110,7 @@
             const fillEl = document.createElement('div');
             fillEl.className = 'fb-bar-fill';
             const val = Math.max(0, Number(item.value) || 0);
-            fillEl.style.width = Math.max(3, (val / maxVal) * 100).toFixed(1) + '%';
+            fillEl.style.width = ((val / maxVal) * 100).toFixed(1) + '%';
             fillEl.style.backgroundColor = item.color || colorHex || PALETTE.primary;
             trackEl.appendChild(fillEl);
 
@@ -466,111 +473,125 @@
     /**
      * Existing Reports Page charts (Preserved API + Updated Design Tokens).
      */
-    function renderDailyUsageChart(canvas, dailyUsage, dailyLimitMinutes) {
-        if (!canvas) {
-            return null;
-        }
-        destroyChart('daily');
-        const points = Array.isArray(dailyUsage) ? dailyUsage : [];
-        const hasAnyValue = points.some(
-            (p) => (Number(p.active_minutes) || 0) > 0 || (Number(p.blocked_count) || 0) > 0
-        );
-
-        if (!hasChartJs()) {
-            renderFallbackBars(
-                canvas,
-                hasAnyValue
-                    ? points.map((p) => ({
-                        label: shortDateLabel(p.date),
-                        value: Number(p.active_minutes) || 0,
-                        color: PALETTE.primary
-                    }))
-                    : [],
-                'Chưa có thời lượng sử dụng trong khoảng này.',
-                'phút',
-                PALETTE.primary
-            );
+    // Both daily plots use the same date positions but independent units.
+    function renderDailyBars(key, canvas, points, values, label, unit, color, limits) {
+        if (!canvas) return null;
+        destroyChart(key);
+        const labels = points.map(p => shortDateLabel(p.date));
+        if (!hasChartJs() || !points.length) {
+            renderFallbackBars(canvas, labels.map((date, i) => ({
+                label: limits && Number.isFinite(limits[i]) ? date + ' (hạn ' + limits[i] + 'p)' : date,
+                value: values[i]
+            })), 'Chưa có dữ liệu trong khoảng này.', unit, color);
             return null;
         }
 
         clearFallback(canvas);
-        const labels = points.map((p) => shortDateLabel(p.date));
-        const activeData = points.map((p) => Number(p.active_minutes) || 0);
-        const blockedData = points.map((p) => Number(p.blocked_count) || 0);
-        const limitVal = Math.max(0, Number(dailyLimitMinutes) || 0);
-
-        const datasets = [
-            {
-                type: 'bar',
-                label: 'Thời lượng (phút)',
-                data: activeData,
-                backgroundColor: PALETTE.primary,
-                borderRadius: 7,
-                maxBarThickness: 36,
-                yAxisID: 'yMinutes'
-            },
-            {
-                type: 'line',
-                label: 'Lượt bị chặn',
-                data: blockedData,
-                borderColor: PALETTE.harmful,
-                backgroundColor: PALETTE.harmfulSoft,
-                borderWidth: 2.2,
-                pointRadius: 3.5,
-                tension: 0.3,
-                yAxisID: 'yBlocked'
-            }
-        ];
-
-        if (limitVal > 0 && labels.length > 0) {
+        const datasets = [{
+            type: 'bar', order: 1, label, data: values, backgroundColor: color,
+            borderRadius: 5, maxBarThickness: 34
+        }];
+        if (limits?.some(Number.isFinite)) {
             datasets.push({
-                type: 'line',
-                label: 'Hạn mức ngày (' + limitVal + 'p)',
-                data: labels.map(() => limitVal),
-                borderColor: PALETTE.entertainment,
-                borderDash: [6, 5],
-                borderWidth: 1.8,
-                pointRadius: 0,
-                fill: false,
-                yAxisID: 'yMinutes'
+                type: 'line', order: 0, label: 'Hạn mức hiện tại', data: limits,
+                stepped: 'middle', borderColor: PALETTE.entertainment,
+                borderDash: [5, 4], borderWidth: 2, pointRadius: 0,
+                backgroundColor: PALETTE.entertainment, fill: false
             });
         }
 
         const chart = new global.Chart(canvas.getContext('2d'), {
+            type: 'bar',
             data: { labels, datasets },
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
+                layout: { padding: { top: 10, right: 8 } },
                 interaction: { mode: 'index', intersect: false },
                 plugins: {
-                    legend: {
-                        position: 'bottom',
-                        labels: { boxWidth: 12, usePointStyle: true }
-                    },
-                    tooltip: commonTooltip()
+                    legend: { display: false },
+                    tooltip: {
+                        ...commonTooltip(),
+                        itemSort: (a, b) => a.datasetIndex - b.datasetIndex,
+                        callbacks: {
+                            label: ctx => ctx.dataset.label + ': ' + ctx.parsed.y.toLocaleString('vi-VN') + ' ' + unit
+                        }
+                    }
                 },
                 scales: {
-                    x: { grid: { display: false } },
-                    yMinutes: {
-                        type: 'linear',
-                        position: 'left',
-                        beginAtZero: true,
-                        title: { display: true, text: 'Phút' },
-                        grid: { color: PALETTE.grid }
+                    x: {
+                        grid: { display: false },
+                        ticks: { maxRotation: 0, autoSkipPadding: 8 }
                     },
-                    yBlocked: {
-                        type: 'linear',
-                        position: 'right',
+                    y: {
                         beginAtZero: true,
-                        ticks: { precision: 0 },
-                        title: { display: true, text: 'Lượt chặn' },
-                        grid: { drawOnChartArea: false }
+                        grace: '10%',
+                        ticks: { precision: 0, maxTicksLimit: 4, format: { notation: 'compact' } },
+                        afterFit: axis => { axis.width = 44; },
+                        grid: { color: PALETTE.grid },
+                        border: { display: false }
                     }
                 }
-            }
+            },
+            plugins: [{
+                id: 'dailyValues',
+                afterDatasetsDraw(chart) {
+                    const { ctx, chartArea } = chart;
+                    const slot = chartArea.width / labels.length;
+                    ctx.save();
+                    // Chart.js stops at the category centres. Cover the two outer
+                    // half-days too, including the single-day report.
+                    const points = datasets.length > 1 ? chart.getDatasetMeta(1).data : null;
+                    if (points) {
+                        const first = points[0];
+                        const last = points[points.length - 1];
+                        ctx.strokeStyle = datasets[1].borderColor;
+                        ctx.lineWidth = datasets[1].borderWidth;
+                        ctx.setLineDash(datasets[1].borderDash);
+                        ctx.beginPath();
+                        if (!first.skip) {
+                            ctx.moveTo(chartArea.left, first.y);
+                            ctx.lineTo(first.x, first.y);
+                        }
+                        if (!last.skip) {
+                            ctx.moveTo(last.x, last.y);
+                            ctx.lineTo(chartArea.right, last.y);
+                        }
+                        ctx.stroke();
+                    }
+                    ctx.font = '600 12px ' + global.Chart.defaults.font.family;
+                    ctx.textAlign = 'center';
+                    ctx.fillStyle = PALETTE.slate;
+                    chart.getDatasetMeta(0).data.forEach((bar, i) => {
+                        if (!values[i]) return;
+                        const text = values[i].toLocaleString('vi-VN', { maximumFractionDigits: 2 });
+                        if (ctx.measureText(text).width + 6 > slot) return;
+                        const limitY = points ? points[i].y : Infinity;
+                        const y = limitY < bar.y && bar.y - limitY < 20 ? limitY : bar.y;
+                        ctx.fillText(text, bar.x, y - 5);
+                    });
+                    ctx.restore();
+                }
+            }]
         });
-        instances.set('daily', chart);
+        instances.set(key, chart);
         return chart;
+    }
+
+    function renderDailyUsageChart(canvas, dailyUsage, dailyLimitMinutes, weekendLimitMinutes, blocksCanvas) {
+        const points = Array.isArray(dailyUsage) ? dailyUsage : [];
+        // Dates are already grouped by policy day. Avoid converting them to browser time.
+        const limits = points.map(({ date }) => {
+            const day = new Date(date + 'T00:00:00Z').getUTCDay();
+            const weekend = day === 0 || day === 6;
+            const value = weekend ? weekendLimitMinutes ?? dailyLimitMinutes : dailyLimitMinutes;
+            return value == null ? null : Math.max(0, Number(value));
+        });
+
+        renderDailyBars('dailyBlocks', blocksCanvas, points, points.map(p => Number(p.blocked_count) || 0),
+            'Bị chặn', 'lượt', PALETTE.harmful);
+        return renderDailyBars('daily', canvas, points, points.map(p => Number(p.active_minutes) || 0),
+            'Đã dùng', 'phút', PALETTE.primary, limits);
     }
 
     function renderHorizontalBarChart(key, canvas, items, opts) {
@@ -758,7 +779,9 @@
         renderDailyUsageChart(
             els.dailyCanvas,
             report.daily_usage,
-            report.daily_limit_minutes
+            report.daily_limit_minutes,
+            report.weekend_limit_minutes,
+            els.dailyBlocksCanvas
         );
         renderTopAppsChart(els.topAppsCanvas, report.top_apps);
         renderTopDomainsChart(els.topDomainsCanvas, report.top_domains);

@@ -1,86 +1,127 @@
-# Hướng dẫn Triển khai OpenGuard Kids (Server + Dashboard + SQLite WAL)
+# Triển khai OpenGuard Kids
 
-## 1. Chạy Local 1 lệnh (Phục vụ chấm bài / phát triển)
+**VPS đã chạy?** Mở [Dashboard trên VPS](https://openguard-kids.duckdns.org/dashboard/login) rồi [tạo PIN và ghép Agent](../README.md#pair). Trong bộ cài chuẩn, giữ địa chỉ `https://openguard-kids.duckdns.org`.
 
-Cài đặt dependencies và khởi chạy ngay máy chủ tại `http://127.0.0.1:8000`:
+Nếu tự triển khai, chọn [VPS với Docker Compose](#vps) hoặc [local trên Windows](#https-local). Chạy các lệnh từ thư mục gốc dự án.
 
-```bash
-pip install -r server/requirements.txt
-python -m server.app.main
+<a id="build"></a>
+## Tạo bộ cài Windows
+
+Dùng PowerShell tại thư mục gốc trên Windows với Python 3.13 x64 và .NET Framework 4.8. Nếu chưa có `.venv`, chạy `python -m venv .venv`. Cài thư viện một lần.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r agent/requirements.txt PyInstaller==6.22.3
 ```
 
-- Web Dashboard: `http://127.0.0.1:8000/dashboard` (tự chuyển `ws://`)
-- Tài liệu Swagger API: `http://127.0.0.1:8000/docs`
-- Kiểm tra SQLite WAL: `http://127.0.0.1:8000/health`
+Với VPS, chạy `.\agent\installer\windows\build.ps1` để tạo `dist\OpenGuardKids-Setup.exe`. Với local, dùng lệnh có `-LocalCaPath` ở phần tiếp theo.
 
-*(Nếu kiểm thử cookie HttpOnly không qua HTTPS trên LAN IP, sao chép `.env.example` thành `.env` và đặt `OGK_COOKIE_SECURE=false`.)*
+<a id="https-local"></a>
+## Chạy local trên cùng máy Windows
 
----
+Dùng Git và Python 3.13 x64 để chạy Server và tạo bộ cài Agent. Mở PowerShell và bỏ qua hai lệnh đầu nếu đã ở thư mục dự án.
 
-## 2. Triển khai Cloud VPS Ubuntu (Khắc phục lỗi CÙNG WIFI)
+```powershell
+git clone https://github.com/chitamha/openguard-kids.git
+cd openguard-kids
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r server/requirements.txt
+```
 
-### Cách A: Docker Compose + Caddy (Tự động HTTPS TLS 1.2+ Let's Encrypt & WSS)
+Chạy khối lệnh sau để mở Server. Lần đầu, lệnh tạo khóa trong `.env` nếu cần. **Giữ khóa gốc khi dùng lại dữ liệu** để Server xác minh được các chính sách đã lưu.
 
-1. Trỏ bản ghi DNS `A` của tên miền (vd: `ogk.example.com`) về IP Cloud VPS và mở port `80`, `443`.
-2. Chuẩn bị `.env` từ mẫu:
-   ```bash
-   cp .env.example .env
-   # Cập nhật OGK_DOMAIN, OGK_CORS_ORIGINS=https://ten-mien-cua-ban, OGK_SECRET_KEY ngẫu nhiên, OGK_COOKIE_SECURE=true
+```powershell
+$env:OGK_HOST = "127.0.0.1"
+$env:OGK_PORT = "8000"
+$env:OGK_COOKIE_SECURE = "false"
+if (-not (Test-Path .env) -and -not $env:OGK_SECRET_KEY) {
+    if ((Test-Path server/data/openguard.db) -or $env:OGK_DB_PATH) {
+        throw "Hãy khôi phục OGK_SECRET_KEY gốc trước khi mở dữ liệu có sẵn."
+    }
+    .\.venv\Scripts\python.exe -c "import secrets; open('.env','x').write('OGK_SECRET_KEY='+secrets.token_hex(32)+'\n')"
+}
+.\.venv\Scripts\python.exe -m server.app.main
+```
+
+Giữ PowerShell mở. Vào [Dashboard](http://127.0.0.1:8000/dashboard/login), chọn **Đăng ký mới**, tạo hồ sơ cho con rồi đặt giới hạn trong **Lịch tuần**. **Giữ Server chạy trong suốt quá trình ghép máy.**
+
+<details>
+<summary>Xem thử với dữ liệu mẫu</summary>
+
+Dừng Server, chạy hai lệnh sau trong cùng cửa sổ rồi lưu hai mật khẩu được in ở lần đầu.
+
+```powershell
+.\.venv\Scripts\python.exe -m server.app.seeds.seed_data
+.\.venv\Scripts\python.exe -m server.app.main
+```
+
+Dùng `parent.demo@example.com` để xem báo cáo 7 ngày hoặc `child.demo@example.com` để mở Góc của bé.
+
+</details>
+
+### Bật HTTPS cho Agent
+
+1. Giữ Dashboard ở cổng 8000. Chuẩn bị `caddy.exe` trong `PATH` hoặc `.cache\local-caddy\`. Mở PowerShell thứ hai và chạy `.\scripts\start_local_https.cmd`. Giữ cửa sổ này mở để Caddy chuyển tiếp yêu cầu từ cổng 8443 đến Server đã tạo PIN.
+2. Sau khi script tạo chứng chỉ, mở PowerShell thứ ba, [cài thư viện Agent](#build) rồi tạo bản local. Chỉ đóng gói chứng chỉ CA công khai, giữ `server.key` trên máy chủ.
+
+   ```powershell
+   $ca = Join-Path $env:LOCALAPPDATA 'OpenGuardKids\local-https\openguard-local-ca.pem'
+   .\agent\installer\windows\build.ps1 -LocalCaPath $ca -OutputDirectory 'dist\local'
    ```
-3. Khởi chạy toàn bộ stack:
-   ```bash
-   docker compose up -d --build
-   ```
-4. Kiểm tra: `curl https://ten-mien-cua-ban/health` và truy cập `https://ten-mien-cua-ban/dashboard` bằng điện thoại 4G/Wi-Fi bất kỳ.
 
-### Cách B: Ubuntu + systemd + Nginx + Certbot
+3. Mở [Dashboard local](http://127.0.0.1:8000/dashboard/login) để [tạo PIN và ghép Agent](../README.md#pair). Dùng `dist\local\OpenGuardKids-Setup.exe` và **đổi địa chỉ máy chủ** thành `https://127.0.0.1:8443`.
 
-1. Clone mã nguồn vào `/opt/openguard-kids`, tạo virtualenv `.venv`, cài `server/requirements.txt` và cấu hình `/opt/openguard-kids/.env`.
-2. Cài đặt systemd service:
-   ```bash
-   sudo useradd -r -s /usr/sbin/nologin openguard || true
-   sudo chown -R openguard:openguard /opt/openguard-kids
-   sudo cp deploy/systemd/openguard-server.service /etc/systemd/system/
-   sudo systemctl daemon-reload
-   sudo systemctl enable --now openguard-server
-   ```
-3. Cấu hình Nginx (`deploy/nginx/openguard.conf` với `TLSv1.2 TLSv1.3` và `proxy_read_timeout 300s > 60s` cho `/ws/`) và cấp chứng chỉ Let's Encrypt bằng Certbot:
-   ```bash
-   sudo cp deploy/nginx/openguard.conf /etc/nginx/sites-available/openguard-kids.conf
-   # Thay ogk.example.com bằng domain thật của bạn
-   sudo ln -s /etc/nginx/sites-available/openguard-kids.conf /etc/nginx/sites-enabled/
-   sudo certbot --nginx -d ten-mien-cua-ban
-   sudo nginx -t && sudo systemctl reload nginx
-   ```
+Địa chỉ `127.0.0.1` luôn trỏ về máy đang chạy Agent. Nếu máy của trẻ khác máy chạy Server, dùng VPS.
 
----
+<a id="vps"></a>
+## Triển khai VPS bằng Docker Compose và Caddy
 
-## 3. Chạy Local Lab với Self-Signed CA (HTTPS/WSS dự phòng TLS 1.2+)
+Cài Docker Compose trên VPS, trỏ `openguard-kids.duckdns.org` về IP của VPS và mở cổng TCP 80, 443.
 
-Khi triển khai Local Lab nội bộ (không có tên miền công khai cho Let's Encrypt), có thể sinh cặp Root CA & Leaf Certificate chuẩn X.509v3 (`server/app/core/tls.py`) để chạy Uvicorn HTTPS/WSS trực tiếp:
+**1. Chuẩn bị cấu hình.** Với lần cài mới, tạo `.env` và sinh khóa.
 
-1. Sinh chứng chỉ Root CA + Server leaf kèm mã SPKI SHA-256:
-   ```bash
-   python -m server.app.core.tls --out-dir server/certs --san localhost --san 127.0.0.1
-   ```
-   Lệnh xuất `ca.pem`, `server_fullchain.pem`, `server.key` và in JSON chứa mã pin SPKI cho Server + Windows Agent:
-   - Server (`.env`):
-     ```env
-     OGK_SSL_CERTFILE=server/certs/server_fullchain.pem
-     OGK_SSL_KEYFILE=server/certs/server.key
-     OGK_SSL_CA_CERTS=server/certs/ca.pem
-     OGK_TLS_MIN_VERSION=TLSv1.2
-     ```
-   - Agent (`agent/core/config.py` / `agent/comm/tls_pinning.py`):
-     ```env
-     OGK_SERVER_URL=https://localhost:8443
-     OGK_VERIFY_TLS=true
-     OGK_CA_BUNDLE=server/certs/ca.pem
-     OGK_TLS_SPKI_PINS=sha256/<CA_OR_LEAF_SPKI_BASE64>
-     OGK_TLS_PIN_MODE=ca_or_peer
-     ```
-2. Khởi chạy Server ở chế độ Local HTTPS/WSS:
-   ```bash
-   OGK_PORT=8443 OGK_COOKIE_SECURE=true python -m server.app.main
-   ```
-3. Với **Cloud VPS Production** (Let's Encrypt sau Caddy/Nginx), Agent cấu hình qua `TlsPinningConfig.for_letsencrypt_cloud(...)` hoặc `OGK_TLS_SPKI_PINS` sử dụng sẵn mã ghim dự phòng `LETS_ENCRYPT_ROOT_SPKI_PINS` (`ISRG Root X1`: `sha256/C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=`, `ISRG Root X2`: `sha256/diGVwiVYbubAI3RW4hB9xU8e/CH2GnkuvVFZE8zmgzI=`).
+```bash
+cp -n .env.example .env
+python3 -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Điền khóa vừa tạo vào `OGK_SECRET_KEY` trong `.env`. Giữ khóa cũ nếu đã có dữ liệu. Không đưa `.env` lên Git. Đặt thêm ba biến sau.
+
+```dotenv
+OGK_DOMAIN=openguard-kids.duckdns.org
+OGK_CORS_ORIGINS=https://openguard-kids.duckdns.org
+OGK_COOKIE_SECURE=true
+```
+
+**2. Khởi động và kiểm tra.**
+
+```bash
+docker compose up -d --build
+docker compose ps
+curl -fsS https://openguard-kids.duckdns.org/health
+```
+
+Khi `status` là `healthy`, mở [Dashboard trên VPS](https://openguard-kids.duckdns.org/dashboard/login) rồi [tạo PIN và ghép Agent](../README.md#pair). Nếu có lỗi, chạy `docker compose logs --tail=100 openguard-server caddy`. Dữ liệu SQLite nằm trong `server/data/`.
+
+<details>
+<summary>Cài Agent từ mã nguồn trên Windows</summary>
+
+Cài thư viện Agent như trên, lưu cấu hình DNS tĩnh nếu có rồi mở PowerShell với quyền quản trị. Tạo PIN trên Dashboard của VPS.
+
+```powershell
+$serverUrl = "https://openguard-kids.duckdns.org"
+$pin = Read-Host "PIN từ Dashboard"
+.\.venv\Scripts\python.exe -m agent.service --server-url $serverUrl --pair $pin
+```
+
+Khi thấy `paired`, cài dịch vụ và kiểm tra trạng thái `RUNNING`.
+
+```powershell
+.\agent\installer\install_service.bat $serverUrl
+sc.exe query OpenGuardKidsAgent
+```
+
+Chạy `.\agent\installer\build_launcher.ps1` để tạo lối tắt. [Gỡ dịch vụ](../agent/installer/uninstall_service.bat) trước khi chuyển sang bản EXE.
+
+</details>
+
+**Cấu hình khác** — Xem mẫu [systemd](systemd/openguard-server.service) và [Nginx](nginx/openguard.conf) nếu triển khai Ubuntu không dùng Docker. Với phòng lab cần tự cấp chứng chỉ, chạy `python -m server.app.core.tls --help` để xem [các tùy chọn](../server/app/core/tls.py).

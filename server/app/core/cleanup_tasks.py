@@ -14,8 +14,11 @@ from sqlalchemy.orm import Session
 from server.app.core.config import settings
 from server.app.db.base import utc_now
 from server.app.db.session import SessionLocal
+from server.app.models.audit_log import AuditLog
 from server.app.models.event import Event
 from server.app.models.event_batch import EventBatch
+from server.app.models.pending_command import PendingCommand, ProfileRemoval
+from server.app.models.request import ChildRequest
 
 logger = logging.getLogger("OGK-Cleanup")
 
@@ -27,6 +30,9 @@ class CleanupReport:
     deleted_events: int
     deleted_batches: int
     cutoff_utc: datetime
+    deleted_requests: int = 0
+    deleted_commands: int = 0
+    deleted_child_audits: int = 0
 
 
 def _to_utc_aware(value: datetime) -> datetime:
@@ -60,11 +66,35 @@ def purge_expired_events(
         .filter(EventBatch.created_at < cutoff_naive)
         .delete(synchronize_session=False)
     )
+    deleted_requests = int(
+        db.query(ChildRequest)
+        .filter(ChildRequest.created_at < cutoff_naive)
+        .delete(synchronize_session=False)
+    )
+    deleted_child_audits = db.query(AuditLog).filter(
+        AuditLog.target_child_id.is_not(None),
+        AuditLog.timestamp < cutoff_naive,
+    ).delete(synchronize_session=False)
+    now_naive = current_utc.replace(tzinfo=None)
+    db.query(ProfileRemoval).filter(
+        ProfileRemoval.created_at < cutoff_naive
+    ).delete(synchronize_session=False)
+    deleted_commands = int(
+        db.query(PendingCommand)
+        .filter(
+            PendingCommand.expires.is_not(None),
+            PendingCommand.expires <= now_naive,
+        )
+        .delete(synchronize_session=False)
+    )
     db.commit()
     return CleanupReport(
         deleted_events=deleted_events,
         deleted_batches=deleted_batches,
         cutoff_utc=cutoff_utc,
+        deleted_requests=deleted_requests,
+        deleted_commands=deleted_commands,
+        deleted_child_audits=deleted_child_audits,
     )
 
 

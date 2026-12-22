@@ -28,6 +28,7 @@ from pydantic import (
 from sqlalchemy.orm import Session
 
 from server.app.api.v1.auth import (
+    _revoke_jti,
     get_current_parent,
     get_owned_child_or_403,
     record_audit_log,
@@ -49,6 +50,7 @@ from server.app.core.security import (
 from server.app.db.session import get_db
 from server.app.models.child import Child
 from server.app.models.device import Device
+from server.app.models.pending_command import ProfileRemoval
 from server.app.models.user import User
 from server.app.schemas.auth import USER_ROLE_ADMIN
 
@@ -475,9 +477,29 @@ def refresh_device_tokens(
                 },
             ) from exc
 
+    # A valid refresh token can receive deletion instructions even after
+    # its device row has been removed. Never issue another access token.
+    digest = ProfileRemoval.digest(str(claims.get("device_id", "")))
+    if claims.get("role") == "device" and db.get(ProfileRemoval, digest):
+        raise HTTPException(
+            status_code=410, detail={"error_code": "PROFILE_REMOVED"}
+        )
     device = resolve_device_from_payload(
         db, claims, device_fingerprint_header=provided_fp
     )
+    old_jti = claims.get("jti")
+    raw_exp = claims.get("exp")
+    exp_dt = (
+        datetime.fromtimestamp(int(str(raw_exp)), tz=UTC)
+        if isinstance(raw_exp, (int, float))
+        else None
+    )
+    _revoke_jti(
+        db,
+        old_jti if isinstance(old_jti, str) else None,
+        expires_at=exp_dt,
+    )
+    db.commit()
     access_token, refresh_token = _issue_device_tokens(device)
     return DeviceRefreshResponse(
         device_id=device.device_id,

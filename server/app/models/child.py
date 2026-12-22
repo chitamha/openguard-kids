@@ -3,8 +3,10 @@ Child profile entity model.
 """
 
 from datetime import datetime
-from sqlalchemy import Integer, String, DateTime, ForeignKey
+
+from sqlalchemy import DateTime, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+
 from server.app.db.base import Base, utc_now
 
 
@@ -21,6 +23,9 @@ class Child(Base):
     age: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, default=utc_now, nullable=False
+    )
+    last_purged_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True
     )
 
     parent = relationship("User", back_populates="children")

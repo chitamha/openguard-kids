@@ -16,38 +16,38 @@ import argparse
 import importlib
 import json
 import logging
-from pathlib import Path
 import sys
 import threading
-from typing import Any, Callable, Mapping, Sequence
 import urllib.parse
 import webbrowser
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
 
-_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
-if _REPO_ROOT not in sys.path:  # pragma: no cover
+if (_REPO_ROOT := str(Path(__file__).resolve().parents[1])) not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from agent.core.config import DEFAULT_SERVER_URL  # noqa: E402
-from agent.ipc.pipe_client import (  # noqa: E402
+from agent.core.config import DEFAULT_SERVER_URL
+from agent.ipc.pipe_client import (
     NamedPipeClient,
     UserSessionAgentBridge,
 )
-from agent.ipc.pipe_server import DEFAULT_PIPE_NAME  # noqa: E402
-from agent.ui.dialogs import (  # noqa: E402
+from agent.ipc.pipe_server import DEFAULT_PIPE_NAME
+from agent.ui.dialogs import (
     DialogContent,
     DialogPresenter,
     TkUiDispatcher,
     format_notification_dialog,
 )
-from agent.ui.transparency import TransparencyWindow  # noqa: E402
-from agent.ui.tray import SystemTrayIcon, TrayVisibilityError  # noqa: E402
+from agent.ui.transparency import TransparencyWindow
+from agent.ui.tray import SystemTrayIcon, TrayVisibilityError
 
 logger = logging.getLogger("OGK-TrayApp")
 
 AUTOSTART_RUN_KEY: str = r"Software\Microsoft\Windows\CurrentVersion\Run"
 AUTOSTART_VALUE_NAME: str = "OpenGuardKidsTray"
 AUTOSTART_SCOPES: tuple[str, ...] = ("machine", "user")
-DEFAULT_POLL_INTERVAL_SEC: float = 2.0
+DEFAULT_POLL_INTERVAL_SEC: float = 0.5
 
 
 def resolve_tray_python_executable(python_exe: str | None = None) -> str:
@@ -171,6 +171,9 @@ class TrayAppController:
             else UserSessionAgentBridge(
                 self._pipe_client,
                 on_notification=self._handle_notification,
+                visibility=lambda: (
+                    self._tray.is_visible() if self._tray_ready else None
+                ),
             )
         )
         self._transparency = (
@@ -179,7 +182,7 @@ class TrayAppController:
             else TransparencyWindow(
                 self._pipe_client,
                 self._dialogs,
-                status_provider=lambda: self._last_status,
+                status_provider=lambda: self.last_status,
                 ui_dispatcher=self._ui_dispatcher,
             )
         )
@@ -234,6 +237,14 @@ class TrayAppController:
         logger.error("Tray visibility check failed (F5 fail-safe): %s", exc)
         self._visibility_failed = True
         self._stop_event.set()
+        try:
+            self._pipe_client.sync_user_state(
+                0, visible=False, interactive=False
+            )
+        except Exception:
+            logger.warning(
+                "Could not report tray failure to service", exc_info=True
+            )
 
     def _handle_notification(self, notification: Mapping[str, Any]) -> None:
         content = format_notification_dialog(notification)
@@ -388,9 +399,8 @@ class TrayAppController:
                 on_ready=_start_poll,
             )
             return 1 if self._visibility_failed else 0
-        except TrayVisibilityError:
-            self._visibility_failed = True
-            self._stop_event.set()
+        except TrayVisibilityError as exc:
+            self._on_visibility_failed(exc)
             return 1
         finally:
             self._stop_event.set()

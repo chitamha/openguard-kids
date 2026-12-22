@@ -15,14 +15,15 @@ Tuân thủ:
 
 from __future__ import annotations
 
-from collections import deque
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
 import importlib
 import json
 import logging
 import threading
-from typing import Any, Callable, Mapping
+from collections import deque
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
 
 from agent.core.warning import WarningEvent
 from agent.storage.local_cache import (
@@ -52,7 +53,7 @@ DEFAULT_PIPE_RETRY_MAX_SEC: float = 5.0
 def _utc_now_iso() -> str:
     """Trả về mốc thời gian UTC hiện tại theo chuẩn ISO 8601 đuôi 'Z'."""
     return (
-        datetime.now(timezone.utc)
+        datetime.now(UTC)
         .replace(microsecond=0)
         .isoformat()
         .replace("+00:00", "Z")
@@ -181,6 +182,7 @@ class NamedPipeServer:
         *,
         cache: LocalCache | None = None,
         status_provider: Callable[[], Mapping[str, Any]] | None = None,
+        on_session: Callable[[bool | None, bool], None] | None = None,
         on_user_idle: Callable[[float], None] | None = None,
         on_foreground_app: Callable[[str], None] | None = None,
         on_lock_ack: Callable[[str, bool], None] | None = None,
@@ -196,6 +198,7 @@ class NamedPipeServer:
         self._pipe_name = pipe_name
         self._cache = cache
         self._status_provider = status_provider
+        self._on_session = on_session
         self._on_user_idle = on_user_idle
         self._on_foreground_app = on_foreground_app
         self._on_lock_ack = on_lock_ack
@@ -285,6 +288,12 @@ class NamedPipeServer:
                 )
             )
 
+    def cancel_user_lock(self, command_id: str) -> None:
+        with self._lock:
+            for command in list(self._user_commands):
+                if command.command_id == command_id:
+                    self._user_commands.remove(command)
+
     def _current_status(self) -> dict[str, Any]:
         """Lấy bản chụp trạng thái hiện tại từ Service Coordinator."""
         if self._status_provider is None:
@@ -326,6 +335,14 @@ class NamedPipeServer:
         except (TypeError, ValueError):
             return {"ok": False, "error": "Invalid idle_seconds value."}
 
+        if self._on_session is not None:
+            visible = payload.get("tray_visible")
+            session_locked = payload.get("session_locked") is True
+            raw_interactive = payload.get("interactive", True)
+            self._on_session(
+                visible if isinstance(visible, bool) else None,
+                (raw_interactive is True) and not session_locked,
+            )
         if self._on_foreground_app is not None:
             app = payload.get("foreground_app")
             self._on_foreground_app(app if isinstance(app, str) else "")
@@ -337,7 +354,7 @@ class NamedPipeServer:
             for item in executed_locks:
                 if isinstance(item, Mapping):
                     cmd_id = str(item.get("command_id", ""))
-                    locked = bool(item.get("locked", False))
+                    locked = item.get("locked") is True
                     self._on_lock_ack(cmd_id, locked)
 
         with self._lock:

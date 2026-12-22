@@ -582,9 +582,11 @@ def test_websocket_auth_rejection_idor_and_ack_isolation(
         ),
     ]
     for url, hdrs in rejected_cases:
-        with pytest.raises(WebSocketDisconnect) as exc_info:
-            with client.websocket_connect(url, headers=hdrs):
-                pass  # pragma: no cover
+        with (
+            pytest.raises(WebSocketDisconnect) as exc_info,
+            client.websocket_connect(url, headers=hdrs),
+        ):
+            pass  # pragma: no cover
         assert exc_info.value.code == 1008
 
     # 2. Mid-session IDOR attempt + ACK isolation across Parent A & Parent B
@@ -650,24 +652,28 @@ def test_websocket_auth_rejection_idor_and_ack_isolation(
     # Cross-origin cookie WS handshake (CSWSH) bị từ chối với 1008
     raw_parent_a_jwt = parent_a_hdrs["Authorization"].split(" ", 1)[1]
     client.cookies.set(ACCESS_COOKIE_NAME, raw_parent_a_jwt)
-    with pytest.raises(WebSocketDisconnect) as cswsh_exc:
-        with client.websocket_connect(
+    with (
+        pytest.raises(WebSocketDisconnect) as cswsh_exc,
+        client.websocket_connect(
             f"/ws/commands?client_type=dashboard&device_id={dev_a_id}",
             headers={"Origin": "https://evil.example"},
-        ):
-            pass  # pragma: no cover
+        ),
+    ):
+        pass  # pragma: no cover
     assert cswsh_exc.value.code == 1008
     client.cookies.clear()
 
     # Sau khi phụ huynh logout, token cũ bị từ chối trên WebSocket (1008)
     logout_res = client.post("/api/v1/auth/logout", headers=parent_a_hdrs)
     assert logout_res.status_code == 200
-    with pytest.raises(WebSocketDisconnect) as revoked_ws_exc:
-        with client.websocket_connect(
+    with (
+        pytest.raises(WebSocketDisconnect) as revoked_ws_exc,
+        client.websocket_connect(
             f"/ws/commands?client_type=dashboard&device_id={dev_a_id}",
             headers=parent_a_hdrs,
-        ):
-            pass  # pragma: no cover
+        ),
+    ):
+        pass  # pragma: no cover
     assert revoked_ws_exc.value.code == 1008
 
     # Kiểm tra trực tiếp AuditLog model cũng ghi đúng cho mọi lệnh WS

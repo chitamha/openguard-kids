@@ -2,7 +2,7 @@
 {% block head %}<link rel="stylesheet" href="/dashboard/static/css/family.css">{% endblock %}
 {% set active_nav = 'audit' %}
 
-{% block title %}Nhật ký Minh bạch — OpenGuard Kids{% endblock %}
+{% block title %}Nhật ký Minh bạch - OpenGuard Kids{% endblock %}
 
 {% block content %}
 <div class="dashboard-shell">
@@ -54,6 +54,8 @@
             </div>
         </div>
         <div id="audit-timeline-list" class="audit-timeline-list"></div>
+        <button type="button" id="audit-list-toggle" class="btn btn-primary-soft list-toggle hidden"
+                aria-controls="audit-timeline-list" aria-expanded="false">Xem thêm</button>
 
         <details class="mt-1">
             <summary class="small-text" style="cursor: pointer; font-weight: 700; color: var(--primary); margin-bottom: 0.65rem;">
@@ -427,7 +429,9 @@
         currentTotal = Number(data.total || 0);
         const items = Array.isArray(data.items) ? data.items : [];
         totalPill.textContent = 'Tổng: ' + currentTotal + ' bản ghi';
-        renderHumanTimeline(items);
+        window.OGKCommon.renderCompactList(
+            document.getElementById('audit-list-toggle'), items, params.toString(), renderHumanTimeline
+        );
         renderAuditTable(items);
 
         if (currentTotal === 0) {
@@ -436,7 +440,7 @@
         }
         const startIdx = currentOffset + 1;
         const endIdx = currentOffset + items.length;
-        pageInfoEl.textContent = 'Hiển thị ' + startIdx + '–' + endIdx + ' / ' + currentTotal + ' bản ghi';
+        pageInfoEl.textContent = 'Bản ghi ' + startIdx + '–' + endIdx + ' / ' + currentTotal + ' bản ghi';
         prevBtn.disabled = currentOffset <= 0;
         nextBtn.disabled = currentOffset + PAGE_SIZE >= currentTotal;
         paginationBox.classList.toggle('hidden', currentTotal <= PAGE_SIZE && currentOffset === 0);

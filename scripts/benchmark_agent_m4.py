@@ -8,12 +8,10 @@ Cách chạy đo lại trên Windows 11:
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
 import json
+import logging
 import math
 import os
-from pathlib import Path
 import platform
 import socket
 import statistics
@@ -22,10 +20,14 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
+logger = logging.getLogger(__name__)
 SAMPLE_COUNT: int = 35
 M5_KILL_ITERATIONS: int = 10
 
@@ -331,7 +333,8 @@ if __name__ == "__main__":
                         )
                     )
                     sock.sendto(rep.pack(), addr)
-                except Exception:  # noqa: BLE001
+                except Exception:
+                    logger.debug("DNS reply failed", exc_info=True)
                     continue
 
         th = threading.Thread(target=_serve, daemon=True)
@@ -462,8 +465,8 @@ if __name__ == "__main__":
                                 duration_sec=1,
                                 timestamp=ts_now,
                             )
-                        except Exception:  # noqa: BLE001
-                            pass
+                        except Exception:
+                            logger.debug("IPC load failed", exc_info=True)
                         with lock:
                             ipc_cnt += 1
                         time.sleep(0.1)

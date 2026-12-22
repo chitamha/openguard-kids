@@ -22,6 +22,7 @@ from server.app.api.v1.auth import (
     authorize_child_read_or_403,
     get_current_actor,
 )
+from server.app.core.config import settings
 from server.app.db.base import utc_now
 from server.app.db.session import get_db
 from server.app.models.child import Child
@@ -75,8 +76,7 @@ _MULTIPART_PUBLIC_SUFFIXES: frozenset[str] = frozenset(
 def to_second_level_domain(raw_domain: str) -> str:
     """Rút gọn FQDN về tên miền cấp hai (hỗ trợ .edu.vn, .co.uk...)."""
     host = raw_domain.strip().lower()
-    if host.startswith("*."):
-        host = host[2:]
+    host = host.removeprefix("*.")
     host = host.rstrip(".")
     parts = [part for part in host.split(".") if part]
     if len(parts) <= 2:
@@ -155,9 +155,13 @@ def build_child_report(
     target_date: date | None = None,
     days: int | None = None,
     top_n: int = 10,
+    tz_offset_minutes: int = 0,
 ) -> ChildReportResponse:
-    """Tổng hợp báo cáo sử dụng ngày/tuần và Top N cho một hồ sơ trẻ."""
-    anchor = utc_now().date() if target_date is None else target_date
+    """Tổng hợp báo cáo sử dụng ngày/tuần và Top N theo múi giờ chính sách."""
+    tz_delta = timedelta(minutes=int(tz_offset_minutes))
+    anchor = (
+        (utc_now() + tz_delta).date() if target_date is None else target_date
+    )
     if days is not None:
         span_days = days
         resolved_period: ReportPeriod = "custom"
@@ -169,9 +173,13 @@ def build_child_report(
         resolved_period = "week"
 
     start_day = anchor - timedelta(days=span_days - 1)
-    start_dt = datetime(start_day.year, start_day.month, start_day.day)
-    end_dt_exclusive = datetime(anchor.year, anchor.month, anchor.day) + (
-        timedelta(days=1)
+    start_dt = (
+        datetime(start_day.year, start_day.month, start_day.day) - tz_delta
+    )
+    end_dt_exclusive = (
+        datetime(anchor.year, anchor.month, anchor.day)
+        + timedelta(days=1)
+        - tz_delta
     )
 
     events = (
@@ -213,7 +221,7 @@ def build_child_report(
     tamper_alert_total = 0
 
     for ev in events:
-        day_key = ev.timestamp.date().isoformat()
+        day_key = (ev.timestamp + tz_delta).date().isoformat()
         d_bucket = day_buckets[day_key]
         dur = max(0, int(ev.duration_sec))
         etype = ev.event_type
@@ -230,7 +238,8 @@ def build_child_report(
         elif etype in SECURITY_ALERT_EVENT_TYPES:
             tamper_alert_total += 1
 
-        if etype in APP_USAGE_EVENT_TYPES:
+        # App transitions without elapsed time belong only in the timeline.
+        if etype in APP_USAGE_EVENT_TYPES and dur > 0:
             bucket = app_buckets.setdefault(ev.subject, [0, 0, 0])
             bucket[0] += dur
             bucket[1] += 1
@@ -308,6 +317,9 @@ def get_child_report(
     target_date: Annotated[date | None, Query()] = None,
     days: Annotated[int | None, Query(ge=1, le=90)] = None,
     top_n: Annotated[int, Query(ge=1, le=50)] = 10,
+    tz_offset_minutes: Annotated[int, Query(ge=-720, le=840)] = (
+        settings.policy_offset_minutes
+    ),
 ) -> ChildReportResponse:
     """Trả về báo cáo thống kê theo ngày/tuần/tùy chọn (Top 10 app/domain)."""
     child = _resolve_authorized_child(db, child_id, actor)
@@ -318,6 +330,7 @@ def get_child_report(
         target_date=target_date,
         days=days,
         top_n=top_n,
+        tz_offset_minutes=tz_offset_minutes,
     )
 
 
@@ -330,11 +343,19 @@ def get_child_daily_report(
     db: Annotated[Session, Depends(get_db)],
     target_date: Annotated[date | None, Query()] = None,
     top_n: Annotated[int, Query(ge=1, le=50)] = 10,
+    tz_offset_minutes: Annotated[int, Query(ge=-720, le=840)] = (
+        settings.policy_offset_minutes
+    ),
 ) -> ChildReportResponse:
-    """Lối tắt trả về báo cáo hoạt động trong 1 ngày (UTC)."""
+    """Lối tắt trả về báo cáo hoạt động trong 1 ngày."""
     child = _resolve_authorized_child(db, child_id, actor)
     return build_child_report(
-        db, child, period="day", target_date=target_date, top_n=top_n
+        db,
+        child,
+        period="day",
+        target_date=target_date,
+        top_n=top_n,
+        tz_offset_minutes=tz_offset_minutes,
     )
 
 
@@ -347,9 +368,17 @@ def get_child_weekly_report(
     db: Annotated[Session, Depends(get_db)],
     target_date: Annotated[date | None, Query()] = None,
     top_n: Annotated[int, Query(ge=1, le=50)] = 10,
+    tz_offset_minutes: Annotated[int, Query(ge=-720, le=840)] = (
+        settings.policy_offset_minutes
+    ),
 ) -> ChildReportResponse:
-    """Lối tắt trả về báo cáo hoạt động 7 ngày gần nhất (UTC)."""
+    """Lối tắt trả về báo cáo hoạt động 7 ngày gần nhất."""
     child = _resolve_authorized_child(db, child_id, actor)
     return build_child_report(
-        db, child, period="week", target_date=target_date, top_n=top_n
+        db,
+        child,
+        period="week",
+        target_date=target_date,
+        top_n=top_n,
+        tz_offset_minutes=tz_offset_minutes,
     )

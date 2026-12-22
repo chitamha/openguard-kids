@@ -1,7 +1,8 @@
 {% extends "layouts/base.html" %}
+{% block head %}<link rel="stylesheet" href="/dashboard/static/css/family.css">{% endblock %}
 {% set active_nav = 'reports' %}
 
-{% block title %}Báo cáo &amp; Biểu đồ — OpenGuard Kids{% endblock %}
+{% block title %}Báo cáo &amp; Biểu đồ - OpenGuard Kids{% endblock %}
 
 {% block content %}
 <div class="dashboard-shell">
@@ -21,7 +22,7 @@
                     <button type="button" class="seg-btn active" data-days="" data-period="week">7 ngày</button>
                     <button type="button" class="seg-btn" data-days="30" data-period="week">30 ngày</button>
                 </div>
-                <input id="report-date-input" type="date" class="select-input date-input" aria-label="Ngày mốc UTC">
+                <input id="report-date-input" type="date" class="select-input date-input" aria-label="Ngày mốc theo múi giờ chính sách">
                 <button type="button" id="btn-refresh-report" class="btn btn-outline btn-sm">Làm mới</button>
                 <button type="button" id="btn-export-csv" class="btn btn-primary-soft btn-sm">Xuất CSV</button>
                 <button type="button" id="btn-export-pdf" class="btn btn-primary btn-sm">Xuất PDF</button>
@@ -40,8 +41,9 @@
         <!-- 4 KPI chính -->
         <section class="kpi-grid" aria-label="Chỉ số tổng quan">
             <article class="card kpi-card">
-                <span class="kpi-label">Tổng thời lượng</span>
+                <span id="kpi-total-label" class="kpi-label">Tổng thời lượng</span>
                 <strong id="kpi-total-minutes" class="kpi-value">0 phút</strong>
+                <small id="kpi-today" class="hidden"></small>
                 <small id="kpi-limit-meta" class="muted">Hạn mức: --</small>
             </article>
             <article class="card kpi-card">
@@ -63,15 +65,20 @@
 
         <!-- Lưới biểu đồ Chart.js responsive -->
         <section class="charts-grid">
-            <article class="card chart-card">
-                <div class="card-header">
-                    <div>
-                        <h3>Thời lượng sử dụng &amp; Lượt chặn theo ngày</h3>
-                        <small class="muted">Đường nét đứt thể hiện hạn mức ngày thường (UTC).</small>
-                    </div>
+            <article class="card chart-card daily-report">
+                <h3>Hoạt động theo ngày</h3>
+                <div class="daily-chart-labels">
+                    <strong>Thời lượng sử dụng (phút)</strong>
+                    <span class="daily-limit-key">Hạn mức hiện tại</span>
                 </div>
-                <div class="chart-stage chart-stage-tall">
-                    <canvas id="chart-daily-usage" aria-label="Biểu đồ thời lượng theo ngày"></canvas>
+                <div class="chart-stage">
+                    <canvas id="chart-daily-usage" role="img" aria-label="Số phút sử dụng và hạn mức hiện tại theo ngày"></canvas>
+                </div>
+                <div class="daily-chart-labels">
+                    <strong>Lượt chặn</strong>
+                </div>
+                <div class="chart-stage">
+                    <canvas id="chart-daily-blocks" role="img" aria-label="Số lượt chặn trang web và ứng dụng theo ngày"></canvas>
                 </div>
             </article>
 
@@ -206,9 +213,12 @@
     let currentDays = '';
     let reportReqSeq = 0;
 
+    const localIsoDate = window.OGKCommon.policyDay;
+
     function buildQueryString() {
         const params = new URLSearchParams();
         params.set('period', currentPeriod);
+        params.set('tz_offset_minutes', String(window.OGKCommon.policyOffset));
         if (currentDays) {
             params.set('days', currentDays);
         }
@@ -298,7 +308,21 @@
             if (seq !== reportReqSeq || String(childSelect.value) !== String(childId)) {
                 return;
             }
-            document.getElementById('kpi-total-minutes').textContent = formatShortDuration(report.total_active_minutes);
+            const today = localIsoDate();
+            const isToday = report.days === 1 && report.end_date === today;
+            document.getElementById('kpi-total-label').textContent = report.days === 1
+                ? (isToday ? 'Đã dùng hôm nay' : 'Đã dùng ngày ' + report.end_date)
+                : 'Tổng thời lượng ' + report.days + ' ngày';
+            const total = document.getElementById('kpi-total-minutes');
+            total.textContent = formatShortDuration(report.total_active_seconds / 60);
+            total.title = 'Tổng đã đồng bộ trên tất cả thiết bị của hồ sơ: '
+                + report.total_active_seconds.toLocaleString('vi-VN') + ' giây';
+            const todayPoint = report.daily_usage.find(point => point.date === today);
+            const todayEl = document.getElementById('kpi-today');
+            todayEl.classList.toggle('hidden', !todayPoint || isToday);
+            todayEl.textContent = todayPoint && !isToday
+                ? 'Hôm nay đã đồng bộ: ' + formatShortDuration(todayPoint.active_seconds / 60)
+                : '';
             document.getElementById('kpi-avg-minutes').textContent = formatShortDuration(report.avg_daily_active_minutes);
             document.getElementById('kpi-total-blocked').textContent = String(report.total_blocked);
             document.getElementById('kpi-blocked-split').textContent =
@@ -311,6 +335,7 @@
 
             window.OpenGuardCharts.renderAll(report, {
                 dailyCanvas: document.getElementById('chart-daily-usage'),
+                dailyBlocksCanvas: document.getElementById('chart-daily-blocks'),
                 topAppsCanvas: document.getElementById('chart-top-apps'),
                 topDomainsCanvas: document.getElementById('chart-top-domains'),
                 blockedCanvas: document.getElementById('chart-blocked-breakdown')
@@ -355,6 +380,9 @@
     }
 
     async function bootstrap() {
+        if (!dateInput.value) {
+            dateInput.value = localIsoDate();
+        }
         const meRes = await apiFetch('/api/v1/auth/me');
         if (!meRes.ok) {
             return;
@@ -412,6 +440,9 @@
     });
     dateInput.addEventListener('change', loadReport);
     document.getElementById('btn-refresh-report').addEventListener('click', loadReport);
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && !workspace.classList.contains('hidden')) loadReport();
+    });
     document.getElementById('btn-export-csv').addEventListener('click', () => downloadExport('csv'));
     document.getElementById('btn-export-pdf').addEventListener('click', () => downloadExport('pdf'));
 
