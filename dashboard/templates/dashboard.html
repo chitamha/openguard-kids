@@ -35,6 +35,7 @@
                     <button type="button" id="btn-grant-15" class="btn btn-primary-soft btn-pill">+15 phút</button>
                     <button type="button" id="btn-unlock" class="btn btn-soft-safe btn-pill">Mở khóa</button>
                     <button type="button" id="btn-lock-now" class="btn btn-danger-soft btn-pill">Khóa ngay</button>
+                    <button type="button" id="btn-parent-break" class="btn btn-outline btn-sm btn-pill" title="Tạm dừng toàn bộ kiểm soát trong 2 giờ">Tạm nghỉ 2 giờ</button>
                     <button type="button" id="btn-sync-policy" class="btn btn-outline btn-sm btn-pill">Đồng bộ</button>
                     <button type="button" id="btn-toggle-reason" class="btn btn-outline btn-xs btn-pill" title="Đổi lý do hiển thị cho bé">✎ Lý do</button>
                 </div>
@@ -56,6 +57,11 @@
 
         <div id="reason-inline-row" class="reason-inline-row hidden">
             <input id="command-reason" type="text" maxlength="160" value="Đã đến giờ nghỉ ngơi theo lịch của phụ huynh" aria-label="Lý do hiển thị cho trẻ" placeholder="Lý do hiển thị cho bé khi khóa/mở...">
+        </div>
+
+        <div id="parent-break-banner" class="parent-break-banner hidden" role="status" aria-live="polite">
+            <span id="parent-break-text">Đang ở chế độ tạm nghỉ của phụ huynh — toàn bộ kiểm soát đang tạm dừng.</span>
+            <button type="button" id="btn-resume-controls" class="btn btn-soft-safe btn-xs btn-pill">Bật lại kiểm soát</button>
         </div>
     </section>
 
@@ -149,6 +155,26 @@
                 </article>
 
                 </section>
+            <section id="assign-task-card" class="card assign-task-card" aria-labelledby="assign-task-heading">
+                <div class="card-header assign-task-head">
+                    <div class="assign-task-title-wrap">
+                        <span class="assign-task-eyebrow">Thưởng giờ tích cực</span>
+                        <h3 id="assign-task-heading">Giao nhiệm vụ thưởng giờ</h3>
+                        <small class="muted">Khi phụ huynh giao việc, máy của bé sẽ bật thông báo kèm nút “Đã hoàn thành”.</small>
+                    </div>
+                    <span id="tasks-pending-pill" class="pill pill-primary tabular-nums">0 chờ duyệt</span>
+                </div>
+                <form id="assign-task-form" class="assign-task-form">
+                    <input id="task-title-input" type="text" required maxlength="150" placeholder="Tên nhiệm vụ (vd: Làm xong bài tập Toán)" aria-label="Tên nhiệm vụ">
+                    <input id="task-desc-input" type="text" maxlength="300" placeholder="Mô tả ngắn (tùy chọn)" aria-label="Mô tả ngắn nhiệm vụ">
+                    <label class="reward-input-wrap" for="task-reward-input" title="Số phút thưởng">
+                        <input id="task-reward-input" type="number" min="1" max="180" value="15" aria-label="Số phút thưởng">
+                        <span class="reward-input-unit">phút</span>
+                    </label>
+                    <button type="submit" id="btn-assign-task" class="btn btn-primary btn-sm btn-pill">Giao nhiệm vụ</button>
+                </form>
+                <div id="reward-tasks-list" class="stack-col assign-task-list"></div>
+            </section>
             <details class="card compact-disclosure">
                 <summary>Xem thêm biểu đồ và trang web</summary>
                 <section class="analytics-grid-3">
@@ -295,8 +321,8 @@
                 </div>
                 </div>
 
-                <div id="matrix-ghost-preview-banner" class="matrix-ghost-banner hidden" aria-live="polite">
-                    <span id="matrix-ghost-preview-text"></span>
+                <div id="matrix-ghost-preview-banner" class="matrix-ghost-banner" aria-live="polite">
+                    <span id="matrix-ghost-preview-text">Rê chuột vào các mẫu lịch để xem trước thay đổi (không làm nhảy bố cục).</span>
                     <span class="ghost-legend-pair">
                         <span><i class="ghost-swatch-allow" aria-hidden="true"></i>Sắp mở thêm</span>
                         <span><i class="ghost-swatch-block" aria-hidden="true"></i>Sắp khóa lại</span>
@@ -324,6 +350,16 @@
                     <div class="form-group mt-1" style="margin-bottom: 0;">
                         <textarea id="blocked-hashes-input" rows="2" placeholder="Mỗi dòng 1 mã hex 64 ký tự (tùy chọn)"></textarea>
                     </div>
+                </details>
+
+                <details class="compact-disclosure">
+                    <summary>Ngân sách theo nhóm ứng dụng</summary>
+                    <p class="small-text muted">Hai bộ đếm độc lập: ví dụ Học tập không giới hạn, Trò chơi 45 phút/ngày.</p>
+                    <div class="inline-form" style="margin-top: 0.35rem;">
+                        <button type="button" id="btn-preset-group-budgets" class="btn btn-primary-soft btn-xs btn-pill">Mẫu: Học tập không giới hạn · Trò chơi 45p</button>
+                        <button type="button" id="btn-add-group-budget" class="btn btn-outline btn-xs btn-pill">+ Thêm nhóm</button>
+                    </div>
+                    <div id="group-budgets-list" class="stack-col mt-1"></div>
                 </details>
             </section>
 
@@ -361,6 +397,32 @@
                         <input id="cv-account-email" type="email" maxlength="255" placeholder="Email của bé (vd: be@openguard.vn)" required>
                         <input id="cv-account-password" type="password" minlength="10" maxlength="128" placeholder="Mật khẩu (≥ 10 ký tự)" required>
                         <button type="submit" id="btn-save-cv-account" class="btn btn-primary btn-sm">Lưu tài khoản bé</button>
+                    </form>
+                </details>
+
+                <details class="card compact-disclosure">
+                    <summary>Xác thực 2 bước (TOTP)</summary>
+                    <div class="card-header" style="padding: 0; margin-bottom: 0.5rem;">
+                        <span class="small-text muted">Bảo vệ tài khoản phụ huynh bằng mã 6 chữ số (Google/Microsoft Authenticator).</span>
+                        <span id="totp-status-pill" class="pill pill-neutral">Đang tắt</span>
+                    </div>
+                    <div id="totp-setup-actions" class="inline-form" style="margin-top: 0.25rem;">
+                        <button type="button" id="btn-totp-setup" class="btn btn-primary-soft btn-sm btn-pill">Khởi tạo TOTP</button>
+                    </div>
+                    <div id="totp-setup-box" class="totp-setup-box hidden">
+                        <div class="small-text"><strong>Khóa bí mật (Base32):</strong></div>
+                        <code id="totp-secret-display" class="totp-secret-code"></code>
+                        <div class="small-text muted">URI otpauth (nhập vào ứng dụng xác thực):</div>
+                        <code id="totp-uri-display" class="totp-secret-code"></code>
+                        <form id="totp-enable-form" class="inline-form mt-1">
+                            <input id="totp-enable-code" type="text" inputmode="numeric" maxlength="6" required placeholder="Nhập mã 6 số để kích hoạt">
+                            <button type="submit" class="btn btn-primary btn-sm btn-pill">Bật TOTP</button>
+                        </form>
+                    </div>
+                    <form id="totp-disable-form" class="inline-form hidden mt-1">
+                        <input id="totp-disable-password" type="password" required placeholder="Mật khẩu hiện tại">
+                        <input id="totp-disable-code" type="text" inputmode="numeric" maxlength="6" required placeholder="Mã TOTP 6 số">
+                        <button type="submit" class="btn btn-danger-soft btn-sm btn-pill">Tắt TOTP</button>
                     </form>
                 </details>
 
@@ -434,6 +496,8 @@
 
     let currentChildId = null;
     let currentPolicy = null;
+    let currentGroupBudgets = [];
+    let currentTasks = [];
     let currentRangeDays = 7;
     let showAllApps = false;
     let showAllDomains = false;
@@ -525,6 +589,12 @@
             parts.push('danh sách mã SHA-256 (' + oldHashes.length + ' → ' + newHashes.length + ' mục)');
         }
 
+        const oldBudgetsJson = JSON.stringify(currentPolicy.app_group_budgets || []);
+        const newBudgetsJson = JSON.stringify(collectGroupBudgetsFromUi());
+        if (oldBudgetsJson !== newBudgetsJson) {
+            parts.push('ngân sách theo nhóm ứng dụng');
+        }
+
         const hasDiff = parts.length > 0;
         let summary = '';
         if (hasDiff) {
@@ -613,8 +683,8 @@
                     return;
                 }
                 if (!summary) {
-                    ghostBanner.classList.add('hidden');
-                    ghostText.textContent = '';
+                    ghostBanner.classList.remove('is-active');
+                    ghostText.textContent = 'Rê chuột vào các mẫu lịch để xem trước thay đổi (không làm nhảy bố cục).';
                     return;
                 }
                 const label = PRESET_LABELS[summary.presetName] || summary.presetName;
@@ -630,7 +700,7 @@
                     }
                     ghostText.textContent = 'Xem trước "' + label + '": Sẽ ' + segs.join(' và ') + ' → Tổng ' + summary.targetAllowedHours.toFixed(1) + ' giờ/tuần (nhấn để áp dụng).';
                 }
-                ghostBanner.classList.remove('hidden');
+                ghostBanner.classList.add('is-active');
             }
         });
         updateMatrixStats();
@@ -702,9 +772,14 @@
                             ? 'Máy đang ngoại tuyến. Lệnh đang chờ đồng bộ.'
                             : data.action + ' · ' + data.status + ' (' + data.dispatch_latency_ms + 'ms)';
                     if (currentChildId) {
-                        const auditRes = await apiFetch('/api/v1/policy/' + currentChildId + '/audit-logs');
+                        const tasks = [apiFetch('/api/v1/policy/' + currentChildId + '/audit-logs')];
+                        const needReport = data.action === 'GRANT_TIME' || data.action === 'EXTEND_TIME';
+                        const [auditRes] = await Promise.all(tasks);
                         if (auditRes.ok) {
                             renderAuditLogs(await auditRes.json());
+                        }
+                        if (needReport) {
+                            await loadOverviewAnalytics();
                         }
                     }
                 },
@@ -724,6 +799,7 @@
                         result[ack.status] || 'Đã nhận phản hồi từ thiết bị.';
                     document.getElementById('command-latency-metric').textContent =
                         '· Độ trễ: ' + ack.execution_latency_ms + 'ms';
+                    loadOverviewAnalytics();
                 },
                 onChildRequestCreated: (msg) => {
                     const who = msg.child_name || ('Trẻ #' + msg.child_id);
@@ -734,6 +810,23 @@
                 onChildRequestResponse: () => {
                     loadPendingRequestsBanner();
                     updateNavbarPendingBadge(currentChildId);
+                    loadOverviewAnalytics();
+                },
+                onTaskAssigned: () => {
+                    loadRewardTasks();
+                },
+                onTaskCompleted: (msg) => {
+                    showToast('Bé đã hoàn thành nhiệm vụ: ' + (msg.title || ''), 'info');
+                    loadRewardTasks();
+                },
+                onTaskResolved: () => {
+                    loadRewardTasks();
+                    loadOverviewAnalytics();
+                },
+                onParentBreakUpdated: (msg) => {
+                    if (msg && Number(msg.child_id) === Number(currentChildId)) {
+                        renderParentBreakBanner(msg.active ? msg.parent_break_until : null);
+                    }
                 },
                 onAuthExpired: () => {
                     sessionStorage.removeItem(TOKEN_KEY);
@@ -835,6 +928,262 @@
         await loadChildWorkspace(currentChildId);
     }
 
+    function renderParentBreakBanner(breakUntilRaw) {
+        const banner = document.getElementById('parent-break-banner');
+        const textEl = document.getElementById('parent-break-text');
+        if (!banner || !textEl) return;
+        if (!breakUntilRaw) {
+            banner.classList.add('hidden');
+            return;
+        }
+        const iso = String(breakUntilRaw).endsWith('Z') ? String(breakUntilRaw) : String(breakUntilRaw) + 'Z';
+        const untilDate = new Date(iso);
+        if (Number.isNaN(untilDate.getTime()) || untilDate.getTime() <= Date.now()) {
+            banner.classList.add('hidden');
+            return;
+        }
+        textEl.textContent = 'Chế độ tạm nghỉ đang bật — toàn bộ kiểm soát tạm dừng đến ' +
+            window.OGKCommon.policyClock(untilDate).toISOString().slice(11, 16) + ' (giờ chính sách).';
+        banner.classList.remove('hidden');
+    }
+
+    function collectGroupBudgetsFromUi() {
+        const listEl = document.getElementById('group-budgets-list');
+        if (!listEl) return [];
+        const rows = [];
+        listEl.querySelectorAll('.group-budget-row').forEach((row) => {
+            const gName = row.querySelector('.gb-name').value.trim().toLowerCase().replace(/\s+/g, '_');
+            const label = row.querySelector('.gb-label').value.trim();
+            const unlimited = row.querySelector('.gb-unlimited').checked;
+            const limitRaw = row.querySelector('.gb-limit').value;
+            const appsRaw = row.querySelector('.gb-apps').value;
+            if (!gName) return;
+            const apps = appsRaw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+            rows.push({
+                group_name: gName,
+                label: label || gName,
+                daily_limit_minutes: unlimited ? null : Math.max(0, Number(limitRaw || 0)),
+                apps
+            });
+        });
+        return rows;
+    }
+
+    function renderGroupBudgets(budgets) {
+        currentGroupBudgets = Array.isArray(budgets) ? budgets.map((b) => Object.assign({}, b)) : [];
+        const listEl = document.getElementById('group-budgets-list');
+        if (!listEl) return;
+        listEl.textContent = '';
+        if (!currentGroupBudgets.length) {
+            const p = document.createElement('p');
+            p.className = 'muted small-text';
+            p.textContent = 'Chưa cấu hình nhóm ngân sách riêng.';
+            listEl.appendChild(p);
+            return;
+        }
+        currentGroupBudgets.forEach((grp, idx) => {
+            const row = document.createElement('div');
+            row.className = 'group-budget-row';
+
+            const nameInput = document.createElement('input');
+            nameInput.type = 'text';
+            nameInput.className = 'gb-name';
+            nameInput.placeholder = 'Mã nhóm (vd: games)';
+            nameInput.value = grp.group_name || '';
+
+            const labelInput = document.createElement('input');
+            labelInput.type = 'text';
+            labelInput.className = 'gb-label';
+            labelInput.placeholder = 'Tên hiển thị (vd: Trò chơi)';
+            labelInput.value = grp.label || '';
+
+            const limitInput = document.createElement('input');
+            limitInput.type = 'number';
+            limitInput.className = 'gb-limit';
+            limitInput.min = '0';
+            limitInput.max = '1440';
+            limitInput.placeholder = 'Phút';
+            const isUnlimited = grp.daily_limit_minutes === null || grp.daily_limit_minutes === undefined;
+            limitInput.value = isUnlimited ? '' : String(grp.daily_limit_minutes);
+            limitInput.disabled = isUnlimited;
+
+            const unlimLbl = document.createElement('label');
+            unlimLbl.className = 'checkbox-label small-text';
+            const unlimCb = document.createElement('input');
+            unlimCb.type = 'checkbox';
+            unlimCb.className = 'gb-unlimited';
+            unlimCb.checked = isUnlimited;
+            unlimCb.addEventListener('change', () => {
+                limitInput.disabled = unlimCb.checked;
+                evaluatePolicyDiff();
+            });
+            const unlimSpan = document.createElement('span');
+            unlimSpan.textContent = 'Không GH';
+            unlimLbl.append(unlimCb, unlimSpan);
+
+            const appsInput = document.createElement('input');
+            appsInput.type = 'text';
+            appsInput.className = 'gb-apps';
+            appsInput.placeholder = 'Ứng dụng (vd: roblox.exe, game.exe)';
+            appsInput.value = Array.isArray(grp.apps) ? grp.apps.join(', ') : '';
+
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'btn btn-danger-soft btn-xs';
+            delBtn.textContent = 'Xóa';
+            delBtn.addEventListener('click', () => {
+                const updated = collectGroupBudgetsFromUi();
+                updated.splice(idx, 1);
+                renderGroupBudgets(updated);
+                evaluatePolicyDiff();
+            });
+
+            [nameInput, labelInput, limitInput, appsInput].forEach((inp) => {
+                inp.addEventListener('input', evaluatePolicyDiff);
+            });
+            row.append(nameInput, labelInput, limitInput, unlimLbl, appsInput, delBtn);
+            listEl.appendChild(row);
+        });
+    }
+
+    function renderRewardTasks(tasks) {
+        currentTasks = Array.isArray(tasks) ? tasks : [];
+        const listEl = document.getElementById('reward-tasks-list');
+        const pillEl = document.getElementById('tasks-pending-pill');
+        if (!listEl) return;
+        listEl.textContent = '';
+        const pendingCount = currentTasks.filter((t) => t.status === 'completed_pending').length;
+        if (pillEl) {
+            pillEl.textContent = pendingCount + ' chờ duyệt';
+        }
+        if (!currentTasks.length) {
+            const p = document.createElement('p');
+            p.className = 'muted small-text';
+            p.textContent = 'Chưa có nhiệm vụ nào. Giao một nhiệm vụ để thưởng thêm giờ cho bé!';
+            listEl.appendChild(p);
+            return;
+        }
+        currentTasks.forEach((task) => {
+            const item = document.createElement('div');
+            item.className = 'reward-task-item';
+
+            const info = document.createElement('div');
+            const title = document.createElement('strong');
+            title.textContent = task.title + ' (+' + (task.reward_minutes || 15) + ' phút)';
+            info.appendChild(title);
+            const meta = document.createElement('div');
+            meta.className = 'small-text muted';
+            const statusLabels = {
+                assigned: 'Đã giao — chờ bé thực hiện',
+                completed_pending: 'Bé đã báo hoàn thành — chờ xác nhận',
+                approved: 'Đã đồng ý (+' + (task.granted_minutes || task.reward_minutes || 15) + 'p)',
+                rejected: 'Đã từ chối'
+            };
+            meta.textContent = (task.description ? task.description + ' • ' : '') +
+                (statusLabels[task.status] || task.status);
+            info.appendChild(meta);
+            item.appendChild(info);
+
+            const actions = document.createElement('div');
+            actions.className = 'reward-task-actions';
+            if (task.status === 'completed_pending') {
+                const minsInput = document.createElement('input');
+                minsInput.type = 'number';
+                minsInput.min = '1';
+                minsInput.max = '180';
+                minsInput.value = String(task.reward_minutes || 15);
+                minsInput.style.width = '70px';
+                minsInput.ariaLabel = 'Phút thưởng';
+
+                const approveBtn = document.createElement('button');
+                approveBtn.type = 'button';
+                approveBtn.className = 'btn btn-soft-safe btn-xs btn-pill';
+                approveBtn.textContent = 'Đồng ý';
+                approveBtn.addEventListener('click', () => resolveTask(task.id, 'approved', Number(minsInput.value || 15), approveBtn, rejectBtn));
+
+                const rejectBtn = document.createElement('button');
+                rejectBtn.type = 'button';
+                rejectBtn.className = 'btn btn-danger-soft btn-xs btn-pill';
+                rejectBtn.textContent = 'Từ chối';
+                rejectBtn.addEventListener('click', () => resolveTask(task.id, 'rejected', null, approveBtn, rejectBtn));
+
+                actions.append(minsInput, approveBtn, rejectBtn);
+            } else {
+                const badge = document.createElement('span');
+                badge.className = 'pill ' + (task.status === 'approved' ? 'pill-safe' : (task.status === 'rejected' ? 'pill-danger' : 'pill-info'));
+                badge.textContent = task.status === 'approved' ? 'Đã thưởng' : (task.status === 'rejected' ? 'Từ chối' : 'Đã giao');
+                actions.appendChild(badge);
+                const delBtn = document.createElement('button');
+                delBtn.type = 'button';
+                delBtn.className = 'btn btn-outline btn-xs';
+                delBtn.textContent = 'Xóa';
+                delBtn.addEventListener('click', () => deleteTask(task.id));
+                actions.appendChild(delBtn);
+            }
+            item.appendChild(actions);
+            listEl.appendChild(item);
+        });
+    }
+
+    async function loadRewardTasks() {
+        if (!currentChildId) return;
+        const res = await apiFetch('/api/v1/tasks?child_id=' + encodeURIComponent(currentChildId) + '&limit=30');
+        if (res.ok) {
+            renderRewardTasks(await res.json());
+        }
+    }
+
+    async function resolveTask(taskId, decision, rewardMinutes, btnA, btnB) {
+        btnA.disabled = true;
+        btnB.disabled = true;
+        const body = { decision };
+        if (decision === 'approved') {
+            body.reward_minutes = rewardMinutes || 15;
+        }
+        const res = await apiFetch('/api/v1/tasks/' + encodeURIComponent(taskId) + '/resolve', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        });
+        if (!res.ok) {
+            showToast(await extractErrorMessage(res, 'Không thể xử lý nhiệm vụ'), 'error');
+            btnA.disabled = false;
+            btnB.disabled = false;
+            return;
+        }
+        showToast(decision === 'approved' ? 'Đã đồng ý và thưởng +' + body.reward_minutes + ' phút!' : 'Đã từ chối nhiệm vụ.', 'success');
+        await Promise.all([loadRewardTasks(), loadOverviewAnalytics()]);
+    }
+
+    async function deleteTask(taskId) {
+        const res = await apiFetch('/api/v1/tasks/' + encodeURIComponent(taskId), { method: 'DELETE' });
+        if (!res.ok) {
+            showToast(await extractErrorMessage(res, 'Không thể xóa nhiệm vụ'), 'error');
+            return;
+        }
+        await loadRewardTasks();
+    }
+
+    function renderTotpUi(enabled) {
+        const pill = document.getElementById('totp-status-pill');
+        const setupActions = document.getElementById('totp-setup-actions');
+        const setupBox = document.getElementById('totp-setup-box');
+        const disableForm = document.getElementById('totp-disable-form');
+        if (!pill) return;
+        if (enabled) {
+            pill.className = 'pill pill-safe';
+            pill.textContent = 'Đang bật';
+            setupActions.classList.add('hidden');
+            setupBox.classList.add('hidden');
+            disableForm.classList.remove('hidden');
+        } else {
+            pill.className = 'pill pill-neutral';
+            pill.textContent = 'Đang tắt';
+            setupActions.classList.remove('hidden');
+            disableForm.classList.add('hidden');
+        }
+    }
+
     function renderPolicy(policy) {
         currentPolicy = policy;
         document.getElementById('daily-limit-input').value = policy.daily_limit_minutes;
@@ -843,6 +1192,8 @@
         document.getElementById('blocked-hashes-input').value =
             (policy.blocked_app_hashes || []).join('\n');
         document.getElementById('policy-meta-info').textContent = 'v' + policy.policy_version;
+        renderGroupBudgets(policy.app_group_budgets || []);
+        renderParentBreakBanner(policy.parent_break_until || null);
         if (matrixEditor && policy.schedule_matrix) {
             document.getElementById('undo-hours').disabled = true;
             matrixEditor.setBitstring(policy.schedule_matrix);
@@ -1017,7 +1368,11 @@
             return;
         }
         showToast(decision === 'approved' ? 'Đã duyệt!' : 'Đã từ chối.', 'success');
-        await Promise.all([loadPendingRequestsBanner(), updateNavbarPendingBadge(currentChildId)]);
+        await Promise.all([
+            loadPendingRequestsBanner(),
+            updateNavbarPendingBadge(currentChildId),
+            loadOverviewAnalytics()
+        ]);
     }
 
     function renderMiniDayStrip(miniReport) {
@@ -1368,9 +1723,15 @@
             return;
         }
         const dayOfWeek = new Date(report.end_date + 'T00:00:00Z').getUTCDay();
-        const limit = (dayOfWeek === 0 || dayOfWeek === 6)
+        const baseLimit = (dayOfWeek === 0 || dayOfWeek === 6)
             ? Number(report.weekend_limit_minutes || 180)
             : Number(report.daily_limit_minutes || 120);
+        const bonusMin = Number(report.bonus_minutes || 0);
+        const limit = Number(
+            report.effective_daily_limit_minutes !== undefined && report.effective_daily_limit_minutes >= baseLimit
+                ? report.effective_daily_limit_minutes
+                : baseLimit + bonusMin
+        );
         const used = Number(currentRangeDays === 1 ? report.total_active_minutes : report.avg_daily_active_minutes) || 0;
         const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
 
@@ -1379,8 +1740,9 @@
         const hdr = document.createElement('div');
         hdr.className = 'child-quota-header';
         const txt = document.createElement('span');
+        const bonusNote = bonusMin > 0 ? ' (thưởng +' + bonusMin + 'p)' : '';
         txt.textContent = currentRangeDays === 1
-            ? report.child_name + ' · ' + formatShortDuration(used) + ' / ' + formatShortDuration(limit)
+            ? report.child_name + ' · ' + formatShortDuration(used) + ' / ' + formatShortDuration(limit) + bonusNote
             : report.child_name + ' · Trung bình ' + formatShortDuration(used) + ' mỗi ngày';
         const ss = document.createElement('span');
         ss.className = 'pill pill-safe';
@@ -1411,12 +1773,23 @@
 
         const dayOfWeek = new Date((dateInput.value || todayPolicyDate()) + 'T00:00:00Z').getUTCDay();
         const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
-        const limitMin = isWeekend ? (report.weekend_limit_minutes || 180) : (report.daily_limit_minutes || 120);
+        const baseLimitMin = isWeekend ? (report.weekend_limit_minutes || 180) : (report.daily_limit_minutes || 120);
+        const bonusMin = Number(report.bonus_minutes || 0);
+        const limitMin = Number(
+            report.effective_daily_limit_minutes !== undefined && report.effective_daily_limit_minutes >= baseLimitMin
+                ? report.effective_daily_limit_minutes
+                : baseLimitMin + bonusMin
+        );
         const usedMinutes = Number(report.total_active_minutes || 0);
         document.getElementById('usage-period').textContent = currentRangeDays === 1
             ? 'Đã dùng trong ngày' : 'Tổng ' + currentRangeDays + ' ngày';
         document.getElementById('overview-usage-text').textContent = formatShortDuration(usedMinutes)
-            + (currentRangeDays === 1 ? ' · Còn ' + formatShortDuration(Math.max(0, limitMin - usedMinutes)) : '');
+            + (currentRangeDays === 1
+                ? ' · Còn ' + formatShortDuration(Math.max(0, limitMin - usedMinutes)) + (bonusMin > 0 ? ' (+' + bonusMin + 'p)' : '')
+                : '');
+        if (report.parent_break_until !== undefined) {
+            renderParentBreakBanner(report.parent_break_until);
+        }
 
         const trendTitle = document.getElementById('card-trend-title');
         const rangePill = document.getElementById('trend-range-pill');
@@ -1625,6 +1998,7 @@
         await Promise.all([
             loadOverviewAnalytics(),
             loadPendingRequestsBanner(),
+            loadRewardTasks(),
             updateNavbarPendingBadge(currentChildId)
         ]);
     }
@@ -1924,6 +2298,120 @@
                 wsClient.syncPolicy(devId);
             }
         });
+        document.getElementById('btn-parent-break').addEventListener('click', async () => {
+            if (!currentChildId) return;
+            if (!window.confirm('Bật chế độ tạm nghỉ 2 giờ? Toàn bộ kiểm soát sẽ tạm dừng và có ghi nhật ký kiểm toán.')) {
+                return;
+            }
+            const res = await apiFetch('/api/v1/policy/' + encodeURIComponent(currentChildId) + '/parent-break', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ duration_minutes: 120, reason: 'Chế độ tạm nghỉ của phụ huynh' })
+            });
+            if (!res.ok) {
+                showToast(await extractErrorMessage(res, 'Không thể bật chế độ tạm nghỉ.'), 'error');
+                return;
+            }
+            const data = await res.json();
+            renderParentBreakBanner(data.parent_break_until);
+            showToast('Đã bật chế độ tạm nghỉ 2 giờ.', 'success');
+        });
+        document.getElementById('btn-resume-controls').addEventListener('click', async () => {
+            if (!currentChildId) return;
+            const res = await apiFetch('/api/v1/policy/' + encodeURIComponent(currentChildId) + '/parent-break', {
+                method: 'DELETE'
+            });
+            if (!res.ok) {
+                showToast(await extractErrorMessage(res, 'Không thể bật lại kiểm soát.'), 'error');
+                return;
+            }
+            renderParentBreakBanner(null);
+            showToast('Đã bật lại toàn bộ kiểm soát.', 'success');
+        });
+        document.getElementById('assign-task-form').addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            if (!currentChildId) return;
+            const title = document.getElementById('task-title-input').value.trim();
+            const desc = document.getElementById('task-desc-input').value.trim();
+            const reward = Number(document.getElementById('task-reward-input').value || 15);
+            const res = await apiFetch('/api/v1/tasks', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    child_id: currentChildId,
+                    title,
+                    description: desc,
+                    reward_minutes: reward
+                })
+            });
+            if (!res.ok) {
+                showToast(await extractErrorMessage(res, 'Không thể giao nhiệm vụ.'), 'error');
+                return;
+            }
+            document.getElementById('task-title-input').value = '';
+            document.getElementById('task-desc-input').value = '';
+            document.getElementById('task-reward-input').value = '15';
+            showToast('Đã giao nhiệm vụ thưởng +' + reward + ' phút cho bé!', 'success');
+            await loadRewardTasks();
+        });
+        document.getElementById('btn-preset-group-budgets').addEventListener('click', () => {
+            renderGroupBudgets([
+                { group_name: 'study', label: 'Học tập', daily_limit_minutes: null, apps: ['winword.exe', 'scratch.exe', 'code.exe'] },
+                { group_name: 'games', label: 'Trò chơi', daily_limit_minutes: 45, apps: ['robloxplayerbeta.exe', 'minecraft.exe', 'steam.exe'] }
+            ]);
+            evaluatePolicyDiff();
+        });
+        document.getElementById('btn-add-group-budget').addEventListener('click', () => {
+            const cur = collectGroupBudgetsFromUi();
+            cur.push({ group_name: 'group_' + (cur.length + 1), label: 'Nhóm mới', daily_limit_minutes: 45, apps: [] });
+            renderGroupBudgets(cur);
+            evaluatePolicyDiff();
+        });
+        document.getElementById('btn-totp-setup').addEventListener('click', async () => {
+            const res = await apiFetch('/api/v1/auth/totp/setup', { method: 'POST' });
+            if (!res.ok) {
+                showToast(await extractErrorMessage(res, 'Không thể khởi tạo TOTP.'), 'error');
+                return;
+            }
+            const data = await res.json();
+            document.getElementById('totp-secret-display').textContent = data.secret;
+            document.getElementById('totp-uri-display').textContent = data.otpauth_uri;
+            document.getElementById('totp-setup-box').classList.remove('hidden');
+        });
+        document.getElementById('totp-enable-form').addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const code = document.getElementById('totp-enable-code').value.trim();
+            const res = await apiFetch('/api/v1/auth/totp/enable', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ totp_code: code })
+            });
+            if (!res.ok) {
+                showToast(await extractErrorMessage(res, 'Mã TOTP chưa đúng.'), 'error');
+                return;
+            }
+            document.getElementById('totp-enable-code').value = '';
+            renderTotpUi(true);
+            showToast('Đã bật xác thực 2 bước (TOTP).', 'success');
+        });
+        document.getElementById('totp-disable-form').addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const password = document.getElementById('totp-disable-password').value;
+            const totpCode = document.getElementById('totp-disable-code').value.trim();
+            const res = await apiFetch('/api/v1/auth/totp/disable', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ password, totp_code: totpCode })
+            });
+            if (!res.ok) {
+                showToast(await extractErrorMessage(res, 'Không thể tắt TOTP.'), 'error');
+                return;
+            }
+            document.getElementById('totp-disable-password').value = '';
+            document.getElementById('totp-disable-code').value = '';
+            renderTotpUi(false);
+            showToast('Đã tắt xác thực 2 bước (TOTP).', 'success');
+        });
 
         async function saveCurrentPolicy() {
             if (!currentChildId || !currentPolicy || !matrixEditor) {
@@ -1945,6 +2433,7 @@
                 weekend_limit_minutes: Number(document.getElementById('weekend-limit-input').value),
                 schedule_matrix: matrixEditor.getBitstring(),
                 blocked_app_hashes: rawHashes,
+                app_group_budgets: collectGroupBudgetsFromUi(),
                 safesearch_enforced: document.getElementById('safesearch-toggle').checked
             };
             const res = await apiFetch('/api/v1/policy/' + currentChildId, {
@@ -2077,6 +2566,7 @@
         }
         const me = await meRes.json();
         currentUser = me;
+        renderTotpUi(Boolean(me.totp_enabled));
         initNavigationShell(me, () => wsClient);
         if (me.role === 'child-view') {
             window.location.replace('/dashboard/child-view');

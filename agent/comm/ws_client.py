@@ -46,6 +46,8 @@ SUPPORTED_REMOTE_ACTIONS: frozenset[str] = frozenset(
         "EXTEND_TIME",
         "SYNC_POLICY",
         "PURGE_LOCAL_DATA",
+        "PAUSE_CONTROLS",
+        "RESUME_CONTROLS",
     }
 )
 _WS_AUTH_HTTP_CODES: frozenset[int] = frozenset({401, 403})

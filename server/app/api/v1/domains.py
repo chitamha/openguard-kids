@@ -32,7 +32,9 @@ from server.app.api.v1.auth import (
     record_audit_log,
 )
 from server.app.api.v1.policy import (
+    _parse_app_group_budgets,
     _parse_app_rules,
+    _parse_url_filter_rules,
     _policy_snapshot,
     _verify_and_build_policy_response,
     create_signed_policy_row,
@@ -245,6 +247,12 @@ async def _bump_policies_and_dispatch_sync(
             blocked_app_hashes=snapshot["blocked_app_hashes"],
             app_control_mode=current.app_control_mode,
             app_rules=_parse_app_rules(current.app_rules),
+            app_group_budgets=_parse_app_group_budgets(
+                current.app_group_budgets
+            ),
+            url_filter_rules=_parse_url_filter_rules(
+                current.url_filter_rules
+            ),
             safesearch_enforced=current.safesearch_enforced,
         )
         bumped.append((child.id, new_policy))

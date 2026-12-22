@@ -114,7 +114,16 @@ class Settings(BaseSettings):
     AUTH_IP_RATE_LIMIT: str = "20/minute"
     AUTH_REGISTER_RATE_LIMIT: str = "15/minute"
     AUTH_REFRESH_RATE_LIMIT: str = "60/minute"
+    AUTH_TOTP_RATE_LIMIT: str = "10/minute"
     ENROLL_PAIR_RATE_LIMIT: str = "15/minute"
+    ENROLL_PIN_RATE_LIMIT: str = "20/minute"
+    ENROLL_REFRESH_RATE_LIMIT: str = "30/minute"
+    REQUESTS_WRITE_RATE_LIMIT: str = "30/minute"
+    TASKS_WRITE_RATE_LIMIT: str = "30/minute"
+    POLICY_WRITE_RATE_LIMIT: str = "60/minute"
+    PARENT_BREAK_RATE_LIMIT: str = "15/minute"
+    EVENTS_ERASE_RATE_LIMIT: str = "10/minute"
+    EXPORT_RATE_LIMIT: str = "20/minute"
 
     CORS_ORIGINS: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: list(DEFAULT_CORS_ORIGINS)

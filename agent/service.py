@@ -57,6 +57,7 @@ from agent.core.config import (
     normalize_server_url,
     parse_spki_pins,
 )
+from agent.core.group_budget import AppGroupBudgetTracker
 from agent.core.schedule_matrix import ScheduleMatrix
 from agent.core.time_tracker import TimeTracker
 from agent.core.warning import WarningManager
@@ -74,6 +75,7 @@ from agent.network.adapter_guard import (
     AdapterGuard,
 )
 from agent.network.dns_proxy import LocalDNSProxy
+from agent.network.http_proxy import LocalHTTPProxy
 from agent.storage.acl_manager import apply_directory_acl
 from agent.storage.local_cache import (
     DEFAULT_SCHEDULE_MATRIX,
@@ -96,7 +98,13 @@ SERVICE_DESCRIPTION: str = (
 STATE_KEY_ACTIVE_DATE: str = "active_usage_date"
 STATE_KEY_ACTIVE_SECONDS: str = "active_usage_seconds"
 STATE_KEY_BONUS_SECONDS: str = "active_bonus_seconds"
+STATE_KEY_CACHED_REQUESTS: str = "cached_child_requests"
+STATE_KEY_CACHED_AUDIT: str = "cached_child_audit_logs"
+_TRANSPARENCY_CACHE_TTL_SEC: float = 15.0
 STATE_KEY_LAST_ONLINE_UTC: str = "last_online_utc"
+STATE_KEY_PARENT_BREAK_UNTIL: str = "parent_break_until_utc"
+STATE_KEY_GROUP_USAGE: str = "app_group_usage_seconds"
+STATE_KEY_PENDING_TASK_COMPLETIONS: str = "pending_task_completions"
 
 DEFAULT_USER_SESSION_TTL_SEC: float = 15.0
 DEFAULT_TAMPER_RELOCK_COOLDOWN_SEC: float = 5.0
@@ -133,6 +141,32 @@ def _parse_positive_int(raw: Any) -> int | None:
     """Chuyển đổi nguyên dương an toàn (từ chối bool và chuỗi lỗi)."""
     value = _parse_non_negative_int(raw)
     return value if value is not None and value > 0 else None
+
+
+def _parse_iso_to_epoch(raw: Any) -> float | None:
+    """Chuyển chuỗi ISO UTC sang epoch giây (hoặc None nếu lỗi/trống)."""
+    if not raw or not isinstance(raw, str):
+        return None
+    from datetime import UTC, datetime
+
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(cleaned)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return float(dt.timestamp())
+
+
+def _epoch_to_utc_iso(epoch: float) -> str:
+    from datetime import UTC, datetime
+
+    return _format_dt_utc_iso(datetime.fromtimestamp(epoch, tz=UTC))
 
 
 def wts_disconnect_active_session(*, windll: Any | None = None) -> bool:
@@ -217,10 +251,17 @@ class _ServiceWebSocketClient(AgentWebSocketClient):
         except json.JSONDecodeError:
             return await super().process_raw_message(raw_data)
 
-        if isinstance(parsed, Mapping) and (
+        msg_type = (
             str(parsed.get("type", "")).strip().upper()
-            == "CHILD_REQUEST_RESPONSE"
-        ):
+            if isinstance(parsed, Mapping)
+            else ""
+        )
+        if msg_type in {
+            "CHILD_REQUEST_RESPONSE",
+            "TASK_ASSIGNED",
+            "TASK_COMPLETED",
+            "TASK_RESOLVED",
+        }:
             if self._on_server_event is not None:
                 try:
                     ev_res = self._on_server_event(parsed)
@@ -229,7 +270,7 @@ class _ServiceWebSocketClient(AgentWebSocketClient):
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "Server event handler failed (%s): %s",
-                        "CHILD_REQUEST_RESPONSE",
+                        msg_type,
                         exc,
                     )
             return None
@@ -252,6 +293,18 @@ _DNS_REASON_NT4_MAP: dict[str, tuple[str, str]] = {
     "doh_resolver": (
         "Máy chủ DNS mã hóa (DoH) bị chặn để bảo vệ bộ lọc an toàn.",
         "Hệ thống bảo vệ bộ lọc OpenGuard Kids",
+    ),
+    "url_path": (
+        "Đường dẫn trang web này đang được Phụ huynh tạm hạn chế.",
+        "Quy tắc lọc đường dẫn (HTTP Proxy) của Phụ huynh",
+    ),
+    "quota_exceeded": (
+        "Trang web này tạm khóa vì hôm nay em đã dùng hết thời gian cho phép.",
+        "Quy tắc hạn mức thời gian của Phụ huynh",
+    ),
+    "schedule_restricted": (
+        "Trang web này tạm khóa vì đang ngoài khung giờ học/chơi cho phép.",
+        "Quy tắc lịch sinh hoạt của Phụ huynh",
     ),
 }
 
@@ -288,6 +341,7 @@ class AgentServiceCoordinator:
         warning_manager: WarningManager | None = None,
         app_blocker: AppBlocker | None = None,
         dns_proxy: LocalDNSProxy | None = None,
+        http_proxy: LocalHTTPProxy | None = None,
         pipe_server: NamedPipeServer | None = None,
         screen_locker: ScreenLocker | None = None,
         http_get: Callable[..., Any] | None = None,
@@ -309,6 +363,7 @@ class AgentServiceCoordinator:
         fallback_lock_fn: Callable[[], bool] = wts_disconnect_active_session,
         acl_applier: Callable[[str | Path], Any] | None = None,
         manage_dns_proxy: bool = True,
+        manage_http_proxy: bool = False,
         user_session_ttl_sec: float = DEFAULT_USER_SESSION_TTL_SEC,
         tamper_relock_cooldown_sec: float = (
             DEFAULT_TAMPER_RELOCK_COOLDOWN_SEC
@@ -369,9 +424,12 @@ class AgentServiceCoordinator:
         self._app_blocker = (
             app_blocker if app_blocker is not None else AppBlocker()
         )
+        self._group_tracker = AppGroupBudgetTracker()
         self._dns_proxy = (
             dns_proxy if dns_proxy is not None else LocalDNSProxy()
         )
+        self._http_proxy = http_proxy
+        self._manage_http_proxy = bool(manage_http_proxy)
         self._http_get = (
             _DEFAULT_REQUESTS_GET if http_get is None else http_get
         )
@@ -453,6 +511,12 @@ class AgentServiceCoordinator:
         self._loop_thread: threading.Thread | None = None
         self._dns_thread: threading.Thread | None = None
         self._last_req_flush_thread: threading.Thread | None = None
+        self._parent_break_until: float | None = None
+        self._tasks: list[dict[str, Any]] = []
+        self._notified_task_ids: set[int] = set()
+        self._pending_task_completions: list[dict[str, Any]] = []
+        self._transparency_cache_lock = threading.Lock()
+        self._last_transparency_fetch_mono: float = -9999.0
         self._stop_event = threading.Event()
 
         self._time_tracker = (
@@ -473,6 +537,8 @@ class AgentServiceCoordinator:
                 on_foreground_app=self._update_foreground_app,
                 on_lock_ack=self._handle_user_lock_ack,
                 on_child_request=self._on_child_request_enqueued,
+                on_complete_task=self._on_complete_task_ipc,
+                transparency_data_provider=self.get_transparency_data,
             )
         )
         self._screen_locker = (
@@ -500,6 +566,30 @@ class AgentServiceCoordinator:
     def dns_proxy(self) -> LocalDNSProxy:
         """Trả về LocalDNSProxy đang tích hợp trong Service."""
         return self._dns_proxy
+
+    @property
+    def group_tracker(self) -> AppGroupBudgetTracker:
+        """Trả về bộ theo dõi ngân sách theo nhóm ứng dụng."""
+        return self._group_tracker
+
+    @property
+    def http_proxy(self) -> LocalHTTPProxy | None:
+        """Trả về LocalHTTPProxy tùy chọn (lọc theo đường dẫn URL)."""
+        return self._http_proxy
+
+    def is_parent_break_active(self) -> bool:
+        """Kiểm tra chế độ tạm nghỉ của phụ huynh còn hiệu lực hay không."""
+        with self._lock:
+            until = self._parent_break_until
+        if until is None:
+            return False
+        now_utc = self._clock_guard.effective_utc_now().timestamp()
+        if now_utc < until:
+            return True
+        with self._lock:
+            self._parent_break_until = None
+        self._cache.set_state(STATE_KEY_PARENT_BREAK_UNTIL, "")
+        return False
 
     @property
     def server_online(self) -> bool:
@@ -726,6 +816,14 @@ class AgentServiceCoordinator:
                 STATE_KEY_BONUS_SECONDS: repr(
                     self._time_tracker.bonus_seconds + bonus
                 ),
+                STATE_KEY_GROUP_USAGE: json.dumps(
+                    self._group_tracker.dump_usage(), ensure_ascii=False
+                ),
+                STATE_KEY_PARENT_BREAK_UNTIL: (
+                    _epoch_to_utc_iso(self._parent_break_until)
+                    if self._parent_break_until is not None
+                    else ""
+                ),
             }
             if receipt:
                 data[receipt] = "1"
@@ -800,6 +898,12 @@ class AgentServiceCoordinator:
         self._offline_fail_closed_locked = False
         self._time_tracker.reset_daily()
         self._time_tracker.set_daily_limit(None)
+        self._group_tracker.reset_daily()
+        self._group_tracker.configure(())
+        self._parent_break_until = None
+        self._tasks = []
+        self._notified_task_ids.clear()
+        self._pending_task_completions.clear()
         self._warning_manager.reset()
         self._policy_lock_recorded = False
         self._last_policy_lock_mono = None
@@ -807,6 +911,7 @@ class AgentServiceCoordinator:
         self._app_blocker.configure_policy(
             mode="blocklist", blocked_hashes=(), app_rules=()
         )
+        self._app_blocker.set_dynamic_blocked_names(())
         self._dns_proxy.drain_allowed_queries()
         self._dns_proxy.drain_blocked_events()
         self._dns_proxy.safesearch.enabled = True
@@ -814,6 +919,13 @@ class AgentServiceCoordinator:
         self._dns_proxy.replace_blocked_domains([])
         self._dns_proxy.replace_quota_limited_domains([])
         self._dns_proxy.replace_schedule_limited_domains([])
+        if self._http_proxy is not None:
+            self._http_proxy.drain_blocked_events()
+            self._http_proxy.set_url_rules(())
+            self._http_proxy.replace_whitelisted_domains([])
+            self._http_proxy.replace_blocked_domains([])
+            self._http_proxy.replace_quota_limited_domains([])
+            self._http_proxy.replace_schedule_limited_domains([])
 
     def _apply_loaded_config(
         self, cfg: AgentConfig, *, start_live_comm: bool = False
@@ -899,6 +1011,39 @@ class AgentServiceCoordinator:
                     active_seconds=active_val,
                     bonus_seconds=bonus_val,
                 )
+            raw_group_usage = self._cache.get_state(STATE_KEY_GROUP_USAGE)
+            if raw_group_usage:
+                try:
+                    loaded_groups = json.loads(raw_group_usage)
+                    if isinstance(loaded_groups, Mapping):
+                        self._group_tracker.restore_usage(loaded_groups)
+                except ValueError:
+                    pass
+
+        saved_break = _parse_iso_to_epoch(
+            self._cache.get_state(STATE_KEY_PARENT_BREAK_UNTIL)
+        )
+        if saved_break is not None:
+            now_utc = self._clock_guard.effective_utc_now().timestamp()
+            if saved_break > now_utc:
+                self._parent_break_until = saved_break
+            else:
+                self._cache.set_state(STATE_KEY_PARENT_BREAK_UNTIL, "")
+
+        raw_pending_tasks = self._cache.get_state(
+            STATE_KEY_PENDING_TASK_COMPLETIONS
+        )
+        if raw_pending_tasks:
+            try:
+                loaded_pending = json.loads(raw_pending_tasks)
+                if isinstance(loaded_pending, list):
+                    self._pending_task_completions = [
+                        dict(item)
+                        for item in loaded_pending
+                        if isinstance(item, Mapping)
+                    ]
+            except ValueError:
+                pass
 
         return cfg
 
@@ -937,6 +1082,9 @@ class AgentServiceCoordinator:
             blocked_hashes=validated_hashes,
             app_rules=raw_app_rules,
         )
+        raw_budgets = normalized.get("app_group_budgets") or []
+        if isinstance(raw_budgets, list):
+            self._group_tracker.configure(raw_budgets)
         self._dns_proxy.safesearch.enabled = bool(
             normalized.get("safesearch_enforced", True)
         )
@@ -951,36 +1099,48 @@ class AgentServiceCoordinator:
         self._dns_proxy.replace_whitelisted_domains(whitelist)
 
         blocked_domains = normalized.get("blocked_domains")
+        blocked_clean: list[str] | None = None
         if blocked_domains is not None:
-            blocked = [
+            blocked_clean = [
                 str(domain).strip().lower()
                 for domain in blocked_domains
                 if str(domain).strip()
             ]
-            self._dns_proxy.replace_blocked_domains(blocked)
+            self._dns_proxy.replace_blocked_domains(blocked_clean)
         quota_domains = normalized.get("quota_limited_domains")
+        quota_clean: list[str] | None = None
         if quota_domains is not None:
-            self._dns_proxy.replace_quota_limited_domains(
-                [
-                    str(d).strip().lower()
-                    for d in quota_domains
-                    if str(d).strip()
-                ]
-            )
+            quota_clean = [
+                str(d).strip().lower()
+                for d in quota_domains
+                if str(d).strip()
+            ]
+            self._dns_proxy.replace_quota_limited_domains(quota_clean)
         sched_domains = normalized.get("schedule_limited_domains")
+        sched_clean: list[str] | None = None
         if sched_domains is not None:
-            self._dns_proxy.replace_schedule_limited_domains(
-                [
-                    str(d).strip().lower()
-                    for d in sched_domains
-                    if str(d).strip()
-                ]
-            )
-        self._dns_proxy.set_schedule_restricted(
-            not self._schedule.is_allowed_at(
-                self._clock_guard.effective_local_now()
-            )
+            sched_clean = [
+                str(d).strip().lower()
+                for d in sched_domains
+                if str(d).strip()
+            ]
+            self._dns_proxy.replace_schedule_limited_domains(sched_clean)
+        sched_restricted = not self._schedule.is_allowed_at(
+            self._clock_guard.effective_local_now()
         )
+        self._dns_proxy.set_schedule_restricted(sched_restricted)
+        if self._http_proxy is not None:
+            self._http_proxy.replace_whitelisted_domains(whitelist)
+            if blocked_clean is not None:
+                self._http_proxy.replace_blocked_domains(blocked_clean)
+            if quota_clean is not None:
+                self._http_proxy.replace_quota_limited_domains(quota_clean)
+            if sched_clean is not None:
+                self._http_proxy.replace_schedule_limited_domains(sched_clean)
+            self._http_proxy.set_schedule_restricted(sched_restricted)
+            url_rules = normalized.get("url_filter_rules") or []
+            if isinstance(url_rules, list):
+                self._http_proxy.set_url_rules(url_rules)
 
         return normalized
 
@@ -1257,11 +1417,183 @@ class AgentServiceCoordinator:
             self._last_req_flush_thread = thread
             thread.start()
 
-    def handle_server_event(self, message: Mapping[str, Any]) -> None:
-        """Chuyển tiếp sự kiện CHILD_REQUEST_RESPONSE từ WS xuống Tray UI."""
-        if str(message.get("type", "")).strip().upper() != (
-            "CHILD_REQUEST_RESPONSE"
+    def _persist_pending_task_completions(self) -> None:
+        with self._lock:
+            raw = json.dumps(
+                self._pending_task_completions, ensure_ascii=False
+            )
+        self._cache.set_state(STATE_KEY_PENDING_TASK_COMPLETIONS, raw)
+
+    def _on_complete_task_ipc(self, task_id: int, child_note: str) -> None:
+        """Nhận sự kiện trẻ bấm 'Đã hoàn thành' qua Named Pipe IPC."""
+        with self._lock:
+            for item in self._tasks:
+                if int(item.get("id") or 0) == task_id:
+                    item["status"] = "completed_pending"
+                    item["child_note"] = child_note
+            if not any(
+                int(p.get("task_id") or 0) == task_id
+                for p in self._pending_task_completions
+            ):
+                self._pending_task_completions.append(
+                    {"task_id": task_id, "child_note": child_note}
+                )
+        self._persist_pending_task_completions()
+        cfg = self._reload_config_if_changed()
+        if (
+            self._manage_comm
+            and self._comm_sync_fn is None
+            and cfg.is_enrolled
         ):
+            threading.Thread(
+                target=self._flush_task_completions_safe,
+                name="OGK-TaskFlush",
+                daemon=True,
+            ).start()
+
+    def _flush_task_completions_safe(self) -> None:
+        try:
+            self.flush_task_completions()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Task completion flush failed: %s", exc)
+
+    def flush_task_completions(
+        self, config: AgentConfig | None = None
+    ) -> int:
+        """Gửi các nhiệm vụ trẻ vừa hoàn thành lên POST /tasks/{id}/complete."""
+        cfg = self._config_manager.load() if config is None else config
+        if not cfg.is_enrolled:
+            return 0
+        with self._lock:
+            queue_copy = list(self._pending_task_completions)
+        if not queue_copy:
+            return 0
+        sent = 0
+        remaining: list[dict[str, Any]] = []
+        active_cfg = cfg
+        for item in queue_copy:
+            tid = int(item.get("task_id") or 0)
+            if tid <= 0:
+                continue
+            url = f"{active_cfg.api_base_url}/tasks/{tid}/complete"
+            headers = {
+                "Authorization": f"Bearer {active_cfg.access_token}",
+                "X-Device-Fingerprint": self._get_device_fingerprint(),
+            }
+            body = {"child_note": str(item.get("child_note") or "")}
+            try:
+                resp = self._post_child_request_http(
+                    active_cfg, url, headers, body
+                )
+                if int(resp.status_code) == 401:
+                    active_cfg = self._refresh_tokens()
+                    headers["Authorization"] = (
+                        f"Bearer {active_cfg.access_token}"
+                    )
+                    resp = self._post_child_request_http(
+                        active_cfg, url, headers, body
+                    )
+                if int(resp.status_code) in (200, 201, 404, 409):
+                    sent += 1
+                else:
+                    remaining.append(item)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Task complete POST error: %s", exc)
+                remaining.append(item)
+        with self._lock:
+            self._pending_task_completions = remaining
+        self._persist_pending_task_completions()
+        return sent
+
+    def _upsert_local_task(
+        self, task_data: Mapping[str, Any], *, notify_if_new: bool = False
+    ) -> None:
+        raw_id = task_data.get("task_id") or task_data.get("id")
+        try:
+            task_id = int(raw_id)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return
+        clean = {
+            "id": task_id,
+            "child_id": int(task_data.get("child_id") or 0),
+            "title": str(task_data.get("title") or "").strip(),
+            "description": str(task_data.get("description") or "").strip(),
+            "reward_minutes": int(task_data.get("reward_minutes") or 15),
+            "granted_minutes": task_data.get("granted_minutes"),
+            "status": str(task_data.get("status") or "assigned").strip(),
+            "child_note": str(task_data.get("child_note") or "").strip(),
+            "parent_note": str(task_data.get("parent_note") or "").strip(),
+        }
+        should_notify = False
+        with self._lock:
+            replaced = False
+            for idx, existing in enumerate(self._tasks):
+                if int(existing.get("id") or 0) == task_id:
+                    self._tasks[idx] = clean
+                    replaced = True
+                    break
+            if not replaced:
+                self._tasks.insert(0, clean)
+            if (
+                notify_if_new
+                and clean["status"] == "assigned"
+                and task_id not in self._notified_task_ids
+            ):
+                self._notified_task_ids.add(task_id)
+                should_notify = True
+        if should_notify:
+            self._pipe_server.push_notification(
+                IpcNotification(
+                    kind="task_assigned",
+                    title=f"Nhiệm vụ mới: {clean['title']}",
+                    message=(
+                        f"{clean['description'] or clean['title']}\n"
+                        f"Phần thưởng: +{clean['reward_minutes']} phút"
+                    ),
+                    actor="Phụ huynh",
+                    metadata=dict(clean),
+                )
+            )
+
+    def handle_server_event(self, message: Mapping[str, Any]) -> None:
+        """Chuyển tiếp sự kiện WS từ Server xuống Tray UI."""
+        msg_type = str(message.get("type", "")).strip().upper()
+        if msg_type == "TASK_ASSIGNED":
+            self._upsert_local_task(message, notify_if_new=True)
+            return
+        if msg_type == "TASK_COMPLETED":
+            self._upsert_local_task(message, notify_if_new=False)
+            return
+        if msg_type == "TASK_RESOLVED":
+            self._upsert_local_task(message, notify_if_new=False)
+            decision = str(message.get("status") or "").strip().lower()
+            granted = _parse_non_negative_int(
+                message.get("granted_minutes")
+            ) or 0
+            title_txt = str(message.get("title") or "nhiệm vụ").strip()
+            p_note = str(message.get("parent_note") or "").strip()
+            if decision == "approved":
+                t_head = f"Hoàn thành xuất sắc! +{granted} phút"
+                t_body = (
+                    f"Ba mẹ đã đồng ý nhiệm vụ '{title_txt}' "
+                    f"và thưởng +{granted} phút."
+                )
+            else:
+                t_head = "Nhiệm vụ cần cố gắng thêm"
+                t_body = f"Ba mẹ chưa duyệt nhiệm vụ '{title_txt}'."
+            if p_note:
+                t_body = f"{t_body} Lời nhắn: {p_note}"
+            self._pipe_server.push_notification(
+                IpcNotification(
+                    kind="task_resolved",
+                    title=t_head,
+                    message=t_body,
+                    actor="Phụ huynh",
+                    metadata=dict(message),
+                )
+            )
+            return
+        if msg_type != "CHILD_REQUEST_RESPONSE":
             return
         decision = str(
             message.get("decision") or message.get("status") or ""
@@ -1375,6 +1707,30 @@ class AgentServiceCoordinator:
                 can_upload = False
         if done:
             cfg, data = client.exchange(cfg, used, status, done)
+        if "bonus_minutes_today" in data:
+            server_bonus_mins = (
+                _parse_non_negative_int(data.get("bonus_minutes_today")) or 0
+            )
+            server_bonus_sec = float(server_bonus_mins) * 60.0
+            with self._lock:
+                if server_bonus_sec > self._time_tracker.bonus_seconds:
+                    self._time_tracker.set_bonus_seconds(server_bonus_sec)
+            self._flush_runtime_state(force=True)
+        if "parent_break_until" in data:
+            parsed_break = _parse_iso_to_epoch(data.get("parent_break_until"))
+            with self._lock:
+                self._parent_break_until = parsed_break
+            self._cache.set_state(
+                STATE_KEY_PARENT_BREAK_UNTIL,
+                _epoch_to_utc_iso(parsed_break)
+                if parsed_break is not None
+                else "",
+            )
+        assigned_tasks = data.get("assigned_tasks")
+        if isinstance(assigned_tasks, list):
+            for t_item in assigned_tasks:
+                if isinstance(t_item, Mapping):
+                    self._upsert_local_task(t_item, notify_if_new=True)
         pending_after = data.get("pending_commands", [])
         if any(c.get("action") == "PURGE_LOCAL_DATA" for c in pending_after):
             can_upload = False
@@ -1458,13 +1814,200 @@ class AgentServiceCoordinator:
             self.apply_policy(new_policy, persist=True)
         if cfg.is_enrolled and self._comm_sync_fn is None and can_upload:
             self.flush_child_requests(cfg)
+            self.flush_task_completions(cfg)
 
         return True
+
+    def _get_json_http(
+        self,
+        cfg: AgentConfig,
+        url: str,
+        headers: Mapping[str, str],
+    ) -> Any:
+        if self._http_get is _DEFAULT_REQUESTS_GET:
+            if cfg.is_https and self._tls_config.has_custom_tls:
+                with build_pinned_requests_session(self._tls_config) as sess:
+                    return sess.get(url, headers=headers, timeout=8.0)
+            return self._http_get(
+                url,
+                headers=headers,
+                timeout=8.0,
+                verify=self._tls_config.verify_tls,
+            )
+        return self._http_get(url, headers=headers, timeout=8.0)
+
+    def _compact_audit_entry(self, entry: Mapping[str, Any]) -> dict[str, Any]:
+        """Giữ gọn bản ghi AuditLog khi truyền qua Named Pipe (NT5)."""
+        return {
+            "id": entry.get("id"),
+            "action": str(entry.get("action") or ""),
+            "actor_email": str(entry.get("actor_email") or ""),
+            "timestamp": str(entry.get("timestamp") or ""),
+            "old_value": str(entry.get("old_value") or "")[:400],
+            "new_value": str(entry.get("new_value") or "")[:400],
+        }
+
+    def _compact_request_entry(
+        self, entry: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Giữ gọn yêu cầu trẻ em khi truyền qua Named Pipe (NT3)."""
+        return {
+            "id": entry.get("id"),
+            "request_type": str(entry.get("request_type") or "more_time"),
+            "reason": str(entry.get("reason") or "")[:255],
+            "requested_minutes": int(entry.get("requested_minutes") or 0),
+            "granted_minutes": entry.get("granted_minutes"),
+            "target_subject": str(entry.get("target_subject") or "")[:255],
+            "status": str(entry.get("status") or "pending"),
+            "parent_response": str(entry.get("parent_response") or "")[:255],
+            "created_at": str(entry.get("created_at") or ""),
+            "resolved_at": entry.get("resolved_at"),
+            "synced": True,
+        }
+
+    def _load_cached_json_list(self, state_key: str) -> list[dict[str, Any]]:
+        raw = self._cache.get_state(state_key)
+        if not raw:
+            return []
+        try:
+            loaded = json.loads(raw)
+        except ValueError:
+            return []
+        if not isinstance(loaded, list):
+            return []
+        return [dict(item) for item in loaded if isinstance(item, Mapping)]
+
+    def get_transparency_data(
+        self,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Lấy yêu cầu & nhật ký NT5 (từ server có cache fallback offline)."""
+        source = "cache"
+        server_requests: list[dict[str, Any]] = []
+        audit_logs: list[dict[str, Any]] = []
+        with self._transparency_cache_lock:
+            now_mono = float(self._mono_clock())
+            should_fetch = bool(
+                refresh
+                or (
+                    now_mono - self._last_transparency_fetch_mono
+                    >= _TRANSPARENCY_CACHE_TTL_SEC
+                )
+            )
+            cfg = self._config or self._config_manager.load()
+            if should_fetch and cfg.is_enrolled:
+                active_cfg = cfg
+                fetched_any = False
+                headers = {
+                    "Authorization": f"Bearer {active_cfg.access_token}",
+                    "X-Device-Fingerprint": self._get_device_fingerprint(),
+                }
+                try:
+                    req_resp = self._get_json_http(
+                        active_cfg,
+                        f"{active_cfg.api_base_url}/requests?limit=25",
+                        headers,
+                    )
+                    if int(req_resp.status_code) == 401:
+                        active_cfg = self._refresh_tokens()
+                        if not cfg.same_binding(active_cfg):
+                            raise EnrollmentError("Device changed")
+                        headers = {
+                            "Authorization": (
+                                f"Bearer {active_cfg.access_token}"
+                            ),
+                            "X-Device-Fingerprint": (
+                                self._get_device_fingerprint()
+                            ),
+                        }
+                        req_resp = self._get_json_http(
+                            active_cfg,
+                            f"{active_cfg.api_base_url}/requests?limit=25",
+                            headers,
+                        )
+                    if int(req_resp.status_code) == 200:
+                        req_data = req_resp.json()
+                        raw_items = (
+                            req_data.get("items")
+                            if isinstance(req_data, Mapping)
+                            else []
+                        )
+                        if isinstance(raw_items, list):
+                            server_requests = [
+                                self._compact_request_entry(it)
+                                for it in raw_items[:25]
+                                if isinstance(it, Mapping)
+                            ]
+                            self._cache.set_state(
+                                STATE_KEY_CACHED_REQUESTS,
+                                json.dumps(
+                                    server_requests, ensure_ascii=False
+                                ),
+                            )
+                            fetched_any = True
+                    aud_resp = self._get_json_http(
+                        active_cfg,
+                        f"{active_cfg.api_base_url}/audit?limit=30",
+                        headers,
+                    )
+                    if int(aud_resp.status_code) == 200:
+                        aud_data = aud_resp.json()
+                        raw_aud = (
+                            aud_data.get("items")
+                            if isinstance(aud_data, Mapping)
+                            else []
+                        )
+                        if isinstance(raw_aud, list):
+                            audit_logs = [
+                                self._compact_audit_entry(it)
+                                for it in raw_aud[:30]
+                                if isinstance(it, Mapping)
+                            ]
+                            self._cache.set_state(
+                                STATE_KEY_CACHED_AUDIT,
+                                json.dumps(audit_logs, ensure_ascii=False),
+                            )
+                            fetched_any = True
+                    if fetched_any:
+                        self._last_transparency_fetch_mono = now_mono
+                        source = "live"
+                except (
+                    OSError,
+                    ValueError,
+                    RuntimeError,
+                    EnrollmentError,
+                    requests.RequestException,
+                ) as exc:
+                    logger.debug("Transparency fetch fallback: %s", exc)
+            if not server_requests:
+                server_requests = self._load_cached_json_list(
+                    STATE_KEY_CACHED_REQUESTS
+                )
+            if not audit_logs:
+                audit_logs = self._load_cached_json_list(
+                    STATE_KEY_CACHED_AUDIT
+                )
+
+        unsynced = [
+            {**row, "id": f"local-{row['id']}"}
+            for row in self._cache.list_recent_requests(limit=25)
+            if not row.get("synced")
+        ]
+        merged_requests = [*unsynced, *server_requests][:25]
+        return {
+            "requests": merged_requests,
+            "audit_logs": audit_logs[:30],
+            "source": source,
+        }
 
     def get_status_snapshot(self) -> dict[str, Any]:
         """Trả về trạng thái thời gian & chính sách minh bạch cho Tray UI."""
         now_local = self._clock_guard.effective_local_now()
         cfg = self._config
+        break_active = self.is_parent_break_active()
+        with self._lock:
+            break_until = self._parent_break_until
+            tasks_copy = [dict(t) for t in self._tasks]
         return {
             "device_id": cfg.device_id if cfg is not None else None,
             "server_url": (
@@ -1473,15 +2016,40 @@ class AgentServiceCoordinator:
             "server_online": self._server_online,
             "policy_version": self._cache.get_policy_version(),
             "active_seconds": round(self._time_tracker.active_seconds, 1),
+            "bonus_seconds": round(self._time_tracker.bonus_seconds, 1),
+            "effective_limit_seconds": (
+                self._time_tracker.effective_limit_seconds
+            ),
             "remaining_seconds": self._time_tracker.remaining_seconds,
+            "safesearch_enforced": bool(self._dns_proxy.safesearch.enabled),
             "curfew_remaining_seconds": (
                 self._schedule.seconds_until_curfew(now_local)
             ),
-            "is_curfew_now": not self._schedule.is_allowed_at(now_local),
+            "is_curfew_now": (
+                False
+                if break_active
+                else not self._schedule.is_allowed_at(now_local)
+            ),
             "is_idle": self._time_tracker.is_idle,
-            "manual_locked": self._manual_locked,
+            "manual_locked": False if break_active else self._manual_locked,
+            "parent_break_active": break_active,
+            "parent_break_until": (
+                _epoch_to_utc_iso(break_until)
+                if break_active and break_until is not None
+                else None
+            ),
+            "app_group_budgets": self._group_tracker.snapshot(),
+            "tasks": tasks_copy,
             "pending_events": self._cache.count_pending_events(),
             "pending_requests": self._cache.count_pending_requests(),
+            "policy_tz_offset_minutes": int(
+                (
+                    cfg.policy_timezone_offset_hours
+                    if cfg is not None
+                    else 7
+                )
+                * 60
+            ),
         }
 
     def _enforce_remote_locks(self) -> bool:
@@ -1534,6 +2102,7 @@ class AgentServiceCoordinator:
     def _collect_app_violations(self) -> int:
         """Quét AppBlocker, chuẩn hóa NT2 và gửi cảnh báo xuống Tray UI."""
         violations = self._app_blocker.scan_once()
+        group_reasons = self._group_tracker.get_exceeded_reasons()
         for rec in violations:
             ev_payload = rec.to_event_payload()
             clean_subject = normalize_app_subject(str(ev_payload["subject"]))
@@ -1545,13 +2114,17 @@ class AgentServiceCoordinator:
                 sha256=str(ev_payload["sha256"]),
             )
             if self._should_push_block_notice("Ứng dụng", clean_subject):
-                self._pipe_server.push_block_reason(
-                    subject=rec.subject,
-                    block_type="Ứng dụng",
-                    reason=(
+                reason_text = group_reasons.get(
+                    rec.subject.strip().lower(),
+                    (
                         f"Ứng dụng '{rec.subject}' nằm trong danh sách cấm "
                         "của Phụ huynh."
                     ),
+                )
+                self._pipe_server.push_block_reason(
+                    subject=rec.subject,
+                    block_type="Ứng dụng",
+                    reason=reason_text,
                     actor="Phụ huynh",
                 )
         return len(violations)
@@ -1580,8 +2153,10 @@ class AgentServiceCoordinator:
             return True
 
     def _collect_dns_blocked_events(self) -> int:
-        """Rút sự kiện web_blocked từ LocalDNSProxy đẩy vào cache & NT4."""
-        blocked_events = self._dns_proxy.drain_blocked_events()
+        """Rút sự kiện web_blocked từ DNS/HTTP Proxy đẩy vào cache & NT4."""
+        blocked_events = list(self._dns_proxy.drain_blocked_events())
+        if self._http_proxy is not None:
+            blocked_events.extend(self._http_proxy.drain_blocked_events())
         for ev in blocked_events:
             ev_payload = ev.to_event_payload()
             self._cache.enqueue_event(
@@ -1639,6 +2214,8 @@ class AgentServiceCoordinator:
             if today_str != self._active_date:
                 self._active_date = today_str
                 self._time_tracker.reset_daily()
+                self._group_tracker.reset_daily()
+                self._app_blocker.set_dynamic_blocked_names(())
                 self._warning_manager.reset()
                 self._policy_lock_recorded = False
                 self._last_policy_lock_mono = None
@@ -1647,13 +2224,45 @@ class AgentServiceCoordinator:
                     self._sync_daily_limit_for_day(cached)
                 self._flush_runtime_state(force=True)
 
+        break_active = self.is_parent_break_active()
+        self._time_tracker.set_paused(break_active)
+        self._group_tracker.set_paused(break_active)
+        self._dns_proxy.set_paused(break_active)
+        if self._http_proxy is not None:
+            self._http_proxy.set_paused(break_active)
+
+        if break_active:
+            self._app_blocker.set_dynamic_blocked_names(())
+            self._flush_runtime_state(force=False)
+            return {
+                "clock_tampered": clock_res.tampered,
+                "locked": False,
+                "warnings": 0,
+                "blocked_apps": 0,
+                "active_seconds": self._time_tracker.active_seconds,
+                "parent_break_active": True,
+            }
+
         # Difference of cumulative whole seconds retains fractional ticks.
-        previous_seconds = int(self._time_tracker.active_seconds)
+        prev_active_float = self._time_tracker.active_seconds
+        previous_seconds = int(prev_active_float)
         snapshot = self._time_tracker.tick()
+        delta_active = max(0.0, snapshot.active_seconds - prev_active_float)
+        with self._lock:
+            fg_app = self._foreground_app
+        self._group_tracker.tick(
+            fg_app, delta_active, is_active=not snapshot.is_idle
+        )
+        self._app_blocker.set_dynamic_blocked_names(
+            self._group_tracker.get_blocked_apps()
+        )
         now_local = self._clock_guard.effective_local_now()
         is_curfew = not self._schedule.is_allowed_at(now_local)
         self._dns_proxy.set_quota_exceeded(snapshot.is_limit_exceeded)
         self._dns_proxy.set_schedule_restricted(is_curfew)
+        if self._http_proxy is not None:
+            self._http_proxy.set_quota_exceeded(snapshot.is_limit_exceeded)
+            self._http_proxy.set_schedule_restricted(is_curfew)
 
         events = self._warning_manager.evaluate_policy(
             schedule=self._schedule,
@@ -1884,6 +2493,76 @@ class AgentServiceCoordinator:
                     )
                 )
                 status = "EXECUTED"
+        elif action == "PAUSE_CONTROLS":
+            dur_mins = _parse_positive_int(
+                params.get("duration_minutes", 120)
+            )
+            until_ts = _parse_iso_to_epoch(params.get("until"))
+            if until_ts is None:
+                eff_mins = dur_mins if dur_mins is not None else 120
+                until_ts = (
+                    self._clock_guard.effective_utc_now().timestamp()
+                    + eff_mins * 60.0
+                )
+            until_iso = _epoch_to_utc_iso(until_ts)
+            with self._lock:
+                self._parent_break_until = until_ts
+                self._pending_remote_lock = None
+                self._manual_locked = False
+                self._last_manual_lock_mono = None
+                self._policy_lock_recorded = False
+                self._last_policy_lock_mono = None
+            self._time_tracker.set_paused(True)
+            self._group_tracker.set_paused(True)
+            self._dns_proxy.set_paused(True)
+            if self._http_proxy is not None:
+                self._http_proxy.set_paused(True)
+            self._app_blocker.set_dynamic_blocked_names(())
+            self._warning_manager.reset()
+            self._cache.set_state(STATE_KEY_PARENT_BREAK_UNTIL, until_iso)
+            self._cache.enqueue_event(
+                "override_granted",
+                "parent_break",
+                duration_sec=int(dur_mins or 120) * 60,
+                timestamp=self._effective_utc_iso(),
+            )
+            self._pipe_server.push_notification(
+                IpcNotification(
+                    kind="parent_break",
+                    title="Chế độ tạm nghỉ của phụ huynh",
+                    message=(
+                        "Toàn bộ kiểm soát đang tạm dừng đến "
+                        f"{until_iso}."
+                    ),
+                    actor="Phụ huynh",
+                    metadata={"until": until_iso},
+                )
+            )
+            status = "EXECUTED"
+        elif action == "RESUME_CONTROLS":
+            with self._lock:
+                self._parent_break_until = None
+            self._time_tracker.set_paused(False)
+            self._group_tracker.set_paused(False)
+            self._dns_proxy.set_paused(False)
+            if self._http_proxy is not None:
+                self._http_proxy.set_paused(False)
+            self._cache.set_state(STATE_KEY_PARENT_BREAK_UNTIL, "")
+            self._cache.enqueue_event(
+                "override_granted",
+                "parent_break_end",
+                duration_sec=0,
+                timestamp=self._effective_utc_iso(),
+            )
+            self._pipe_server.push_notification(
+                IpcNotification(
+                    kind="unlocked",
+                    title="Đã bật lại kiểm soát",
+                    message="Phụ huynh đã kết thúc sớm chế độ tạm nghỉ.",
+                    actor="Phụ huynh",
+                )
+            )
+            status = "EXECUTED"
         elif action == "SYNC_POLICY":
             status = "EXECUTED" if self.sync_cloud_health() else "FAILED"
         elif action == "PURGE_LOCAL_DATA":
@@ -1907,7 +2586,11 @@ class AgentServiceCoordinator:
         else:
             status = "FAILED"
 
-        if status == "EXECUTED" and action == "UNLOCK" and receipt:
+        if status == "EXECUTED" and action in {
+            "UNLOCK",
+            "PAUSE_CONTROLS",
+            "RESUME_CONTROLS",
+        } and receipt:
             self._cache.set_state(receipt, "1")
         latency_ms = round((time.perf_counter() - start) * 1000.0, 3)
         return {
@@ -2014,6 +2697,11 @@ class AgentServiceCoordinator:
     def _start_monitoring(self) -> None:
         cfg = self._config or self._config_manager.load()
         self.start_dns_proxy()
+        if self._manage_http_proxy and self._http_proxy is not None:
+            try:
+                self._http_proxy.start(background=True)
+            except OSError as exc:
+                logger.warning("LocalHTTPProxy unavailable: %s", exc)
         if (
             self._manage_comm
             and self._comm_sync_fn is None
@@ -2038,6 +2726,8 @@ class AgentServiceCoordinator:
             self._ws_client.stop(timeout_sec=timeout_sec)
         self._pipe_server.stop(timeout_sec=timeout_sec)
         self.stop_dns_proxy(timeout_sec=timeout_sec)
+        if self._manage_http_proxy and self._http_proxy is not None:
+            self._http_proxy.stop(timeout_sec=timeout_sec)
         if self._profile_removed.is_set():
             self._cache.purge_all_data()
         else:

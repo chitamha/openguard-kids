@@ -121,7 +121,14 @@ def format_notification_dialog(
         )
         return DialogContent(title, body, actor, "error", kind)
 
-    if kind in {"grant_time", "unlocked", "child_request_response"}:
+    if kind in {
+        "grant_time",
+        "unlocked",
+        "child_request_response",
+        "parent_break",
+        "task_assigned",
+        "task_resolved",
+    }:
         title = raw_title or "Phản hồi từ Phụ huynh"
         body = raw_message or "Phụ huynh vừa cập nhật trạng thái cho em."
         return DialogContent(title, body, actor, "info", kind)
@@ -190,6 +197,37 @@ def _default_tk_loader() -> tuple[Any, Any, Any]:
 
 _UI_STOP_SENTINEL = object()
 _UiTaskFn = Callable[[Any, Any, Any, Any], Any]
+_TK_NAMED_FONTS: tuple[str, ...] = (
+    "TkDefaultFont",
+    "TkTextFont",
+    "TkHeadingFont",
+    "TkMenuFont",
+    "TkCaptionFont",
+)
+
+
+def _resolve_ui_font() -> str:
+    """Nạp font Be Vietnam Pro dùng chung với màn hình minh bạch."""
+    from agent.ui.transparency import _dashboard_font
+
+    return _dashboard_font()
+
+
+def _apply_tk_font_defaults(
+    root: Any,
+    family: str,
+    *,
+    font_mod: Any = None,
+) -> None:
+    """Áp dụng font mặc định cho cửa sổ Tk và hộp thoại simpledialog."""
+    if hasattr(root, "option_add"):
+        root.option_add("*Font", (family, 10))
+    if font_mod is None:
+        if not hasattr(root, "tk"):
+            return
+        font_mod = importlib.import_module("tkinter.font")
+    for name in _TK_NAMED_FONTS:
+        font_mod.nametofont(name).configure(family=family)
 
 
 class TkUiDispatcher:
@@ -199,7 +237,7 @@ class TkUiDispatcher:
         self,
         *,
         tk_loader: Callable[[], tuple[Any, Any, Any]] | None = None,
-        poll_ms: int = 50,
+        poll_ms: int = 16,
     ) -> None:
         """Khởi tạo bộ điều phối luồng UI kèm hàng đợi không chặn."""
         self._tk_loader = (
@@ -219,6 +257,7 @@ class TkUiDispatcher:
             bundle = self._tk_loader()
             tk_mod = bundle[0]
             root = tk_mod.Tk()
+            _apply_tk_font_defaults(root, _resolve_ui_font())
             root.withdraw()
             root.attributes("-topmost", True)
             self._tk_bundle = bundle
@@ -331,6 +370,9 @@ class DialogPresenter:
         | None = None,
         prompt_false_block_fn: Callable[[], tuple[str, str] | None]
         | None = None,
+        show_task_prompt_fn: (
+            Callable[[Mapping[str, Any], Callable[[int], None]], None] | None
+        ) = None,
         tk_loader: Callable[[], tuple[Any, Any, Any]] | None = None,
         ui_dispatcher: TkUiDispatcher | None = None,
     ) -> None:
@@ -338,6 +380,7 @@ class DialogPresenter:
         self._show_message_fn = show_message_fn
         self._prompt_more_time_fn = prompt_more_time_fn
         self._prompt_false_block_fn = prompt_false_block_fn
+        self._show_task_prompt_fn = show_task_prompt_fn
         self._tk_loader = (
             _default_tk_loader if tk_loader is None else tk_loader
         )
@@ -386,15 +429,18 @@ class DialogPresenter:
                     win.destroy()
 
                 win.protocol("WM_DELETE_WINDOW", _close_alert)
+                font = _resolve_ui_font()
                 tk_mod.Label(
                     win,
                     text=body,
+                    font=(font, 10),
                     wraplength=460,
                     justify="left",
                 ).pack(padx=16, pady=(14, 10), anchor="w")
                 tk_mod.Button(
                     win,
                     text="Đã hiểu",
+                    font=(font, 10, "bold"),
                     command=_close_alert,
                 ).pack(pady=(0, 12))
                 win.lift()
@@ -510,3 +556,99 @@ class DialogPresenter:
         if result is None:
             return None
         return validate_false_block_input(result[0], result[1])
+
+    def show_task_prompt(
+        self,
+        task: Mapping[str, Any],
+        on_complete: Callable[[int], None],
+        *,
+        wait: bool = False,
+    ) -> bool:
+        """Hiển thị cửa sổ nhiệm vụ ba mẹ giao kèm nút 'Đã hoàn thành'."""
+        if self._show_task_prompt_fn is not None:
+            self._show_task_prompt_fn(task, on_complete)
+            return True
+        task_id = int(task.get("id") or task.get("task_id") or 0)
+        title = str(task.get("title") or "Nhiệm vụ mới").strip()
+        desc = str(task.get("description") or "").strip()
+        reward = int(task.get("reward_minutes") or 15)
+
+        def _open(
+            tk_mod: Any,
+            _msg_mod: Any,
+            _sd_mod: Any,
+            root: Any,
+        ) -> None:
+            win = tk_mod.Toplevel(root)
+            win.title("Nhiệm vụ ba mẹ giao")
+            win.attributes("-topmost", True)
+            win.configure(bg="#f8f9fd")
+            font = _resolve_ui_font()
+            tk_mod.Label(
+                win,
+                text=f"Nhiệm vụ: {title}",
+                font=(font, 12, "bold"),
+                bg="#f8f9fd",
+                fg="#202942",
+                wraplength=420,
+                justify="left",
+            ).pack(padx=18, pady=(16, 6), anchor="w")
+            if desc:
+                tk_mod.Label(
+                    win,
+                    text=desc,
+                    font=(font, 10),
+                    bg="#f8f9fd",
+                    fg="#475569",
+                    wraplength=420,
+                    justify="left",
+                ).pack(padx=18, pady=(0, 8), anchor="w")
+            tk_mod.Label(
+                win,
+                text=f"Phần thưởng khi hoàn thành: +{reward} phút",
+                font=(font, 10, "bold"),
+                bg="#ddf7ec",
+                fg="#17664e",
+                padx=10,
+                pady=4,
+            ).pack(padx=18, pady=(0, 14), anchor="w")
+            btn_row = tk_mod.Frame(win, bg="#f8f9fd")
+            btn_row.pack(fill="x", padx=18, pady=(0, 16))
+
+            def _done() -> None:
+                if task_id > 0:
+                    on_complete(task_id)
+                win.destroy()
+
+            tk_mod.Button(
+                btn_row,
+                text="Đã hoàn thành",
+                command=_done,
+                bg="#17664e",
+                fg="white",
+                font=(font, 10, "bold"),
+                relief="flat",
+                padx=14,
+                pady=7,
+                cursor="hand2",
+            ).pack(side="left", padx=(0, 8))
+            tk_mod.Button(
+                btn_row,
+                text="Để sau",
+                command=win.destroy,
+                bg="#e2e8f0",
+                fg="#0f172a",
+                font=(font, 10),
+                relief="flat",
+                padx=12,
+                pady=7,
+                cursor="hand2",
+            ).pack(side="left")
+            win.lift()
+
+        try:
+            self._ui_dispatcher.submit(_open, wait=wait)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Task prompt fallback log (%s): %s", exc, title)
+            return False

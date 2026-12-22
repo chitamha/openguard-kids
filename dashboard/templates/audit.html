@@ -24,6 +24,15 @@
                     <option value="UNLOCK">Mở khóa (UNLOCK)</option>
                     <option value="GRANT_TIME">Thưởng giờ (GRANT_TIME)</option>
                     <option value="EXTEND_TIME">Gia hạn giờ (EXTEND_TIME)</option>
+                    <option value="PARENT_BREAK_START">Bật tạm nghỉ phụ huynh (PARENT_BREAK_START)</option>
+                    <option value="PARENT_BREAK_END">Tắt tạm nghỉ phụ huynh (PARENT_BREAK_END)</option>
+                    <option value="ASSIGN_TASK">Giao nhiệm vụ (ASSIGN_TASK)</option>
+                    <option value="COMPLETE_TASK">Trẻ báo xong nhiệm vụ (COMPLETE_TASK)</option>
+                    <option value="RESOLVE_TASK_APPROVED">Duyệt thưởng nhiệm vụ (RESOLVE_TASK_APPROVED)</option>
+                    <option value="RESOLVE_TASK_REJECTED">Từ chối nhiệm vụ (RESOLVE_TASK_REJECTED)</option>
+                    <option value="TOTP_SETUP_INITIATED">Khởi tạo TOTP (TOTP_SETUP_INITIATED)</option>
+                    <option value="TOTP_ENABLED">Bật TOTP 2FA (TOTP_ENABLED)</option>
+                    <option value="TOTP_DISABLED">Tắt TOTP 2FA (TOTP_DISABLED)</option>
                     <option value="CREATE_DOMAIN_RULE">Thêm tên miền (CREATE_DOMAIN_RULE)</option>
                     <option value="UPDATE_DOMAIN_RULE">Sửa tên miền (UPDATE_DOMAIN_RULE)</option>
                     <option value="DELETE_DOMAIN_RULE">Xóa tên miền (DELETE_DOMAIN_RULE)</option>
@@ -123,6 +132,16 @@
         UNLOCK: { label: 'Mở khóa màn hình', tone: 'pill-safe' },
         GRANT_TIME: { label: 'Thưởng thêm giờ', tone: 'pill-safe' },
         EXTEND_TIME: { label: 'Gia hạn thêm giờ', tone: 'pill-safe' },
+        PARENT_BREAK_START: { label: 'Bật tạm nghỉ phụ huynh', tone: 'pill-warn' },
+        PARENT_BREAK_END: { label: 'Kết thúc tạm nghỉ phụ huynh', tone: 'pill-safe' },
+        ASSIGN_TASK: { label: 'Giao nhiệm vụ thưởng giờ', tone: 'pill-info' },
+        COMPLETE_TASK: { label: 'Trẻ báo xong nhiệm vụ', tone: 'pill-warn' },
+        RESOLVE_TASK_APPROVED: { label: 'Duyệt thưởng nhiệm vụ', tone: 'pill-safe' },
+        RESOLVE_TASK_REJECTED: { label: 'Từ chối nhiệm vụ', tone: 'pill-danger' },
+        DELETE_TASK: { label: 'Xóa nhiệm vụ', tone: 'pill-neutral' },
+        TOTP_SETUP_INITIATED: { label: 'Khởi tạo TOTP 2FA', tone: 'pill-info' },
+        TOTP_ENABLED: { label: 'Bật xác thực TOTP', tone: 'pill-safe' },
+        TOTP_DISABLED: { label: 'Tắt xác thực TOTP', tone: 'pill-warn' },
         CREATE_DOMAIN_RULE: { label: 'Thêm luật tên miền', tone: 'pill-info' },
         UPDATE_DOMAIN_RULE: { label: 'Cập nhật luật tên miền', tone: 'pill-info' },
         DELETE_DOMAIN_RULE: { label: 'Xóa luật tên miền', tone: 'pill-warn' },
@@ -171,7 +190,7 @@
         const oldObj = safeParseJson(entry.old_value);
         const newObj = safeParseJson(entry.new_value);
         const timeStr = shortTimeOnly(entry.timestamp);
-        const who = entry.action === 'CREATE_CHILD_REQUEST' ? 'Bé' : 'Phụ huynh';
+        const who = (entry.action === 'CREATE_CHILD_REQUEST' || entry.action === 'COMPLETE_TASK') ? 'Bé' : 'Phụ huynh';
 
         if (entry.action === 'UPDATE_POLICY' && oldObj && newObj) {
             const diffs = [];
@@ -209,6 +228,24 @@
         }
         if (entry.action === 'RESOLVE_CHILD_REQUEST_REJECTED') {
             return who + ' chưa đồng ý yêu cầu của trẻ · lúc ' + timeStr;
+        }
+        if (entry.action === 'PARENT_BREAK_START' && newObj) {
+            return who + ' bật chế độ tạm nghỉ ' + (newObj.duration_minutes || 120) + ' phút · lúc ' + timeStr;
+        }
+        if (entry.action === 'PARENT_BREAK_END') {
+            return who + ' kết thúc tạm nghỉ và bật lại kiểm soát · lúc ' + timeStr;
+        }
+        if (entry.action === 'ASSIGN_TASK' && newObj) {
+            return who + ' giao nhiệm vụ "' + (newObj.title || '') + '" (+' + (newObj.reward_minutes || 15) + 'p) · lúc ' + timeStr;
+        }
+        if (entry.action === 'COMPLETE_TASK' && newObj) {
+            return who + ' báo đã hoàn thành "' + (newObj.title || '') + '" · lúc ' + timeStr;
+        }
+        if (entry.action === 'RESOLVE_TASK_APPROVED' && newObj) {
+            return who + ' duyệt nhiệm vụ "' + (newObj.title || '') + '" (+' + (newObj.granted_minutes || 15) + 'p) · lúc ' + timeStr;
+        }
+        if (entry.action === 'RESOLVE_TASK_REJECTED' && newObj) {
+            return who + ' chưa duyệt nhiệm vụ "' + (newObj.title || '') + '" · lúc ' + timeStr;
         }
         const meta = ACTION_META[entry.action] || { label: entry.action };
         return who + ' thực hiện: ' + meta.label + ' · lúc ' + timeStr;

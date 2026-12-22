@@ -320,6 +320,33 @@ class NamedPipeClient:
             }
         )
 
+    def complete_task(
+        self,
+        task_id: int,
+        child_note: str = "",
+    ) -> dict[str, Any]:
+        """Báo ba mẹ biết em đã hoàn thành nhiệm vụ được giao."""
+        return self.send_request(
+            {
+                "action": "COMPLETE_TASK",
+                "task_id": int(task_id),
+                "child_note": child_note.strip()[:255],
+            }
+        )
+
+    def get_transparency_data(
+        self,
+        *,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Lấy yêu cầu đã gửi & nhật ký NT5 (hỗ trợ cả cache offline)."""
+        return self.send_request(
+            {
+                "action": "GET_TRANSPARENCY_DATA",
+                "refresh": bool(refresh),
+            }
+        )
+
 
 class UserSessionAgentBridge:
     """Cầu nối chạy ở User Session để xử lý idle và LockWorkStation."""

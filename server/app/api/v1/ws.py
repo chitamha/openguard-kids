@@ -9,7 +9,8 @@ import contextlib
 import json
 import logging
 import time
-from datetime import UTC, datetime
+import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import (
@@ -30,10 +31,12 @@ from server.app.api.v1.auth import (
     record_audit_log,
     resolve_device_from_payload,
 )
+from server.app.core.bonus_time import record_bonus_grant, to_naive_utc
 from server.app.core.security import (
     extract_client_ip,
     is_same_origin_request,
 )
+from server.app.db.base import utc_now
 from server.app.db.session import get_db
 from server.app.models.child import Child
 from server.app.models.device import Device
@@ -50,10 +53,13 @@ SUPPORTED_ACTIONS = {
     "GRANT_TIME",
     "SYNC_POLICY",
     "PURGE_LOCAL_DATA",
+    "PAUSE_CONTROLS",
+    "RESUME_CONTROLS",
 }
 MAX_WS_PARAM_KEYS = 16
 MAX_WS_PARAM_BYTES = 4096
 MAX_WS_MINUTES = 180
+MAX_WS_PAUSE_MINUTES = 480
 MAX_WS_GRACE_SECONDS = 300
 
 
@@ -96,6 +102,17 @@ def _validate_ws_command_params(
                 return "minutes must be an integer between 1 and 180."
         if raw_m is not None and raw_e is not None and raw_m != raw_e:
             return "minutes and extra_minutes must match."
+    if action == "PAUSE_CONTROLS":
+        dur = params.get("duration_minutes")
+        if dur is not None and (
+            not _is_strict_int(dur) or not (1 <= dur <= MAX_WS_PAUSE_MINUTES)
+        ):
+            return "duration_minutes must be an integer between 1 and 480."
+        until = params.get("until")
+        if until is not None and (
+            not isinstance(until, str) or len(until) > 64
+        ):
+            return "until must be an ISO timestamp string."
     if action == "PURGE_LOCAL_DATA" and params.get("scope") is not None:
         scope = params["scope"]
         if (
@@ -553,6 +570,45 @@ async def websocket_endpoint(
                         websocket, "INVALID_PARAMS", param_err
                     )
                     continue
+
+                if action in {"GRANT_TIME", "EXTEND_TIME"}:
+                    if not params.get("command_id"):
+                        params["command_id"] = f"cmd_ws_{uuid.uuid4().hex}"
+                    granted_mins = params.get(
+                        "minutes", params.get("extra_minutes", 0)
+                    )
+                    if isinstance(granted_mins, int) and granted_mins > 0:
+                        record_bonus_grant(
+                            db,
+                            child_id=target_child_id,
+                            minutes=granted_mins,
+                            source="ws_grant",
+                            command_id=str(params["command_id"]),
+                            actor_id=parent_id,
+                            reason=str(params.get("reason") or ""),
+                        )
+                elif action == "PAUSE_CONTROLS":
+                    dur_mins = int(params.get("duration_minutes") or 120)
+                    now_naive = to_naive_utc(utc_now())
+                    assert now_naive is not None
+                    until_dt = now_naive + timedelta(minutes=dur_mins)
+                    params.setdefault("duration_minutes", dur_mins)
+                    params.setdefault("until", until_dt.isoformat() + "Z")
+                    child_row = (
+                        db.query(Child)
+                        .filter(Child.id == target_child_id)
+                        .first()
+                    )
+                    if child_row is not None:
+                        child_row.parent_break_until = until_dt
+                elif action == "RESUME_CONTROLS":
+                    child_row = (
+                        db.query(Child)
+                        .filter(Child.id == target_child_id)
+                        .first()
+                    )
+                    if child_row is not None:
+                        child_row.parent_break_until = None
 
                 enqueue(db, target_device, action, params)
                 db.commit()

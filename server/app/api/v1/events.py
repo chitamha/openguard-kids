@@ -29,6 +29,7 @@ from server.app.api.v1.auth import (
 )
 from server.app.api.v1.ws import manager
 from server.app.core.config import settings
+from server.app.core.rate_limit import limiter
 from server.app.core.security import extract_client_ip
 from server.app.db.base import utc_now
 from server.app.db.session import get_db
@@ -332,6 +333,7 @@ async def _notify_agents_purge_queue(
 @router.delete(
     "/children/{child_id}", response_model=EraseChildDataResponse
 )
+@limiter.limit(settings.EVENTS_ERASE_RATE_LIMIT)
 async def erase_child_data(
     child_id: int,
     request: Request,
@@ -390,6 +392,7 @@ async def erase_child_data(
 
 
 @router.delete("/my-data", response_model=EraseChildDataResponse)
+@limiter.limit(settings.EVENTS_ERASE_RATE_LIMIT)
 async def erase_all_my_children_data(
     request: Request,
     current_user: Annotated[User, Depends(get_current_parent)],

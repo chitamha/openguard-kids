@@ -352,6 +352,7 @@ def verify_parent_and_record_uninstall(
     config_manager: AgentConfigManager | None = None,
     tls_config: TlsPinningConfig | None = None,
     recovery_code: str | None = None,
+    totp_code: str | None = None,
     machine_env: Mapping[str, str] | None = None,
     hostname: str | None = None,
     winreg_loader: Callable[[], Any] | None = None,
@@ -453,6 +454,10 @@ def verify_parent_and_record_uninstall(
     eff_tls = resolve_default_tls_config(tls_config=tls_config, env=tls_env)
     login_url = f"{cfg.api_base_url}/auth/login"
 
+    login_body: dict[str, Any] = {"email": clean_email, "password": password}
+    if totp_code and totp_code.strip():
+        login_body["totp_code"] = totp_code.strip()
+
     try:
         login_resp = _send_http(
             "POST",
@@ -461,7 +466,7 @@ def verify_parent_and_record_uninstall(
             timeout_sec=timeout_sec,
             http_post=http_post,
             http_delete=http_delete,
-            json_body={"email": clean_email, "password": password},
+            json_body=login_body,
         )
     except (requests.RequestException, OSError) as exc:
         if (
@@ -683,6 +688,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Mã khôi phục gỡ cài đặt ngoại tuyến (PBKDF2)",
     )
+    parser.add_argument(
+        "--totp-code",
+        default=None,
+        help="Mã xác thực 2 bước TOTP 6 chữ số (nếu tài khoản đã bật)",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     parent_email = (
@@ -699,6 +709,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parent_password,
         data_dir=args.data_dir,
         recovery_code=rec_code,
+        totp_code=args.totp_code,
     )
     if result.authorized:
         print(f"[OK] {result.reason}")

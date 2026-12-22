@@ -109,6 +109,7 @@ class TimeTracker:
         self._idle_paused_seconds: float = 0.0
         self._bonus_seconds: float = 0.0
         self._is_idle: bool = False
+        self._paused: bool = False
         self._limit_notified: bool = False
         self._last_tick: float = float(self._clock())
 
@@ -176,6 +177,26 @@ class TimeTracker:
         if not self.is_limit_exceeded:
             self._limit_notified = False
 
+    def set_bonus_seconds(self, bonus_seconds: float) -> None:
+        """Đồng bộ tổng giờ thưởng trong ngày từ máy chủ (không cộng đúp)."""
+        if bonus_seconds < 0:
+            raise ValueError("bonus_seconds must be non-negative.")
+        self._bonus_seconds = float(bonus_seconds)
+        if not self.is_limit_exceeded:
+            self._limit_notified = False
+
+    @property
+    def is_paused(self) -> bool:
+        """Trả về True khi đang tạm nghỉ theo chế độ phụ huynh."""
+        return self._paused
+
+    def set_paused(self, paused: bool) -> None:
+        """Tạm dừng đếm thời gian và cảnh báo hạn mức khi phụ huynh tạm nghỉ."""
+        new_state = bool(paused)
+        if new_state != self._paused:
+            self._paused = new_state
+            self._last_tick = float(self._clock())
+
     def restore_state(
         self,
         *,
@@ -233,7 +254,17 @@ class TimeTracker:
         delta = max(0.0, now - self._last_tick)
         self._last_tick = now
 
-        # Dừng tính ngay nếu phiên khóa, hoặc khi không thao tác >= 300s
+        # Dừng tính ngay nếu tạm nghỉ, phiên khóa hoặc idle >= 300s
+        if self._paused:
+            self._is_idle = True
+            return TimeSnapshot(
+                active_seconds=self._active_seconds,
+                idle_seconds=self._safe_get_idle_seconds(),
+                idle_paused_seconds=self._idle_paused_seconds,
+                is_idle=True,
+                remaining_seconds=self.remaining_seconds,
+                is_limit_exceeded=False,
+            )
         locked_now = self.is_session_locked
         idle_sec = self._safe_get_idle_seconds()
         if locked_now or idle_sec >= self._idle_threshold_sec:

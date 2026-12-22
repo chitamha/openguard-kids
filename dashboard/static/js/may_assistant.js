@@ -297,7 +297,14 @@
         tourSteps: [],
         tourReturnFocusEl: null,
         spotlightEl: null,
+        backdropEl: null,
+        backdropPathEl: null,
         popoverEl: null,
+        currentGeom: null,
+        hasPositionedOnce: false,
+        animRafId: 0,
+        scrollRafId: 0,
+        viewportRafId: 0,
         tourCleanups: [],
         boundGlobal: false
     };
@@ -329,7 +336,6 @@
 
             const shouldCollapse = Boolean(
                 evaluated.persona === 'parent' &&
-                !controller.tourActive &&
                 (controller.parentCollapsed === '1' ||
                     (controller.parentCollapsed !== '0' && controller.ctx.dataReady && familiar))
             );
@@ -427,12 +433,21 @@
             settings: '#settings-section'
         };
         const targetHash = hashMap[viewName] || '#overview-section';
-        if (global.location && global.location.hash !== targetHash) {
-            global.location.hash = targetHash;
-        }
+        const hashChanged = Boolean(global.location && global.location.hash !== targetHash);
         const dash = document.getElementById('parent-dashboard');
         if (dash && dash.dataset && dash.dataset.view !== viewName) {
             dash.dataset.view = viewName;
+        }
+        if (hashChanged) {
+            if (global.history && typeof global.history.replaceState === 'function') {
+                const nextUrl = (global.location.pathname || '') + (global.location.search || '') + targetHash;
+                global.history.replaceState(global.history.state, '', nextUrl);
+                if (typeof global.dispatchEvent === 'function' && typeof Event === 'function') {
+                    global.dispatchEvent(new Event('hashchange'));
+                }
+            } else {
+                global.location.hash = targetHash;
+            }
         }
     }
 
@@ -564,7 +579,72 @@
         ];
     }
 
+    function prefersReducedMotion() {
+        return Boolean(
+            global.matchMedia &&
+            global.matchMedia('(prefers-reduced-motion: reduce)').matches
+        );
+    }
+
+    function cancelOverlayAnimations() {
+        const caf = typeof global.cancelAnimationFrame === 'function'
+            ? (id) => global.cancelAnimationFrame(id)
+            : (id) => global.clearTimeout(id);
+        if (controller.animRafId) {
+            caf(controller.animRafId);
+            controller.animRafId = 0;
+        }
+        if (controller.scrollRafId) {
+            caf(controller.scrollRafId);
+            controller.scrollRafId = 0;
+        }
+        if (controller.viewportRafId) {
+            caf(controller.viewportRafId);
+            controller.viewportRafId = 0;
+        }
+    }
+
+    function requestFrame(cb) {
+        if (typeof global.requestAnimationFrame === 'function') {
+            return global.requestAnimationFrame(cb);
+        }
+        return global.setTimeout(() => cb(Date.now()), 16);
+    }
+
+    function buildBackdropCutoutPath(vw, vh, x, y, w, h, r) {
+        const outer = 'M0,0H' + vw + 'V' + vh + 'H0Z';
+        if (w <= 0 || h <= 0) {
+            return outer;
+        }
+        const cr = Math.max(0, Math.min(r, w / 2, h / 2));
+        return (
+            outer +
+            'M' + (x + cr) + ',' + y +
+            'H' + (x + w - cr) +
+            'A' + cr + ',' + cr + ',0,0,1,' + (x + w) + ',' + (y + cr) +
+            'V' + (y + h - cr) +
+            'A' + cr + ',' + cr + ',0,0,1,' + (x + w - cr) + ',' + (y + h) +
+            'H' + (x + cr) +
+            'A' + cr + ',' + cr + ',0,0,1,' + x + ',' + (y + h - cr) +
+            'V' + (y + cr) +
+            'A' + cr + ',' + cr + ',0,0,1,' + (x + cr) + ',' + y + 'Z'
+        );
+    }
+
     function ensureSpotlightElements() {
+        if (!controller.backdropEl && typeof document.createElementNS === 'function') {
+            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            svg.setAttribute('id', 'may-spotlight-backdrop');
+            svg.setAttribute('class', 'may-spotlight-backdrop hidden');
+            svg.setAttribute('aria-hidden', 'true');
+            const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            path.setAttribute('fill', 'rgba(22, 20, 44, 0.44)');
+            path.setAttribute('fill-rule', 'evenodd');
+            svg.appendChild(path);
+            document.body.appendChild(svg);
+            controller.backdropEl = svg;
+            controller.backdropPathEl = path;
+        }
         if (!controller.spotlightEl) {
             const ring = document.createElement('div');
             ring.id = 'may-spotlight-ring';
@@ -656,24 +736,26 @@
         }
     }
 
-    function positionSpotlight() {
-        if (!controller.tourActive || !controller.spotlightEl || !controller.popoverEl) {
-            return;
-        }
-        const step = controller.tourSteps[controller.tourStepIndex];
-        if (!step) {
-            return;
-        }
-        const target = step.getTarget();
-        const vw = document.documentElement.clientWidth;
+    function measureSpotlightGeometry(target) {
+        const vw = document.documentElement.clientWidth || global.innerWidth || 1280;
         const vh = global.innerHeight || 800;
         const bottomSafeReserve = vw <= 1140 ? 96 : 24;
+        const popRect = controller.popoverEl.getBoundingClientRect();
+        const popW = popRect.width || Math.min(410, vw - 24);
+        const popH = popRect.height || 200;
 
         if (!target || typeof target.getBoundingClientRect !== 'function') {
-            controller.spotlightEl.classList.add('hidden');
-            controller.popoverEl.style.left = Math.max(12, Math.round((vw - 380) / 2)) + 'px';
-            controller.popoverEl.style.top = '88px';
-            return;
+            return {
+                vw,
+                vh,
+                hasTarget: false,
+                left: 0,
+                top: 0,
+                width: 0,
+                height: 0,
+                popLeft: Math.max(12, Math.round((vw - popW) / 2)),
+                popTop: 88
+            };
         }
 
         const rect = target.getBoundingClientRect();
@@ -683,28 +765,174 @@
         const width = Math.min(vw - left - 8, Math.max(48, Math.round(rect.width + pad * 2)));
         const height = Math.max(44, Math.round(rect.height + pad * 2));
 
-        controller.spotlightEl.classList.remove('hidden');
-        controller.spotlightEl.style.top = top + 'px';
-        controller.spotlightEl.style.left = left + 'px';
-        controller.spotlightEl.style.width = width + 'px';
-        controller.spotlightEl.style.height = height + 'px';
-
-        const popRect = controller.popoverEl.getBoundingClientRect();
-        const popW = popRect.width || Math.min(400, vw - 24);
-        const popH = popRect.height || 200;
-
-        let popLeft = Math.min(vw - popW - 12, Math.max(12, left));
+        let popLeft = vw <= 640 ? 12 : Math.min(vw - popW - 12, Math.max(12, left));
         let popTop = top + height + 14;
         if (popTop + popH > vh - bottomSafeReserve) {
             if (top - popH - 14 >= 68) {
                 popTop = top - popH - 14;
             } else {
-                popLeft = Math.max(12, vw - popW - 16);
+                popLeft = vw <= 640 ? 12 : Math.max(12, vw - popW - 16);
                 popTop = Math.max(70, vh - popH - bottomSafeReserve);
             }
         }
-        controller.popoverEl.style.left = Math.round(popLeft) + 'px';
-        controller.popoverEl.style.top = Math.round(popTop) + 'px';
+        return {
+            vw,
+            vh,
+            hasTarget: true,
+            left,
+            top,
+            width,
+            height,
+            popLeft: Math.round(popLeft),
+            popTop: Math.round(popTop)
+        };
+    }
+
+    function applySpotlightGeometry(geom) {
+        if (!controller.spotlightEl || !controller.popoverEl || !geom) {
+            return;
+        }
+        controller.currentGeom = geom;
+        if (controller.backdropEl && controller.backdropPathEl) {
+            controller.backdropEl.setAttribute('viewBox', '0 0 ' + geom.vw + ' ' + geom.vh);
+            controller.backdropPathEl.setAttribute(
+                'd',
+                geom.hasTarget
+                    ? buildBackdropCutoutPath(geom.vw, geom.vh, geom.left, geom.top, geom.width, geom.height, 18)
+                    : buildBackdropCutoutPath(geom.vw, geom.vh, 0, 0, 0, 0, 0)
+            );
+            controller.backdropEl.classList.remove('hidden');
+        }
+        if (geom.hasTarget) {
+            controller.spotlightEl.classList.remove('hidden');
+            controller.spotlightEl.style.transform = 'translate3d(' + geom.left + 'px,' + geom.top + 'px,0)';
+            controller.spotlightEl.style.width = geom.width + 'px';
+            controller.spotlightEl.style.height = geom.height + 'px';
+        } else {
+            controller.spotlightEl.classList.add('hidden');
+        }
+        controller.popoverEl.style.transform = 'translate3d(' + geom.popLeft + 'px,' + geom.popTop + 'px,0)';
+    }
+
+    function lerpGeom(a, b, t) {
+        const mix = (x, y) => Math.round((x + (y - x) * t) * 10) / 10;
+        return {
+            vw: b.vw,
+            vh: b.vh,
+            hasTarget: b.hasTarget,
+            left: mix(a.left, b.left),
+            top: mix(a.top, b.top),
+            width: mix(a.width, b.width),
+            height: mix(a.height, b.height),
+            popLeft: mix(a.popLeft, b.popLeft),
+            popTop: mix(a.popTop, b.popTop)
+        };
+    }
+
+    function animateSpotlightTo(targetGeom, durationMs) {
+        const startGeom = controller.currentGeom;
+        if (!startGeom || !startGeom.hasTarget || !targetGeom.hasTarget || durationMs <= 0 || prefersReducedMotion()) {
+            applySpotlightGeometry(targetGeom);
+            return;
+        }
+        const deltaMax = Math.max(
+            Math.abs(targetGeom.left - startGeom.left),
+            Math.abs(targetGeom.top - startGeom.top),
+            Math.abs(targetGeom.width - startGeom.width),
+            Math.abs(targetGeom.height - startGeom.height)
+        );
+        if (deltaMax < 1.5) {
+            applySpotlightGeometry(targetGeom);
+            return;
+        }
+        const startTime = (global.performance && typeof global.performance.now === 'function')
+            ? global.performance.now()
+            : Date.now();
+        function frame(nowRaw) {
+            if (!controller.tourActive) {
+                controller.animRafId = 0;
+                return;
+            }
+            const now = typeof nowRaw === 'number' ? nowRaw : Date.now();
+            const rawT = Math.min(1, Math.max(0, (now - startTime) / durationMs));
+            const eased = 1 - Math.pow(1 - rawT, 3);
+            applySpotlightGeometry(lerpGeom(startGeom, targetGeom, eased));
+            if (rawT < 1) {
+                controller.animRafId = requestFrame(frame);
+            } else {
+                controller.animRafId = 0;
+            }
+        }
+        controller.animRafId = requestFrame(frame);
+    }
+
+    function trackTargetDuringScroll(target) {
+        const started = (global.performance && typeof global.performance.now === 'function')
+            ? global.performance.now()
+            : Date.now();
+        let lastY = global.scrollY || 0;
+        let stableFrames = 0;
+        function tick(nowRaw) {
+            if (!controller.tourActive) {
+                controller.scrollRafId = 0;
+                return;
+            }
+            applySpotlightGeometry(measureSpotlightGeometry(target));
+            const curY = global.scrollY || 0;
+            if (Math.abs(curY - lastY) < 0.5) {
+                stableFrames += 1;
+            } else {
+                stableFrames = 0;
+                lastY = curY;
+            }
+            const now = typeof nowRaw === 'number' ? nowRaw : Date.now();
+            if (stableFrames < 4 && (now - started) < 750) {
+                controller.scrollRafId = requestFrame(tick);
+            } else {
+                controller.scrollRafId = 0;
+            }
+        }
+        controller.scrollRafId = requestFrame(tick);
+    }
+
+    function scheduleViewportSync() {
+        if (!controller.tourActive || controller.viewportRafId) {
+            return;
+        }
+        controller.viewportRafId = requestFrame(() => {
+            controller.viewportRafId = 0;
+            if (!controller.tourActive) {
+                return;
+            }
+            if (controller.animRafId) {
+                if (typeof global.cancelAnimationFrame === 'function') {
+                    global.cancelAnimationFrame(controller.animRafId);
+                } else {
+                    global.clearTimeout(controller.animRafId);
+                }
+                controller.animRafId = 0;
+            }
+            const step = controller.tourSteps[controller.tourStepIndex];
+            applySpotlightGeometry(measureSpotlightGeometry(step ? step.getTarget() : null));
+        });
+    }
+
+    function positionSpotlight(options) {
+        if (!controller.tourActive || !controller.spotlightEl || !controller.popoverEl) {
+            return;
+        }
+        const step = controller.tourSteps[controller.tourStepIndex];
+        if (!step) {
+            return;
+        }
+        const opts = options || {};
+        const geom = measureSpotlightGeometry(step.getTarget());
+        if (opts.animate && controller.hasPositionedOnce && !prefersReducedMotion()) {
+            animateSpotlightTo(geom, 220);
+        } else {
+            applySpotlightGeometry(geom);
+        }
+        controller.hasPositionedOnce = true;
     }
 
     function setTourFeedback(text) {
@@ -722,7 +950,9 @@
             fb.textContent = '';
             fb.classList.add('hidden');
         }
-        positionSpotlight();
+        if (controller.hasPositionedOnce) {
+            positionSpotlight({ animate: false });
+        }
     }
 
     function renderTourStep() {
@@ -767,13 +997,53 @@
         const control = target?.matches('button,select,input') ? target :
             target?.querySelector('input:not([type=hidden]),select:not([disabled]),button:not([disabled])');
         (control || controller.popoverEl).focus({ preventScroll: true });
-        if (target) {
-            const reduce = global.matchMedia('(prefers-reduced-motion: reduce)').matches;
-            const room = global.innerHeight - controller.popoverEl.offsetHeight - 190;
-            const offset = 94 + Math.max(0, (room - target.offsetHeight) / 2);
-            global.scrollBy({ top: target.getBoundingClientRect().top - offset, behavior: reduce ? 'instant' : 'smooth' });
+
+        cancelOverlayAnimations();
+        let needsScroll = false;
+        if (target && typeof target.getBoundingClientRect === 'function') {
+            const reduce = prefersReducedMotion();
+            const vh = global.innerHeight || 800;
+            const vw = document.documentElement.clientWidth || global.innerWidth || 1280;
+            const bottomSafeReserve = vw <= 1140 ? 96 : 24;
+            const popH = controller.popoverEl.getBoundingClientRect().height || controller.popoverEl.offsetHeight || 200;
+            const rect = target.getBoundingClientRect();
+            const minTop = 76;
+            const maxBottomWithPop = vh - bottomSafeReserve - popH - 22;
+            const alreadyVisible = rect.top >= minTop && (
+                rect.bottom <= maxBottomWithPop ||
+                (rect.top - popH - 22 >= minTop && rect.bottom <= vh - bottomSafeReserve)
+            );
+            if (!alreadyVisible) {
+                const room = Math.max(0, vh - bottomSafeReserve - popH - 120);
+                const offset = 92 + Math.max(0, (room - rect.height) / 2);
+                const rawDelta = rect.top - offset;
+                const docHeight = document.documentElement.scrollHeight || vh;
+                const maxScroll = Math.max(0, docHeight - vh);
+                const nextScroll = Math.max(0, Math.min(maxScroll, (global.scrollY || 0) + rawDelta));
+                const actualDelta = nextScroll - (global.scrollY || 0);
+                if (Math.abs(actualDelta) > 4 && typeof global.scrollBy === 'function') {
+                    needsScroll = !reduce;
+                    global.scrollBy({ top: actualDelta, behavior: reduce ? 'instant' : 'smooth' });
+                }
+            }
         }
-        positionSpotlight();
+
+        if (!controller.hasPositionedOnce) {
+            positionSpotlight({ animate: false });
+            if (controller.backdropEl) {
+                controller.backdropEl.classList.add('is-visible');
+            }
+            controller.spotlightEl.classList.add('is-visible');
+            controller.popoverEl.classList.add('is-visible');
+            if (needsScroll && target) {
+                trackTargetDuringScroll(target);
+            }
+        } else if (needsScroll && target) {
+            positionSpotlight({ animate: false });
+            trackTargetDuringScroll(target);
+        } else {
+            positionSpotlight({ animate: true });
+        }
     }
 
     function goToTourStep(index) {
@@ -822,8 +1092,8 @@
                 : (index + (event.shiftKey ? -1 : 1) + controls.length) % controls.length;
             controls[next].focus();
         });
-        listen(global, 'resize', positionSpotlight);
-        listen(global, 'scroll', positionSpotlight, true);
+        listen(global, 'resize', scheduleViewportSync);
+        listen(global, 'scroll', scheduleViewportSync, { capture: true, passive: true });
 
         if (controller.tourType === 'parent') {
             const addBtn = document.getElementById('toggle-add-child-btn');
@@ -956,6 +1226,8 @@
         controller.tourType = persona === 'child' ? 'child' : 'parent';
         controller.tourSteps = controller.tourType === 'child' ? buildChildTourSteps() : buildParentTourSteps();
         controller.tourStepIndex = 0;
+        controller.hasPositionedOnce = false;
+        controller.currentGeom = null;
         controller.tourActive = true;
         if (document.body && document.body.dataset) {
             document.body.dataset.mayTourActive = '1';
@@ -969,15 +1241,24 @@
     function stopTour(options) {
         const opts = options || {};
         global.clearTimeout(controller.advanceTimer);
+        cancelOverlayAnimations();
         clearTourListeners();
         controller.tourActive = false;
+        controller.hasPositionedOnce = false;
+        controller.currentGeom = null;
         if (typeof document !== 'undefined' && document.body && document.body.dataset) {
             delete document.body.dataset.mayTourActive;
         }
+        if (controller.backdropEl) {
+            controller.backdropEl.classList.remove('is-visible');
+            controller.backdropEl.classList.add('hidden');
+        }
         if (controller.spotlightEl) {
+            controller.spotlightEl.classList.remove('is-visible');
             controller.spotlightEl.classList.add('hidden');
         }
         if (controller.popoverEl) {
+            controller.popoverEl.classList.remove('is-visible');
             controller.popoverEl.classList.add('hidden');
         }
         if (opts.skipped && controller.tourType === 'parent' && controller.parentCollapsed == null) {

@@ -40,6 +40,12 @@ class Policy(Base):
     app_rules: Mapped[str] = mapped_column(
         Text, default="[]", nullable=False
     )
+    app_group_budgets: Mapped[str] = mapped_column(
+        Text, default="[]", nullable=False
+    )
+    url_filter_rules: Mapped[str] = mapped_column(
+        Text, default="[]", nullable=False
+    )
     safesearch_enforced: Mapped[bool] = mapped_column(
         Boolean, default=True, nullable=False
     )

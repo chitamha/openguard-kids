@@ -115,6 +115,7 @@ def _fake_tk_bundle(
             events.append("widget")
             self.command = _kwargs.get("command")
             self.text = _kwargs.get("text")
+            self.font = _kwargs.get("font")
             if self.command is not None:
                 buttons.append(self)
 
@@ -487,6 +488,73 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
         assert tr_internal._dashboard_font() == "Segoe UI"
     tr_internal._dashboard_font.cache_clear()
 
+    # Kiểm thử đồng bộ font Be Vietnam Pro cho dialogs & task prompt
+    opt_calls: list[tuple[str, Any]] = []
+    named_calls: list[tuple[str, str]] = []
+
+    class _FakeNamedFont:
+        def __init__(self, name: str) -> None:
+            self._name = name
+
+        def configure(self, **kwargs: Any) -> None:
+            named_calls.append((self._name, str(kwargs.get("family"))))
+
+    fake_font_mod = type(
+        "_FontMod",
+        (),
+        {"nametofont": staticmethod(lambda n: _FakeNamedFont(n))},
+    )()
+    fake_tk_root = type(
+        "_FontRoot",
+        (),
+        {
+            "tk": object(),
+            "option_add": staticmethod(
+                lambda k, v: opt_calls.append((k, v))
+            ),
+        },
+    )()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            dlg_internal.importlib,
+            "import_module",
+            lambda name: (
+                fake_font_mod if name == "tkinter.font" else tk_mod
+            ),
+        )
+        dlg_internal._apply_tk_font_defaults(fake_tk_root, "Be Vietnam Pro")
+    assert opt_calls == [("*Font", ("Be Vietnam Pro", 10))]
+    assert len(named_calls) == len(dlg_internal._TK_NAMED_FONTS)
+    assert all(fam == "Be Vietnam Pro" for _n, fam in named_calls)
+    dlg_internal._apply_tk_font_defaults(object(), "Be Vietnam Pro")
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            tr_internal, "_dashboard_font", lambda: "Be Vietnam Pro"
+        )
+        assert dlg_internal._resolve_ui_font() == "Be Vietnam Pro"
+        assert presenter.show_task_prompt(
+            {
+                "id": 7,
+                "title": "Đọc sách",
+                "description": "20 trang",
+                "reward_minutes": 15,
+            },
+            lambda _tid: None,
+            wait=True,
+        )
+        task_done_btn = [b for b in tk_mod.buttons if b.text == "Đã hoàn thành"]
+        later_btn = [b for b in tk_mod.buttons if b.text == "Để sau"]
+        assert task_done_btn[-1].font == ("Be Vietnam Pro", 10, "bold")
+        assert later_btn[-1].font == ("Be Vietnam Pro", 10)
+        assert presenter.show_content(
+            DialogContent("Alert", "Body", "OGK", "info", "info"),
+            wait=False,
+        )
+        shared_disp.submit(lambda *_a: None, wait=True)
+        alert_btn = [b for b in tk_mod.buttons if b.text == "Đã hiểu"]
+        assert alert_btn[-1].font == ("Be Vietnam Pro", 10, "bold")
+
     cache = LocalCache(tmp_path / "tr.db")
     pipe_srv = NamedPipeServer(cache=cache)
     # Kiểm tra pipe_server từ chối reason > 255 ký tự (NT3)
@@ -516,16 +584,40 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
     for seq, cb in list(tk_mod.bindings):
         if seq == "<Configure>":
             cb(cfg_evt)
-    toggle_btns = [b for b in tk_mod.buttons if b.text == "Xem thêm"]
-    assert len(toggle_btns) == 4
-    toggle_btns[0].command()
-    assert toggle_btns[0].text == "Thu gọn"
-    toggle_btns[0].command()
-    assert toggle_btns[0].text == "Xem thêm"
+    nav_btns = [
+        b
+        for b in tk_mod.buttons
+        if b.text in ("Góc của bé", "Yêu cầu", "Nhật ký")
+    ]
+    assert [b.text for b in nav_btns] == ["Góc của bé", "Yêu cầu", "Nhật ký"]
+    nav_btns[1].command()
+    assert win._active_tab == "requests"
+    nav_btns[2].command()
+    assert win._active_tab == "audit"
+    nav_btns[0].command()
+    assert win._active_tab == "child_view"
     snapshot.update(
-        active_seconds=6761, remaining_seconds=600, policy_version=2
+        active_seconds=6761,
+        remaining_seconds=600,
+        policy_version=2,
+        tasks=[
+            {
+                "id": 9,
+                "title": "Dọn bàn học",
+                "reward_minutes": 10,
+                "status": "assigned",
+            }
+        ],
     )
     assert tk_mod.status_updated.wait(timeout=2)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            tr_internal, "_dashboard_font", lambda: "Be Vietnam Pro"
+        )
+        win._active_win.close_cb()
+        win.open(wait=True)
+    tr_task_btns = [b for b in tk_mod.buttons if b.text == "Đã hoàn thành"]
+    assert tr_task_btns[-1].font == ("Be Vietnam Pro", 10, "bold")
     # Mở lần 2 khi cửa sổ đang mở sẽ lift/focus chứ không tạo Toplevel mới
     win.open(wait=True)
     updated = build_transparency_content(snapshot)
@@ -544,6 +636,116 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
     assert win.submit_more_time(15, "Cần làm bài")["ok"] is True
     assert win.submit_false_block("https://edu.vn/bai1", "Học")["ok"] is True
     assert cache.list_pending_requests()[1]["requested_minutes"] == 0
+    recent = cache.list_recent_requests(limit=10)
+    assert len(recent) == 2
+    assert recent[0]["synced"] is False
+    tr_data = pipe_cli.get_transparency_data(refresh=False)
+    assert tr_data["ok"] is True
+    assert len(tr_data["requests"]) == 2
+    # Kiểm tra helper theme / mascot / audit / request filtering
+    from agent.ui import theme as th_mod
+
+    assert th_mod.make_shield_badge(32).size == (32, 32)
+    assert th_mod.make_rounded_rect(
+        60, 30, 10, th_mod.SURFACE, border=th_mod.BORDER, left_accent=th_mod.TEAL
+    ).size == (60, 30)
+    assert th_mod.make_gradient_rect(
+        60, 14, 7, th_mod.TEAL, th_mod.PRIMARY
+    ).size == (60, 14)
+    for m_name in ("hello", "happy", "soon", "rest", "sent"):
+        assert th_mod.make_may_mascot(m_name, 46, 38).size == (46, 38)
+    for ic_name in (
+        "child_view",
+        "requests",
+        "audit",
+        "clock",
+        "shield",
+        "task",
+        "check",
+        "ban",
+        "eye",
+        "refresh",
+    ):
+        assert th_mod.make_nav_icon(ic_name, th_mod.PRIMARY, 18).size == (
+            18,
+            18,
+        )
+    req_sample = [
+        {"status": "pending", "reason": "a"},
+        {"status": "approved", "reason": "b"},
+    ]
+    assert len(th_mod.filter_child_requests(req_sample, "pending")) == 1
+    assert len(th_mod.filter_child_requests(req_sample, "all")) == 2
+    aud_sample = [
+        {
+            "action": "CREATE_CHILD_REQUEST",
+            "new_value": json.dumps({"requested_minutes": 15}),
+            "timestamp": "2026-12-22T05:00:00Z",
+        },
+        {
+            "action": "UPDATE_POLICY",
+            "old_value": json.dumps({"daily_limit_minutes": 90}),
+            "new_value": json.dumps({"daily_limit_minutes": 120}),
+            "timestamp": "2026-12-22T02:00:00Z",
+        },
+    ]
+    assert len(th_mod.filter_audit_entries(aud_sample, "request")) == 1
+    assert "xin thêm 15 phút" in th_mod.format_audit_entry(aud_sample[0])[
+        "sentence"
+    ]
+    assert "90p → 120p" in th_mod.format_audit_entry(aud_sample[1])["sentence"]
+    # Kiểm thử đồng bộ múi giờ chính sách (08:01 UTC -> 15:01 ở UTC+7)
+    break_status = {
+        "server_online": True,
+        "parent_break_active": True,
+        "parent_break_until": "2026-12-22T08:01:00Z",
+        "policy_tz_offset_minutes": 420,
+    }
+    break_content = build_transparency_content(break_status)
+    assert "15:01" in break_content.parent_break_text
+    assert "UTC" not in break_content.parent_break_text
+    assert "15:01" in format_remaining_tooltip(break_status)
+    assert "UTC" not in format_remaining_tooltip(break_status)
+    # Kiểm thử naive UTC (không đuôi Z) vẫn đổi đúng sang UTC+7
+    assert th_mod.format_iso_policy_time(
+        "2026-12-22T08:01:00", offset_minutes=420
+    ) == ("22/12/2026", "15:01", "15:01 22/12/2026")
+    # Kiểm thử khóa cấu trúc không đổi khi float giây nhảy (chống reload)
+    c1 = build_transparency_content(
+        {
+            "server_online": True,
+            "policy_version": 28,
+            "active_seconds": 60.1,
+            "remaining_seconds": 6000.9,
+            "app_group_budgets": [
+                {
+                    "group_name": "games",
+                    "label": "Trò chơi",
+                    "used_seconds": 10.2,
+                    "daily_limit_minutes": 45,
+                }
+            ],
+        }
+    )
+    c2 = build_transparency_content(
+        {
+            "server_online": True,
+            "policy_version": 28,
+            "active_seconds": 65.8,
+            "remaining_seconds": 5995.2,
+            "app_group_budgets": [
+                {
+                    "group_name": "games",
+                    "label": "Trò chơi",
+                    "used_seconds": 15.9,
+                    "daily_limit_minutes": 45,
+                }
+            ],
+        }
+    )
+    assert tr_internal._visual_structural_key(
+        c1
+    ) == tr_internal._visual_structural_key(c2)
 
     rendered_cb: list[Any] = []
     win_custom = TransparencyWindow(

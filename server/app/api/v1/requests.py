@@ -33,14 +33,19 @@ from server.app.api.v1.auth import (
     record_audit_log,
 )
 from server.app.api.v1.policy import (
+    _parse_app_group_budgets,
     _parse_app_rules,
     _parse_blocked_hashes,
+    _parse_url_filter_rules,
     _verify_and_build_policy_response,
     create_signed_policy_row,
     ensure_latest_policy,
 )
 from server.app.api.v1.ws import manager
+from server.app.core.bonus_time import record_bonus_grant
+from server.app.core.config import settings
 from server.app.core.domain_seed import collect_child_domain_lists
+from server.app.core.rate_limit import limiter
 from server.app.core.security import extract_client_ip
 from server.app.db.base import utc_now
 from server.app.db.session import get_db
@@ -249,6 +254,8 @@ def _apply_unblock_domain(
         blocked_app_hashes=_parse_blocked_hashes(current.blocked_app_hashes),
         app_control_mode=current.app_control_mode or "blocklist",
         app_rules=_parse_app_rules(current.app_rules),
+        app_group_budgets=_parse_app_group_budgets(current.app_group_budgets),
+        url_filter_rules=_parse_url_filter_rules(current.url_filter_rules),
         safesearch_enforced=current.safesearch_enforced,
     )
     db.flush()
@@ -334,6 +341,8 @@ def _apply_unblock_app(
         blocked_app_hashes=hashes,
         app_control_mode=app_mode,
         app_rules=updated_rules,
+        app_group_budgets=_parse_app_group_budgets(current.app_group_budgets),
+        url_filter_rules=_parse_url_filter_rules(current.url_filter_rules),
         safesearch_enforced=current.safesearch_enforced,
     )
     db.flush()
@@ -346,6 +355,7 @@ def _apply_unblock_app(
     response_model=ChildRequestResponse,
     status_code=status.HTTP_201_CREATED,
 )
+@limiter.limit(settings.REQUESTS_WRITE_RATE_LIMIT)
 async def create_child_request(
     payload: ChildRequestCreateRequest,
     request: Request,
@@ -495,6 +505,7 @@ def list_requests(
 
 
 @router.post("/{request_id}/resolve", response_model=ChildRequestResponse)
+@limiter.limit(settings.REQUESTS_WRITE_RATE_LIMIT)
 async def resolve_child_request(
     request_id: int,
     payload: ChildRequestResolveRequest,
@@ -569,6 +580,15 @@ async def resolve_child_request(
     )
     grants: dict[str, dict[str, Any]] = {}
     if granted > 0:
+        record_bonus_grant(
+            db,
+            child_id=child.id,
+            minutes=granted,
+            source="request_approved",
+            command_id=f"req:{req_row.id}",
+            actor_id=current_user.id,
+            reason=req_row.reason or "Phụ huynh duyệt yêu cầu thêm giờ",
+        )
         for (dev_id,) in dev_rows:
             grants[dev_id] = {
                 "minutes": granted,

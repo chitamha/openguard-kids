@@ -20,6 +20,7 @@ import os
 import unicodedata
 from collections.abc import Sequence
 from datetime import date
+from pathlib import Path
 from typing import Annotated, Any, Literal
 from xml.sax.saxutils import escape as xml_escape
 
@@ -45,13 +46,26 @@ from server.app.api.v1.auth import (
 )
 from server.app.api.v1.reports import build_child_report
 from server.app.core.config import settings
+from server.app.core.rate_limit import limiter
 from server.app.core.security import extract_client_ip
 from server.app.db.session import get_db
 from server.app.models.user import User
 from server.app.schemas.report import ChildReportResponse, TopSubjectItem
 
 _CSV_FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
+_BUNDLED_FONT_DIR = (
+    Path(__file__).resolve().parents[4]
+    / "dashboard"
+    / "static"
+    / "fonts"
+    / "be-vietnam-pro"
+)
 _DEFAULT_FONT_CANDIDATES: tuple[tuple[str, str, str], ...] = (
+    (
+        "OGKReportBeVietnamPro",
+        str(_BUNDLED_FONT_DIR / "BeVietnamPro-Regular.ttf"),
+        str(_BUNDLED_FONT_DIR / "BeVietnamPro-Bold.ttf"),
+    ),
     (
         "OGKReportArial",
         r"C:\Windows\Fonts\arial.ttf",
@@ -437,6 +451,7 @@ def render_report_pdf(
 
 
 @router.get("/children/{child_id}/csv")
+@limiter.limit(settings.EXPORT_RATE_LIMIT)
 def export_child_report_csv(
     child_id: int,
     request: Request,
@@ -491,6 +506,7 @@ def export_child_report_csv(
 
 
 @router.get("/children/{child_id}/pdf")
+@limiter.limit(settings.EXPORT_RATE_LIMIT)
 def export_child_report_pdf(
     child_id: int,
     request: Request,

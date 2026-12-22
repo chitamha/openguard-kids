@@ -66,6 +66,10 @@
                 <input id="login-password" type="password" autocomplete="current-password" required placeholder="Nhập mật khẩu">
                 <button type="button" class="reveal" aria-controls="login-password">Hiện mật khẩu</button>
             </div>
+            <div id="login-totp-group" class="form-group hidden">
+                <label for="login-totp-code">Mã xác thực 2 bước (TOTP 6 số)</label>
+                <input id="login-totp-code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="Nhập mã 6 số từ ứng dụng xác thực">
+            </div>
             <button type="submit" id="login-submit" class="btn btn-primary btn-pill btn-block">
                 Đăng nhập
             </button>
@@ -164,18 +168,28 @@ document.querySelectorAll('.reveal').forEach(button => {
         const submitBtn = document.getElementById('login-submit');
         submitBtn.disabled = true;
         try {
+            const loginPayload = {
+                email: document.getElementById('login-email').value,
+                password: document.getElementById('login-password').value
+            };
+            const totpVal = (document.getElementById('login-totp-code').value || '').trim();
+            if (totpVal) {
+                loginPayload.totp_code = totpVal;
+            }
             const res = await fetch('/api/v1/auth/login', {
                 method: 'POST',
                 credentials: 'include',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    email: document.getElementById('login-email').value,
-                    password: document.getElementById('login-password').value
-                })
+                body: JSON.stringify(loginPayload)
             });
             const data = await res.json();
             if (!res.ok) {
                 const detail = data && data.detail;
+                if (detail && detail.error_code === 'TOTP_REQUIRED') {
+                    const totpGroup = document.getElementById('login-totp-group');
+                    totpGroup.classList.remove('hidden');
+                    document.getElementById('login-totp-code').focus();
+                }
                 const msg = (detail && detail.message) || 'Đăng nhập thất bại.';
                 showAlert(msg, 'error');
                 return;

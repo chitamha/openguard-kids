@@ -272,6 +272,8 @@ class LocalCache:
                     blocked_app_hashes TEXT NOT NULL,
                     app_control_mode TEXT NOT NULL DEFAULT 'blocklist',
                     app_rules TEXT NOT NULL DEFAULT '[]',
+                    app_group_budgets TEXT NOT NULL DEFAULT '[]',
+                    url_filter_rules TEXT NOT NULL DEFAULT '[]',
                     blocked_domains TEXT NOT NULL,
                     whitelist_domains TEXT NOT NULL,
                     quota_limited_domains TEXT NOT NULL DEFAULT '[]',
@@ -306,6 +308,16 @@ class LocalCache:
                 conn.execute(
                     "ALTER TABLE cached_policy "
                     "ADD COLUMN app_rules TEXT NOT NULL DEFAULT '[]';"
+                )
+            if "app_group_budgets" not in policy_cols:
+                conn.execute(
+                    "ALTER TABLE cached_policy "
+                    "ADD COLUMN app_group_budgets TEXT NOT NULL DEFAULT '[]';"
+                )
+            if "url_filter_rules" not in policy_cols:
+                conn.execute(
+                    "ALTER TABLE cached_policy "
+                    "ADD COLUMN url_filter_rules TEXT NOT NULL DEFAULT '[]';"
                 )
             if "quota_limited_domains" not in policy_cols:
                 conn.execute(
@@ -405,6 +417,14 @@ class LocalCache:
         app_rules = [
             dict(r) for r in raw_rules if isinstance(r, Mapping)
         ]
+        raw_budgets = policy.get("app_group_budgets", [])
+        app_group_budgets = [
+            dict(b) for b in raw_budgets if isinstance(b, Mapping)
+        ]
+        raw_url_rules = policy.get("url_filter_rules", [])
+        url_filter_rules = [
+            dict(u) for u in raw_url_rules if isinstance(u, Mapping)
+        ]
         has_blocked = (
             "blocked_domains" in policy
             and policy["blocked_domains"] is not None
@@ -444,6 +464,8 @@ class LocalCache:
             "blocked_app_hashes": blocked_hashes,
             "app_control_mode": app_mode,
             "app_rules": app_rules,
+            "app_group_budgets": app_group_budgets,
+            "url_filter_rules": url_filter_rules,
             "blocked_domains": blocked_domains,
             "whitelist_domains": whitelist_domains,
             "quota_limited_domains": quota_limited_domains,
@@ -462,11 +484,12 @@ class LocalCache:
                     id, policy_id, child_id, policy_version,
                     daily_limit_minutes, weekend_limit_minutes,
                     schedule_matrix, blocked_app_hashes, app_control_mode,
-                    app_rules, blocked_domains, whitelist_domains,
+                    app_rules, app_group_budgets, url_filter_rules,
+                    blocked_domains, whitelist_domains,
                     quota_limited_domains, schedule_limited_domains,
                     safesearch_enforced, hmac_signature, updated_at
                 )
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     policy_id = excluded.policy_id,
                     child_id = excluded.child_id,
@@ -477,6 +500,8 @@ class LocalCache:
                     blocked_app_hashes = excluded.blocked_app_hashes,
                     app_control_mode = excluded.app_control_mode,
                     app_rules = excluded.app_rules,
+                    app_group_budgets = excluded.app_group_budgets,
+                    url_filter_rules = excluded.url_filter_rules,
                     blocked_domains = excluded.blocked_domains,
                     whitelist_domains = excluded.whitelist_domains,
                     quota_limited_domains = excluded.quota_limited_domains,
@@ -496,6 +521,8 @@ class LocalCache:
                     json.dumps(blocked_hashes),
                     app_mode,
                     json.dumps(app_rules, ensure_ascii=False),
+                    json.dumps(app_group_budgets, ensure_ascii=False),
+                    json.dumps(url_filter_rules, ensure_ascii=False),
                     json.dumps(blocked_domains),
                     json.dumps(whitelist_domains),
                     json.dumps(quota_limited_domains),
@@ -533,6 +560,12 @@ class LocalCache:
                     row["app_control_mode"] or "blocklist"
                 ),
                 "app_rules": json.loads(row["app_rules"] or "[]"),
+                "app_group_budgets": json.loads(
+                    row["app_group_budgets"] or "[]"
+                ),
+                "url_filter_rules": json.loads(
+                    row["url_filter_rules"] or "[]"
+                ),
                 "blocked_domains": json.loads(row["blocked_domains"]),
                 "whitelist_domains": json.loads(row["whitelist_domains"]),
                 "quota_limited_domains": json.loads(
@@ -880,6 +913,44 @@ class LocalCache:
                     "requested_minutes": int(row["requested_minutes"]),
                     "target_subject": str(row["target_subject"]),
                     "created_at": str(row["created_at"]),
+                }
+                for row in rows
+            ]
+
+    def list_recent_requests(
+        self,
+        limit: int = 25,
+    ) -> list[dict[str, Any]]:
+        """Liệt kê yêu cầu NT3 gần nhất cục bộ (gồm cả chờ gửi & đã gửi)."""
+        if limit <= 0:
+            raise ValueError("limit must be positive.")
+
+        with self._lock, contextlib.closing(
+            sqlite3.connect(self._db_path, timeout=5.0)
+        ) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """
+                SELECT id, request_type, reason, requested_minutes,
+                       target_subject, synced, created_at
+                FROM child_request_queue
+                ORDER BY id DESC LIMIT ?;
+                """,
+                (limit,),
+            ).fetchall()
+            return [
+                {
+                    "id": int(row["id"]),
+                    "request_type": str(row["request_type"]),
+                    "reason": str(row["reason"]),
+                    "requested_minutes": int(row["requested_minutes"]),
+                    "target_subject": str(row["target_subject"]),
+                    "synced": bool(row["synced"]),
+                    "status": "pending",
+                    "parent_response": "",
+                    "granted_minutes": None,
+                    "created_at": str(row["created_at"]),
+                    "resolved_at": None,
                 }
                 for row in rows
             ]
