@@ -8,7 +8,7 @@ try {
     New-Item -ItemType Directory -Force -Path '.cache','dist\dev' | Out-Null
     & '.\.venv\Scripts\python.exe' -c "from agent.ui.tray import create_tray_icon_image; create_tray_icon_image('#6146ce', 256).save('.cache/agent-launcher.ico', sizes=[(n,n) for n in (16,24,32,48,64,128,256)])"
     if ($LASTEXITCODE) { throw 'Cannot create agent icon.' }
-    & $compiler /nologo /target:winexe /optimize+ "/win32icon:$icon" "/out:$exe" /reference:System.ServiceProcess.dll /reference:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'AgentLauncher.cs')
+    & $compiler /nologo /target:winexe /optimize+ "/win32icon:$icon" "/out:$exe" /reference:System.ServiceProcess.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll (Join-Path $PSScriptRoot 'AgentLauncher.cs')
     if ($LASTEXITCODE) { throw 'Cannot build Agent launcher.' }
     $check = Start-Process -FilePath $exe -ArgumentList '--check' -WindowStyle Hidden -PassThru -Wait
     if ($check.ExitCode) { throw 'Check that the Windows service and .venv are installed.' }

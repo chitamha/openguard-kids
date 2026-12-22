@@ -1,6 +1,8 @@
 ﻿using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Text;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.ServiceProcess;
@@ -63,6 +65,23 @@ internal static class AgentLauncher
         }
     }
 
+    static Font LoadDashboardFont(float size, out PrivateFontCollection fonts)
+    {
+        fonts = new PrivateFontCollection();
+#if PACKAGED
+        string ttf = Path.Combine(Root, @"_internal\dashboard-fonts\BeVietnamPro-Regular.ttf");
+#else
+        string ttf = Path.Combine(Root, @"agent\installer\windows\fonts\BeVietnamPro-Regular.ttf");
+#endif
+        if (File.Exists(ttf))
+        {
+            fonts.AddFontFile(ttf);
+            if (fonts.Families.Length > 0)
+                return new Font(fonts.Families[0], size, FontStyle.Regular);
+        }
+        return new Font(SystemFonts.MessageBoxFont.FontFamily, size, FontStyle.Regular);
+    }
+
     [STAThread]
     static int Main(string[] args)
     {
@@ -104,18 +123,25 @@ internal static class AgentLauncher
                 if (service.Status != ServiceControllerStatus.Running)
                     throw new Exception("Dịch vụ đã dừng. Hãy kiểm tra cấu hình Agent.");
                 using (var confirmation = new Form {
-                    Text = Title, Width = 360, Height = 105, StartPosition = FormStartPosition.CenterScreen,
+                    Text = Title, Width = 380, Height = 110, StartPosition = FormStartPosition.CenterScreen,
                     FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
                     ShowInTaskbar = false, ShowIcon = false
                 })
                 using (var timer = new System.Windows.Forms.Timer { Interval = 2200 })
                 {
-                    confirmation.Controls.Add(new Label {
-                        Text = "OpenGuard Kids Agent đang chạy.", AutoSize = true, Left = 24, Top = 22
-                    });
-                    timer.Tick += (sender, e) => confirmation.Close();
-                    timer.Start();
-                    confirmation.ShowDialog();
+                    PrivateFontCollection fonts;
+                    using (var uiFont = LoadDashboardFont(9.5f, out fonts))
+                    using (fonts)
+                    {
+                        confirmation.Font = uiFont;
+                        confirmation.Controls.Add(new Label {
+                            Text = "OpenGuard Kids Agent đang chạy.", AutoSize = true, Left = 24, Top = 22,
+                            Font = uiFont
+                        });
+                        timer.Tick += (sender, e) => confirmation.Close();
+                        timer.Start();
+                        confirmation.ShowDialog();
+                    }
                 }
                 return 0;
             }

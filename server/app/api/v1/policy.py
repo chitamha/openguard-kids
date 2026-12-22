@@ -9,6 +9,7 @@ API Quản lý Hồ sơ Trẻ em & Chính sách ký số HMAC-SHA256 (F1, F4, F5
 
 import json
 import uuid
+from datetime import timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -23,11 +24,18 @@ from server.app.api.v1.auth import (
     record_audit_log,
 )
 from server.app.api.v1.ws import manager
+from server.app.core.bonus_time import (
+    get_active_parent_break_until,
+    get_bonus_minutes_for_date,
+    to_naive_utc,
+)
+from server.app.core.config import settings
 from server.app.core.domain_seed import (
     collect_child_domain_lists,
     default_policy_limits_for_age,
     seed_domains_from_file,
 )
+from server.app.core.rate_limit import limiter
 from server.app.core.security import (
     derive_child_hmac_secret,
     extract_client_ip,
@@ -35,11 +43,12 @@ from server.app.core.security import (
     sign_hmac_sha256,
     verify_hmac_sha256,
 )
+from server.app.db.base import utc_now
 from server.app.db.session import get_db
 from server.app.models.audit_log import AuditLog
 from server.app.models.child import Child
 from server.app.models.device import Device
-from server.app.models.pending_command import mark_removed
+from server.app.models.pending_command import enqueue, mark_removed
 from server.app.models.policy import Policy
 from server.app.models.user import User
 from server.app.schemas.auth import (
@@ -54,6 +63,8 @@ from server.app.schemas.policy import (
     ChildResponse,
     ChildUpdateRequest,
     ChildViewAccountRequest,
+    ParentBreakRequest,
+    ParentBreakResponse,
     PolicyResponse,
     PolicyUpdateRequest,
     build_policy_signing_payload,
@@ -77,10 +88,37 @@ def _parse_app_rules(raw_rules: str | None) -> list[dict[str, Any]]:
     return [dict(item) for item in loaded if isinstance(item, dict)]
 
 
+def _parse_app_group_budgets(raw_budgets: str | None) -> list[dict[str, Any]]:
+    loaded = json.loads(raw_budgets or "[]")
+    if not isinstance(loaded, list):
+        return []
+    return [dict(item) for item in loaded if isinstance(item, dict)]
+
+
+def _parse_url_filter_rules(raw_rules: str | None) -> list[dict[str, Any]]:
+    loaded = json.loads(raw_rules or "[]")
+    if not isinstance(loaded, list):
+        return []
+    return [dict(item) for item in loaded if isinstance(item, dict)]
+
+
+def _child_to_response(child: Child) -> ChildResponse:
+    return ChildResponse(
+        id=child.id,
+        parent_id=child.parent_id,
+        name=child.name,
+        age=child.age,
+        parent_break_until=get_active_parent_break_until(child),
+        created_at=child.created_at,
+    )
+
+
 def _policy_snapshot(policy: Policy) -> dict[str, Any]:
     hashes = _parse_blocked_hashes(policy.blocked_app_hashes)
     mode = (policy.app_control_mode or "blocklist").strip().lower()
     rules = _parse_app_rules(policy.app_rules)
+    budgets = _parse_app_group_budgets(policy.app_group_budgets)
+    url_rules = _parse_url_filter_rules(policy.url_filter_rules)
     return build_policy_signing_payload(
         child_id=policy.child_id,
         policy_version=policy.version,
@@ -91,6 +129,8 @@ def _policy_snapshot(policy: Policy) -> dict[str, Any]:
         safesearch_enforced=policy.safesearch_enforced,
         app_control_mode=mode,
         app_rules=rules,
+        app_group_budgets=budgets,
+        url_filter_rules=url_rules,
     )
 
 
@@ -105,12 +145,16 @@ def create_signed_policy_row(
     blocked_app_hashes: list[str] | None = None,
     app_control_mode: str = "blocklist",
     app_rules: list[dict[str, Any]] | None = None,
+    app_group_budgets: list[dict[str, Any]] | None = None,
+    url_filter_rules: list[dict[str, Any]] | None = None,
     safesearch_enforced: bool = True,
 ) -> Policy:
     """Tạo và ký số HMAC-SHA256 một bản ghi Policy mới trong DB."""
     hashes = list(blocked_app_hashes) if blocked_app_hashes is not None else []
     clean_mode = (app_control_mode or "blocklist").strip().lower()
     rules = list(app_rules) if app_rules is not None else []
+    budgets = list(app_group_budgets) if app_group_budgets is not None else []
+    url_rules = list(url_filter_rules) if url_filter_rules is not None else []
     signing_payload = build_policy_signing_payload(
         child_id=child_id,
         policy_version=version,
@@ -121,6 +165,8 @@ def create_signed_policy_row(
         safesearch_enforced=safesearch_enforced,
         app_control_mode=clean_mode,
         app_rules=rules,
+        app_group_budgets=budgets,
+        url_filter_rules=url_rules,
     )
     child_secret = derive_child_hmac_secret(child_id)
     signature = sign_hmac_sha256(signing_payload, secret_key=child_secret)
@@ -133,6 +179,8 @@ def create_signed_policy_row(
         blocked_app_hashes=json.dumps(hashes),
         app_control_mode=clean_mode,
         app_rules=json.dumps(rules, ensure_ascii=False),
+        app_group_budgets=json.dumps(budgets, ensure_ascii=False),
+        url_filter_rules=json.dumps(url_rules, ensure_ascii=False),
         safesearch_enforced=safesearch_enforced,
         hmac_signature=signature,
     )
@@ -199,6 +247,8 @@ def _verify_and_build_policy_response(
     ) = collect_child_domain_lists(db, policy.child_id)
     app_mode = (policy.app_control_mode or "blocklist").strip().lower()
     app_rules = _parse_app_rules(policy.app_rules)
+    app_group_budgets = _parse_app_group_budgets(policy.app_group_budgets)
+    url_filter_rules = _parse_url_filter_rules(policy.url_filter_rules)
     wire_payload = build_policy_signing_payload(
         child_id=policy.child_id,
         policy_version=policy.version,
@@ -213,8 +263,13 @@ def _verify_and_build_policy_response(
         safesearch_enforced=policy.safesearch_enforced,
         app_control_mode=app_mode,
         app_rules=app_rules,
+        app_group_budgets=app_group_budgets,
+        url_filter_rules=url_filter_rules,
     )
     wire_signature = sign_hmac_sha256(wire_payload, secret_key=child_secret)
+    child_row = db.query(Child).filter(Child.id == policy.child_id).first()
+    active_break = get_active_parent_break_until(child_row)
+    bonus_today = get_bonus_minutes_for_date(db, policy.child_id)
 
     return PolicyResponse(
         id=policy.id,
@@ -229,9 +284,13 @@ def _verify_and_build_policy_response(
         blocked_app_hashes=snapshot["blocked_app_hashes"],
         app_control_mode=app_mode,
         app_rules=app_rules,
+        app_group_budgets=app_group_budgets,
+        url_filter_rules=url_filter_rules,
         safesearch_enforced=policy.safesearch_enforced,
         hmac_signature=wire_signature,
         updated_at=policy.updated_at,
+        parent_break_until=active_break,
+        bonus_minutes_today=bonus_today,
         blocked_domains=blocked_domains,
         whitelist_domains=whitelist_domains,
         quota_limited_domains=quota_limited_domains,
@@ -288,7 +347,7 @@ def create_child_profile(
     )
     db.commit()
     db.refresh(child)
-    return ChildResponse.model_validate(child)
+    return _child_to_response(child)
 
 
 @router.get("/children", response_model=list[ChildResponse])
@@ -305,7 +364,7 @@ def list_child_profiles(
     elif current_user.role != USER_ROLE_ADMIN:
         query = query.filter(Child.parent_id == current_user.id)
     children = query.order_by(Child.id.asc()).all()
-    return [ChildResponse.model_validate(c) for c in children]
+    return [_child_to_response(c) for c in children]
 
 
 @router.get("/children/{child_id}", response_model=ChildResponse)
@@ -316,7 +375,7 @@ def get_child_profile(
 ) -> ChildResponse:
     """Lấy chi tiết một hồ sơ trẻ (chống IDOR ở tầng DB)."""
     child = authorize_child_read_or_403(db, child_id, (current_user, None))
-    return ChildResponse.model_validate(child)
+    return _child_to_response(child)
 
 
 @router.put("/children/{child_id}", response_model=ChildResponse)
@@ -349,7 +408,7 @@ def update_child_profile(
     )
     db.commit()
     db.refresh(child)
-    return ChildResponse.model_validate(child)
+    return _child_to_response(child)
 
 
 @router.delete("/children/{child_id}")
@@ -449,6 +508,7 @@ def get_child_policy(
 
 
 @router.put("/{child_id}", response_model=PolicyResponse)
+@limiter.limit(settings.POLICY_WRITE_RATE_LIMIT)
 async def update_child_policy(
     child_id: int,
     payload: PolicyUpdateRequest,
@@ -491,6 +551,16 @@ async def update_child_policy(
         if payload.app_rules is not None
         else _parse_app_rules(current.app_rules)
     )
+    app_group_budgets = (
+        [item.model_dump() for item in payload.app_group_budgets]
+        if payload.app_group_budgets is not None
+        else _parse_app_group_budgets(current.app_group_budgets)
+    )
+    url_filter_rules = (
+        [item.model_dump() for item in payload.url_filter_rules]
+        if payload.url_filter_rules is not None
+        else _parse_url_filter_rules(current.url_filter_rules)
+    )
     safesearch = (
         payload.safesearch_enforced
         if payload.safesearch_enforced is not None
@@ -508,6 +578,8 @@ async def update_child_policy(
         blocked_app_hashes=blocked_hashes,
         app_control_mode=app_mode,
         app_rules=app_rules,
+        app_group_budgets=app_group_budgets,
+        url_filter_rules=url_filter_rules,
         safesearch_enforced=safesearch,
     )
     db.flush()
@@ -547,6 +619,160 @@ async def update_child_policy(
         dispatch_results.append(dispatch_res)
 
     return response.model_copy(update={"sync_dispatch": dispatch_results})
+
+
+@router.post("/{child_id}/parent-break", response_model=ParentBreakResponse)
+@limiter.limit(settings.PARENT_BREAK_RATE_LIMIT)
+async def start_parent_break(
+    child_id: int,
+    payload: ParentBreakRequest,
+    request: Request,
+    current_user: Annotated[User, Depends(get_current_parent)],
+    db: Annotated[Session, Depends(get_db)],
+) -> ParentBreakResponse:
+    """Bật chế độ tạm nghỉ của phụ huynh (tạm dừng kiểm soát mặc định 2h)."""
+    child = get_owned_child_or_403(db, child_id, current_user)
+    now_naive = to_naive_utc(utc_now())
+    assert now_naive is not None
+    until_dt = now_naive + timedelta(minutes=payload.duration_minutes)
+    until_iso = until_dt.isoformat() + "Z"
+    child.parent_break_until = until_dt
+
+    dev_ids = [
+        str(row[0])
+        for row in db.query(Device.device_id)
+        .filter(Device.child_id == child.id, Device.is_active.is_(True))
+        .all()
+    ]
+    cmd_params: dict[str, Any] = {
+        "duration_minutes": payload.duration_minutes,
+        "until": until_iso,
+        "reason": payload.reason,
+        "command_id": f"cmd_break_{uuid.uuid4().hex[:12]}",
+    }
+    for dev_id in dev_ids:
+        enqueue(db, dev_id, "PAUSE_CONTROLS", cmd_params)
+
+    record_audit_log(
+        db,
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        action="PARENT_BREAK_START",
+        target_child_id=child.id,
+        new_value=json.dumps(
+            {
+                "duration_minutes": payload.duration_minutes,
+                "parent_break_until": until_iso,
+                "reason": payload.reason,
+            },
+            ensure_ascii=False,
+        ),
+        ip_address=extract_client_ip(request),
+    )
+    db.commit()
+
+    dispatches: list[dict[str, Any]] = []
+    for dev_id in dev_ids:
+        dispatches.append(
+            await manager.send_emergency_command(
+                device_id=dev_id,
+                action="PAUSE_CONTROLS",
+                params=cmd_params,
+            )
+        )
+    await manager.send_to_parent_dashboards(
+        child.parent_id,
+        {
+            "type": "PARENT_BREAK_UPDATED",
+            "child_id": child.id,
+            "active": True,
+            "parent_break_until": until_iso,
+            "remaining_seconds": payload.duration_minutes * 60,
+        },
+    )
+    return ParentBreakResponse(
+        child_id=child.id,
+        active=True,
+        parent_break_until=until_dt,
+        remaining_seconds=payload.duration_minutes * 60,
+        dispatch_results=dispatches,
+    )
+
+
+@router.delete(
+    "/{child_id}/parent-break", response_model=ParentBreakResponse
+)
+@limiter.limit(settings.PARENT_BREAK_RATE_LIMIT)
+async def stop_parent_break(
+    child_id: int,
+    request: Request,
+    current_user: Annotated[User, Depends(get_current_parent)],
+    db: Annotated[Session, Depends(get_db)],
+) -> ParentBreakResponse:
+    """Kết thúc sớm chế độ tạm nghỉ và bật lại toàn bộ kiểm soát."""
+    child = get_owned_child_or_403(db, child_id, current_user)
+    old_until = (
+        child.parent_break_until.isoformat() + "Z"
+        if child.parent_break_until is not None
+        else None
+    )
+    child.parent_break_until = None
+
+    dev_ids = [
+        str(row[0])
+        for row in db.query(Device.device_id)
+        .filter(Device.child_id == child.id, Device.is_active.is_(True))
+        .all()
+    ]
+    cmd_params: dict[str, Any] = {
+        "reason": "Phụ huynh đã bật lại kiểm soát",
+        "command_id": f"cmd_resume_{uuid.uuid4().hex[:12]}",
+    }
+    for dev_id in dev_ids:
+        enqueue(db, dev_id, "RESUME_CONTROLS", cmd_params)
+
+    record_audit_log(
+        db,
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        action="PARENT_BREAK_END",
+        target_child_id=child.id,
+        old_value=json.dumps(
+            {"parent_break_until": old_until}, ensure_ascii=False
+        ),
+        new_value=json.dumps(
+            {"parent_break_until": None}, ensure_ascii=False
+        ),
+        ip_address=extract_client_ip(request),
+    )
+    db.commit()
+
+    dispatches: list[dict[str, Any]] = []
+    for dev_id in dev_ids:
+        dispatches.append(
+            await manager.send_emergency_command(
+                device_id=dev_id,
+                action="RESUME_CONTROLS",
+                params=cmd_params,
+            )
+        )
+    await manager.send_to_parent_dashboards(
+        child.parent_id,
+        {
+            "type": "PARENT_BREAK_UPDATED",
+            "child_id": child.id,
+            "active": False,
+            "parent_break_until": None,
+            "remaining_seconds": 0,
+        },
+    )
+    return ParentBreakResponse(
+        child_id=child.id,
+        active=False,
+        parent_break_until=None,
+        remaining_seconds=0,
+        dispatch_results=dispatches,
+    )
 
 
 @router.post(

@@ -58,6 +58,9 @@ class ChildReportResponse(BaseModel):
     total_events: int = Field(default=0, ge=0)
     daily_limit_minutes: int = Field(default=120, ge=0)
     weekend_limit_minutes: int = Field(default=180, ge=0)
+    bonus_minutes: int = Field(default=0, ge=0)
+    effective_daily_limit_minutes: int = Field(default=120, ge=0)
+    parent_break_until: str | None = None
     daily_usage: list[DailyUsagePoint] = Field(default_factory=list)
     top_apps: list[TopSubjectItem] = Field(default_factory=list)
     top_domains: list[TopSubjectItem] = Field(default_factory=list)

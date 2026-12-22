@@ -48,6 +48,14 @@ from server.app.core.security import (
     resolve_cookie_secure,
     verify_password,
 )
+from server.app.core.totp import (
+    TOTP_ISSUER,
+    build_otpauth_uri,
+    decrypt_totp_secret,
+    encrypt_totp_secret,
+    generate_totp_secret,
+    verify_totp_code,
+)
 from server.app.db.base import utc_now
 from server.app.db.session import get_db
 from server.app.models.audit_log import AuditLog
@@ -63,6 +71,11 @@ from server.app.schemas.auth import (
     LoginRequest,
     RegisterRequest,
     TokenResponse,
+    TotpCodeRequest,
+    TotpDisableRequest,
+    TotpSetupResponse,
+    TotpStatusResponse,
+    TotpVerifyResponse,
     UserResponse,
 )
 
@@ -270,7 +283,21 @@ class LoginRateLimiter:
             self._on_clear()
 
 
-login_rate_limiter = LoginRateLimiter(on_clear=limiter.reset)
+_totp_replay_lock = threading.Lock()
+_last_login_totp_step: dict[int, int] = {}
+
+
+def _clear_totp_replay_cache() -> None:
+    with _totp_replay_lock:
+        _last_login_totp_step.clear()
+
+
+def _on_rate_limiter_clear() -> None:
+    limiter.reset()
+    _clear_totp_replay_cache()
+
+
+login_rate_limiter = LoginRateLimiter(on_clear=_on_rate_limiter_clear)
 
 
 def record_audit_log(
@@ -899,6 +926,46 @@ def login_parent(
             },
         )
 
+    if user.totp_enabled:
+        raw_code = (payload.totp_code or "").strip()
+        if not raw_code:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={
+                    "error_code": "TOTP_REQUIRED",
+                    "message": (
+                        "Tài khoản đã bật xác thực 2 bước. "
+                        "Vui lòng nhập mã TOTP 6 chữ số."
+                    ),
+                },
+            )
+        secret = decrypt_totp_secret(user.totp_secret_encrypted)
+        matched_step = (
+            verify_totp_code(secret, raw_code) if secret else None
+        )
+        with _totp_replay_lock:
+            last_step = _last_login_totp_step.get(user.id)
+            replayed = (
+                matched_step is not None
+                and last_step is not None
+                and matched_step <= last_step
+            )
+            if matched_step is not None and not replayed:
+                _last_login_totp_step[user.id] = matched_step
+        if matched_step is None or replayed:
+            login_rate_limiter.record_failure(
+                payload.email, ip_address=client_ip
+            )
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={
+                    "error_code": "INVALID_TOTP_CODE",
+                    "message": (
+                        "Mã TOTP không hợp lệ hoặc đã được sử dụng."
+                    ),
+                },
+            )
+
     login_rate_limiter.reset_account(payload.email, ip_address=client_ip)
     session = _create_parent_session(db, user.id)
     record_audit_log(
@@ -1074,3 +1141,186 @@ def get_me(
 ) -> UserResponse:
     """Trả về hồ sơ tài khoản đang đăng nhập (parent/child-view/admin)."""
     return UserResponse.model_validate(current_user)
+
+
+def _check_totp_lock_or_429(email: str, client_ip: str) -> str:
+    bucket_key = f"totp:{email}"
+    locked, retry_after, _scope = login_rate_limiter.check_lock(
+        bucket_key, ip_address=client_ip
+    )
+    if locked:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": str(retry_after)},
+            detail={
+                "error_code": "TOTP_RATE_LIMITED",
+                "message": (
+                    "Thử sai mã TOTP quá nhiều lần. "
+                    "Vui lòng đợi 15 phút."
+                ),
+                "retry_after_seconds": retry_after,
+            },
+        )
+    return bucket_key
+
+
+@router.post("/totp/setup", response_model=TotpSetupResponse)
+@limiter.limit(settings.AUTH_TOTP_RATE_LIMIT)
+def setup_parent_totp(
+    request: Request,
+    current_user: Annotated[User, Depends(get_current_parent)],
+    db: Annotated[Session, Depends(get_db)],
+) -> TotpSetupResponse:
+    """Khởi tạo khóa bí mật TOTP mới (lưu mã hóa AES-256-GCM tạm thời)."""
+    secret = generate_totp_secret()
+    current_user.totp_pending_secret_encrypted = encrypt_totp_secret(secret)
+    record_audit_log(
+        db,
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        action="TOTP_SETUP_INITIATED",
+        ip_address=extract_client_ip(request),
+    )
+    db.commit()
+    uri = build_otpauth_uri(secret, current_user.email, issuer=TOTP_ISSUER)
+    return TotpSetupResponse(
+        secret=secret,
+        otpauth_uri=uri,
+        issuer=TOTP_ISSUER,
+        account_email=current_user.email,
+        totp_enabled=bool(current_user.totp_enabled),
+    )
+
+
+@router.post("/totp/enable", response_model=TotpStatusResponse)
+@limiter.limit(settings.AUTH_TOTP_RATE_LIMIT)
+def enable_parent_totp(
+    payload: TotpCodeRequest,
+    request: Request,
+    current_user: Annotated[User, Depends(get_current_parent)],
+    db: Annotated[Session, Depends(get_db)],
+) -> TotpStatusResponse:
+    """Xác nhận mã TOTP từ ứng dụng xác thực và kích hoạt 2FA."""
+    client_ip = extract_client_ip(request)
+    bucket_key = _check_totp_lock_or_429(current_user.email, client_ip)
+    pending = decrypt_totp_secret(current_user.totp_pending_secret_encrypted)
+    if not pending:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error_code": "TOTP_NOT_INITIALIZED",
+                "message": "Vui lòng bấm Khởi tạo TOTP trước khi kích hoạt.",
+            },
+        )
+    if verify_totp_code(pending, payload.totp_code) is None:
+        login_rate_limiter.record_failure(bucket_key, ip_address=client_ip)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "error_code": "INVALID_TOTP_CODE",
+                "message": "Mã TOTP 6 chữ số không chính xác.",
+            },
+        )
+    current_user.totp_secret_encrypted = encrypt_totp_secret(pending)
+    current_user.totp_pending_secret_encrypted = None
+    current_user.totp_enabled = True
+    login_rate_limiter.reset_account(bucket_key, ip_address=client_ip)
+    record_audit_log(
+        db,
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        action="TOTP_ENABLED",
+        ip_address=client_ip,
+    )
+    db.commit()
+    return TotpStatusResponse(
+        totp_enabled=True,
+        message="Đã bật xác thực 2 bước (TOTP) cho tài khoản phụ huynh.",
+    )
+
+
+@router.post("/totp/verify", response_model=TotpVerifyResponse)
+@limiter.limit(settings.AUTH_TOTP_RATE_LIMIT)
+def verify_parent_totp(
+    payload: TotpCodeRequest,
+    request: Request,
+    current_user: Annotated[User, Depends(get_current_parent)],
+) -> TotpVerifyResponse:
+    """Xác minh mã TOTP 6 chữ số cho các thao tác nhạy cảm của phụ huynh."""
+    client_ip = extract_client_ip(request)
+    bucket_key = _check_totp_lock_or_429(current_user.email, client_ip)
+    if not current_user.totp_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error_code": "TOTP_NOT_ENABLED",
+                "message": "Tài khoản chưa bật xác thực 2 bước TOTP.",
+            },
+        )
+    secret = decrypt_totp_secret(current_user.totp_secret_encrypted)
+    if not secret or verify_totp_code(secret, payload.totp_code) is None:
+        login_rate_limiter.record_failure(bucket_key, ip_address=client_ip)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "error_code": "INVALID_TOTP_CODE",
+                "message": "Mã TOTP không hợp lệ.",
+            },
+        )
+    login_rate_limiter.reset_account(bucket_key, ip_address=client_ip)
+    return TotpVerifyResponse(
+        valid=True,
+        message="Xác thực TOTP thành công.",
+    )
+
+
+@router.post("/totp/disable", response_model=TotpStatusResponse)
+@limiter.limit(settings.AUTH_TOTP_RATE_LIMIT)
+def disable_parent_totp(
+    payload: TotpDisableRequest,
+    request: Request,
+    current_user: Annotated[User, Depends(get_current_parent)],
+    db: Annotated[Session, Depends(get_db)],
+) -> TotpStatusResponse:
+    """Tắt TOTP (yêu cầu nhập đúng mật khẩu và mã TOTP hiện tại)."""
+    client_ip = extract_client_ip(request)
+    bucket_key = _check_totp_lock_or_429(current_user.email, client_ip)
+    if not verify_password(payload.password, current_user.password_hash):
+        login_rate_limiter.record_failure(bucket_key, ip_address=client_ip)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "error_code": "INVALID_CREDENTIALS",
+                "message": "Mật khẩu hiện tại không chính xác.",
+            },
+        )
+    secret = decrypt_totp_secret(current_user.totp_secret_encrypted)
+    if not current_user.totp_enabled or not secret or (
+        verify_totp_code(secret, payload.totp_code) is None
+    ):
+        login_rate_limiter.record_failure(bucket_key, ip_address=client_ip)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "error_code": "INVALID_TOTP_CODE",
+                "message": "Mã TOTP không hợp lệ.",
+            },
+        )
+    current_user.totp_enabled = False
+    current_user.totp_secret_encrypted = None
+    current_user.totp_pending_secret_encrypted = None
+    with _totp_replay_lock:
+        _last_login_totp_step.pop(current_user.id, None)
+    login_rate_limiter.reset_account(bucket_key, ip_address=client_ip)
+    record_audit_log(
+        db,
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        action="TOTP_DISABLED",
+        ip_address=client_ip,
+    )
+    db.commit()
+    return TotpStatusResponse(
+        totp_enabled=False,
+        message="Đã tắt xác thực 2 bước (TOTP).",
+    )

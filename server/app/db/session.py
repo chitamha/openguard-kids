@@ -163,23 +163,36 @@ def ensure_domain_rules_migration(db_engine: Engine) -> None:
 
 
 def ensure_users_schema_migration(db_engine: Engine) -> None:
-    """Bổ sung cột linked_child_id cho bảng users cũ (hỗ trợ child-view)."""
+    """Bổ sung cột linked_child_id và TOTP cho bảng users cũ."""
     inspector = inspect(db_engine)
     if "users" not in inspector.get_table_names():
         return
     existing_cols = {col["name"] for col in inspector.get_columns("users")}
-    if "linked_child_id" in existing_cols:
-        return
-    with db_engine.begin() as conn:
-        conn.execute(
-            text("ALTER TABLE users ADD COLUMN linked_child_id INTEGER")
+    stmts: list[str] = []
+    if "linked_child_id" not in existing_cols:
+        stmts.append("ALTER TABLE users ADD COLUMN linked_child_id INTEGER")
+        stmts.append(
+            "CREATE INDEX IF NOT EXISTS ix_users_linked_child_id "
+            "ON users (linked_child_id)"
         )
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_users_linked_child_id "
-                "ON users (linked_child_id)"
-            )
+    if "totp_enabled" not in existing_cols:
+        stmts.append(
+            "ALTER TABLE users ADD COLUMN totp_enabled BOOLEAN "
+            "NOT NULL DEFAULT 0"
         )
+    if "totp_secret_encrypted" not in existing_cols:
+        stmts.append(
+            "ALTER TABLE users ADD COLUMN totp_secret_encrypted VARCHAR(255)"
+        )
+    if "totp_pending_secret_encrypted" not in existing_cols:
+        stmts.append(
+            "ALTER TABLE users ADD COLUMN "
+            "totp_pending_secret_encrypted VARCHAR(255)"
+        )
+    if stmts:
+        with db_engine.begin() as conn:
+            for sql in stmts:
+                conn.execute(text(sql))
 
 
 def ensure_child_requests_schema_migration(db_engine: Engine) -> None:
@@ -226,11 +239,25 @@ def ensure_events_and_policies_migration(db_engine: Engine) -> None:
                 "ALTER TABLE policies ADD COLUMN app_rules "
                 "TEXT NOT NULL DEFAULT '[]'"
             )
+        if "app_group_budgets" not in pol_cols:
+            stmts.append(
+                "ALTER TABLE policies ADD COLUMN app_group_budgets "
+                "TEXT NOT NULL DEFAULT '[]'"
+            )
+        if "url_filter_rules" not in pol_cols:
+            stmts.append(
+                "ALTER TABLE policies ADD COLUMN url_filter_rules "
+                "TEXT NOT NULL DEFAULT '[]'"
+            )
     if "children" in tables:
         ch_cols = {col["name"] for col in inspector.get_columns("children")}
         if "last_purged_at" not in ch_cols:
             stmts.append(
                 "ALTER TABLE children ADD COLUMN last_purged_at DATETIME"
+            )
+        if "parent_break_until" not in ch_cols:
+            stmts.append(
+                "ALTER TABLE children ADD COLUMN parent_break_until DATETIME"
             )
     if stmts:
         with db_engine.begin() as conn:

@@ -124,6 +124,40 @@ def build_policy_signing_payload(policy: Mapping[str, Any]) -> dict[str, Any]:
     if app_mode != "blocklist" or app_rules:
         payload["app_control_mode"] = app_mode
         payload["app_rules"] = app_rules
+    raw_budgets = policy.get("app_group_budgets") or []
+    canon_budgets = [
+        {
+            "group_name": str(b.get("group_name") or "").strip().lower(),
+            "label": str(b.get("label") or "").strip(),
+            "daily_limit_minutes": (
+                int(b["daily_limit_minutes"])
+                if b.get("daily_limit_minutes") is not None
+                else None
+            ),
+            "apps": sorted(
+                {
+                    str(a).strip().lower()
+                    for a in (b.get("apps") or ())
+                    if str(a).strip()
+                }
+            ),
+        }
+        for b in raw_budgets
+        if isinstance(b, Mapping)
+    ]
+    if canon_budgets:
+        payload["app_group_budgets"] = canon_budgets
+    raw_url_rules = policy.get("url_filter_rules") or []
+    canon_url_rules = [
+        {
+            "host": str(u.get("host") or "").strip().lower().rstrip("."),
+            "path_prefix": str(u.get("path_prefix") or "/").strip(),
+        }
+        for u in raw_url_rules
+        if isinstance(u, Mapping)
+    ]
+    if canon_url_rules:
+        payload["url_filter_rules"] = canon_url_rules
     return payload
 
 

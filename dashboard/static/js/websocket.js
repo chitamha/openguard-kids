@@ -38,6 +38,10 @@ class OpenGuardWebSocketClient {
         this.onAgentAck = options.onAgentAck || this._defaultAckHandler.bind(this);
         this.onChildRequestCreated = typeof options.onChildRequestCreated === 'function' ? options.onChildRequestCreated : null;
         this.onChildRequestResponse = typeof options.onChildRequestResponse === 'function' ? options.onChildRequestResponse : null;
+        this.onTaskAssigned = typeof options.onTaskAssigned === 'function' ? options.onTaskAssigned : null;
+        this.onTaskCompleted = typeof options.onTaskCompleted === 'function' ? options.onTaskCompleted : null;
+        this.onTaskResolved = typeof options.onTaskResolved === 'function' ? options.onTaskResolved : null;
+        this.onParentBreakUpdated = typeof options.onParentBreakUpdated === 'function' ? options.onParentBreakUpdated : null;
         this.onAuthExpired = options.onAuthExpired || null;
         this.onError = options.onError || console.error;
     }
@@ -293,6 +297,26 @@ class OpenGuardWebSocketClient {
                         this.onChildRequestResponse(message);
                     }
                     break;
+                case 'TASK_ASSIGNED':
+                    if (this.onTaskAssigned) {
+                        this.onTaskAssigned(message);
+                    }
+                    break;
+                case 'TASK_COMPLETED':
+                    if (this.onTaskCompleted) {
+                        this.onTaskCompleted(message);
+                    }
+                    break;
+                case 'TASK_RESOLVED':
+                    if (this.onTaskResolved) {
+                        this.onTaskResolved(message);
+                    }
+                    break;
+                case 'PARENT_BREAK_UPDATED':
+                    if (this.onParentBreakUpdated) {
+                        this.onParentBreakUpdated(message);
+                    }
+                    break;
                 default:
                     console.log('[OGK-WS] Unknown frame type:', message);
             }
@@ -390,6 +414,21 @@ class OpenGuardWebSocketClient {
     syncPolicy(deviceId = null) {
         return this.sendEmergencyCommand('SYNC_POLICY', {
             command_id: `cmd_sync_${Date.now()}`
+        }, deviceId);
+    }
+
+    pauseControls(durationMinutes = 120, reason = 'Chế độ tạm nghỉ của phụ huynh', deviceId = null) {
+        return this.sendEmergencyCommand('PAUSE_CONTROLS', {
+            duration_minutes: durationMinutes,
+            reason: reason,
+            command_id: `cmd_break_${Date.now()}`
+        }, deviceId);
+    }
+
+    resumeControls(deviceId = null) {
+        return this.sendEmergencyCommand('RESUME_CONTROLS', {
+            reason: 'Phụ huynh đã bật lại kiểm soát',
+            command_id: `cmd_resume_${Date.now()}`
         }, deviceId);
     }
 

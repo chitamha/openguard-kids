@@ -232,6 +232,13 @@ def test_all_seven_dashboard_pages_routes_and_navigation(
     assert ".child-hero-card" in css_res.text
     assert ".audit-json-pre" in css_res.text
 
+    font_res = client.get(
+        "/dashboard/static/fonts/be-vietnam-pro/files/"
+        "be-vietnam-pro-vietnamese-400-normal.woff2"
+    )
+    assert font_res.status_code == 200
+    assert "font/woff2" in font_res.headers.get("content-type", "")
+
 
 def test_step2c_child_view_requests_and_audit_flow(
     dash_env: tuple[TestClient, sessionmaker[Session]],

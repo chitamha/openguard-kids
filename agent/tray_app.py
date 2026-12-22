@@ -184,6 +184,7 @@ class TrayAppController:
                 self._dialogs,
                 status_provider=lambda: self.last_status,
                 ui_dispatcher=self._ui_dispatcher,
+                on_open_child_dashboard=self.open_child_dashboard,
             )
         )
         self._tray = (
@@ -253,6 +254,17 @@ class TrayAppController:
             raw_meta if isinstance(raw_meta, Mapping) else {}
         )
         block_type = str(meta.get("block_type", "")).strip().lower()
+        if content.kind == "task_assigned":
+            self._tray.notify(content.title, content.message)
+
+            def _on_task_done(tid: int) -> None:
+                self._dispatch_menu_action(
+                    f"task-done-{tid}",
+                    lambda: self._pipe_client.complete_task(tid),
+                )
+
+            self._dialogs.show_task_prompt(meta, _on_task_done)
+            return
         if content.kind == "block_reason" and block_type == "trang web":
             if not self._tray.notify(content.title, content.format_body()):
                 self._dialogs.show_content(content, wait=False)

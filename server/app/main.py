@@ -6,6 +6,7 @@ Supports local HTTP development and HTTPS Cloud VPS behind Reverse Proxy.
 import asyncio
 import hmac
 import logging
+import mimetypes
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -39,6 +40,7 @@ from server.app.api.v1.heartbeat import router as heartbeat_router
 from server.app.api.v1.policy import router as policy_router
 from server.app.api.v1.reports import router as reports_router
 from server.app.api.v1.requests import router as requests_router
+from server.app.api.v1.tasks import router as tasks_router
 from server.app.api.v1.ws import router as ws_router
 from server.app.core.cleanup_tasks import run_periodic_cleanup
 from server.app.core.config import ROOT_DIR, settings
@@ -105,6 +107,7 @@ _CSRF_TOKEN_EXEMPT_PATHS = frozenset(
 
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 templates.env.globals["policy_offset"] = settings.policy_offset_minutes
+mimetypes.add_type("font/woff2", ".woff2")
 app.mount(
     "/dashboard/static",
     StaticFiles(directory=str(STATIC_DIR)),
@@ -207,6 +210,7 @@ app.include_router(export_router, prefix=settings.API_V1_STR)
 app.include_router(policy_router, prefix=settings.API_V1_STR)
 app.include_router(reports_router, prefix=settings.API_V1_STR)
 app.include_router(requests_router, prefix=settings.API_V1_STR)
+app.include_router(tasks_router, prefix=settings.API_V1_STR)
 app.include_router(ws_router)
 
 

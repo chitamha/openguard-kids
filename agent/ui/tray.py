@@ -21,6 +21,10 @@ from agent.ui.dialogs import (
     compute_effective_remaining,
     format_remaining_text,
 )
+from agent.ui.theme import (
+    DEFAULT_POLICY_TZ_OFFSET_MINUTES,
+    format_iso_policy_time,
+)
 
 logger = logging.getLogger("OGK-Tray")
 
@@ -55,6 +59,8 @@ def select_tray_status_color(status: Mapping[str, Any] | None) -> str:
     """Chọn màu biểu tượng theo trạng thái: xanh / cam / đỏ."""
     if not status:
         return COLOR_LOCKED
+    if status.get("parent_break_active"):
+        return COLOR_OK
     if status.get("manual_locked") or status.get("is_curfew_now"):
         return COLOR_LOCKED
     remaining, _curfew_dominant = compute_effective_remaining(status)
@@ -70,6 +76,20 @@ def format_remaining_tooltip(status: Mapping[str, Any] | None) -> str:
     """Tạo chuỗi tooltip khay hệ thống (<= 120 ký tự cho Windows Shell)."""
     if not status:
         return "OpenGuard Kids - Đang kết nối dịch vụ..."
+    if status.get("parent_break_active"):
+        raw_until = str(status.get("parent_break_until") or "").strip()
+        raw_offset = status.get("policy_tz_offset_minutes")
+        tz_offset = (
+            int(raw_offset)
+            if raw_offset is not None
+            else DEFAULT_POLICY_TZ_OFFSET_MINUTES
+        )
+        _day, hhmm, _full = format_iso_policy_time(
+            raw_until, offset_minutes=tz_offset
+        )
+        tail = f" đến {hhmm}" if hhmm else ""
+        text = f"OpenGuard Kids - Đang tạm nghỉ (Phụ huynh tạm dừng{tail})"
+        return text[:MAX_TOOLTIP_LENGTH]
     if status.get("manual_locked"):
         return "OpenGuard Kids - Máy đang tạm khóa bởi Phụ huynh"
     if status.get("is_curfew_now"):

@@ -281,6 +281,7 @@ def _issue_device_tokens(device: Device) -> tuple[str, str]:
 
 
 @router.post("/pin", response_model=EnrollPinResponse)
+@limiter.limit(settings.ENROLL_PIN_RATE_LIMIT)
 def generate_enroll_pin(
     payload: EnrollPinRequest,
     request: Request,
@@ -438,8 +439,10 @@ def pair_device(
 
 
 @router.post("/refresh", response_model=DeviceRefreshResponse)
+@limiter.limit(settings.ENROLL_REFRESH_RATE_LIMIT)
 def refresh_device_tokens(
     payload: DeviceRefreshRequest,
+    request: Request,
     db: Annotated[Session, Depends(get_db)],
 ) -> DeviceRefreshResponse:
     """Làm mới cặp JWT token cho thiết bị kèm kiểm định phần cứng."""

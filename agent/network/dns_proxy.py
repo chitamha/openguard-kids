@@ -291,6 +291,7 @@ class LocalDNSProxy:
         self._schedule_matcher: DomainMatcher[bool] = DomainMatcher()
         self._quota_exceeded: bool = quota_exceeded
         self._schedule_restricted: bool = schedule_restricted
+        self._paused: bool = False
         self._server_exempt_domains: set[str] = set()
         self._server_exempt_ips: set[str] = set()
 
@@ -402,6 +403,17 @@ class LocalDNSProxy:
         """Trả về lịch sử bất biến các sự kiện web_blocked trong bộ nhớ."""
         with self._lock:
             return tuple(self._blocked_events)
+
+    def set_paused(self, paused: bool) -> None:
+        """Tạm dừng lọc DNS khi bật chế độ tạm nghỉ của phụ huynh."""
+        with self._lock:
+            self._paused = bool(paused)
+
+    @property
+    def is_paused(self) -> bool:
+        """Trả về True khi DNS Proxy đang tạm nghỉ theo phụ huynh."""
+        with self._lock:
+            return self._paused
 
     def set_quota_exceeded(self, exceeded: bool) -> None:
         """Bật/tắt chế độ chặn nhóm tên miền QUOTA_LIMITED khi hết giờ."""
@@ -572,6 +584,9 @@ class LocalDNSProxy:
 
     def get_block_reason(self, domain: str) -> str | None:
         """Xác định nguyên nhân chặn cụ thể theo danh sách, quota hay lịch."""
+        with self._lock:
+            if self._paused:
+                return None
         if self.is_whitelisted(domain):
             # NT6 & Cloud VPS: Ưu tiên tối thượng, không bao giờ chặn
             return None
@@ -905,7 +920,7 @@ class LocalDNSProxy:
         qtype_name = QTYPE.get(req.q.qtype, str(req.q.qtype))
 
         # 1. Ưu tiên NT6: Whitelist khẩn cấp (luôn cho phép forward upstream)
-        if self.is_whitelisted(domain):
+        if self.is_paused or self.is_whitelisted(domain):
             logger.info(
                 "[WHITELIST-NT6] %s (%s) -> Forward %s",
                 domain,

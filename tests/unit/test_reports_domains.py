@@ -487,6 +487,14 @@ def test_export_csv_pdf_sanitization_fonts_audit_and_ui_routes(
     )
     assert (fam2, bold2, ok2) == (fam1, bold1, True)
 
+    # Mặc định ưu tiên Be Vietnam Pro đóng gói cùng dashboard/static/fonts
+    bvp_fam, bvp_bold, bvp_ok = register_report_fonts()
+    assert (bvp_fam, bvp_bold, bvp_ok) == (
+        "OGKReportBeVietnamPro",
+        "OGKReportBeVietnamPro-Bold",
+        True,
+    )
+
     # IDOR trên export
     assert (
         client.get(

@@ -22,6 +22,10 @@ from server.app.api.v1.auth import (
     authorize_child_read_or_403,
     get_current_actor,
 )
+from server.app.core.bonus_time import (
+    get_active_parent_break_until,
+    get_bonus_minutes_for_date,
+)
 from server.app.core.config import settings
 from server.app.db.base import utc_now
 from server.app.db.session import get_db
@@ -201,6 +205,12 @@ def build_child_report(
     )
     daily_limit = policy.daily_limit_minutes if policy is not None else 120
     weekend_limit = policy.weekend_limit_minutes if policy is not None else 180
+    bonus_minutes = get_bonus_minutes_for_date(db, child.id, anchor)
+    active_base_limit = (
+        weekend_limit if anchor.weekday() >= 5 else daily_limit
+    )
+    effective_daily_limit = active_base_limit + bonus_minutes
+    active_break = get_active_parent_break_until(child)
 
     # [active_sec, web_blocked, app_blocked]
     day_buckets: dict[str, list[int]] = {}
@@ -296,6 +306,13 @@ def build_child_report(
         total_events=len(events),
         daily_limit_minutes=daily_limit,
         weekend_limit_minutes=weekend_limit,
+        bonus_minutes=bonus_minutes,
+        effective_daily_limit_minutes=effective_daily_limit,
+        parent_break_until=(
+            active_break.isoformat() + "Z"
+            if active_break is not None
+            else None
+        ),
         daily_usage=daily_usage,
         top_apps=_rank_subjects(app_buckets, top_n),
         top_domains=_rank_subjects(domain_buckets, top_n),

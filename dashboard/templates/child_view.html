@@ -135,6 +135,14 @@
             </div>
         </section>
 
+        <section id="cv-tasks-section" class="card">
+            <div class="card-header">
+                <h3>Nhiệm vụ ba mẹ giao</h3>
+                <span id="cv-tasks-count" class="pill pill-primary tabular-nums">0 nhiệm vụ</span>
+            </div>
+            <ul id="cv-tasks-list" class="kid-timeline-list"></ul>
+        </section>
+
         <!-- NT3: Em muốn nhắn cho ba mẹ & Hoạt động gần đây -->
         <section class="child-two-col">
             <article class="card">
@@ -283,6 +291,14 @@
         CREATE_CHILD_REQUEST: 'Em đã gửi một yêu cầu tới ba/mẹ',
         RESOLVE_CHILD_REQUEST_APPROVED: 'Ba/mẹ đã ĐỒNG Ý yêu cầu của em',
         RESOLVE_CHILD_REQUEST_REJECTED: 'Ba/mẹ đã trả lời yêu cầu của em',
+        PARENT_BREAK_START: 'Ba/mẹ đã bật chế độ tạm nghỉ (tạm dừng kiểm soát)',
+        PARENT_BREAK_END: 'Ba/mẹ đã bật lại chế độ bảo vệ',
+        ASSIGN_TASK: 'Ba/mẹ vừa giao nhiệm vụ thưởng giờ cho em',
+        COMPLETE_TASK: 'Em đã báo hoàn thành nhiệm vụ',
+        RESOLVE_TASK_APPROVED: 'Ba/mẹ đã đồng ý và thưởng giờ nhiệm vụ cho em',
+        RESOLVE_TASK_REJECTED: 'Ba/mẹ đã xem nhiệm vụ và nhờ em làm kỹ hơn',
+        TOTP_ENABLED: 'Ba/mẹ đã bật xác thực 2 bước cho tài khoản',
+        TOTP_DISABLED: 'Ba/mẹ đã tắt xác thực 2 bước cho tài khoản',
         ERASE_CHILD_DATA: 'Ba/mẹ đã xóa toàn bộ dữ liệu nhật ký cũ theo quyền riêng tư'
     };
 
@@ -469,13 +485,102 @@
         });
     }
 
+    function renderKidTasks(tasks) {
+        const listEl = document.getElementById('cv-tasks-list');
+        const countEl = document.getElementById('cv-tasks-count');
+        if (!listEl) return;
+        listEl.textContent = '';
+        const arr = Array.isArray(tasks) ? tasks : [];
+        if (countEl) {
+            const openCount = arr.filter((t) => t.status === 'assigned').length;
+            countEl.textContent = openCount > 0 ? openCount + ' việc cần làm' : arr.length + ' nhiệm vụ';
+        }
+        if (!arr.length) {
+            const li = document.createElement('li');
+            li.className = 'kid-timeline-item muted small-text';
+            li.textContent = 'Hiện ba mẹ chưa giao nhiệm vụ thưởng giờ nào.';
+            listEl.appendChild(li);
+            return;
+        }
+        arr.slice(0, 12).forEach((task) => {
+            const li = document.createElement('li');
+            li.className = 'kid-timeline-item';
+
+            const left = document.createElement('div');
+            const title = document.createElement('strong');
+            title.textContent = task.title + ' (+' + (task.reward_minutes || 15) + ' phút)';
+            left.appendChild(title);
+            if (task.description || task.parent_note) {
+                const desc = document.createElement('div');
+                desc.className = 'small-text muted';
+                desc.textContent = (task.description || '') +
+                    (task.parent_note ? (task.description ? ' • ' : '') + 'Lời nhắn: ' + task.parent_note : '');
+                left.appendChild(desc);
+            }
+            li.appendChild(left);
+
+            const right = document.createElement('div');
+            if (task.status === 'assigned') {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'btn btn-soft-safe btn-sm btn-pill';
+                btn.textContent = 'Đã hoàn thành';
+                btn.addEventListener('click', async () => {
+                    btn.disabled = true;
+                    const res = await apiFetch('/api/v1/tasks/' + encodeURIComponent(task.id) + '/complete', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ child_note: '' })
+                    });
+                    if (!res.ok) {
+                        showToast(await extractErrorMessage(res, 'Chưa gửi được thông báo hoàn thành'), 'error');
+                        btn.disabled = false;
+                        return;
+                    }
+                    showToast('Đã báo ba mẹ! Chờ ba mẹ xác nhận nhé.', 'success');
+                    await loadChildViewData();
+                });
+                right.appendChild(btn);
+            } else if (task.status === 'completed_pending') {
+                const pill = document.createElement('span');
+                pill.className = 'pill pill-warn';
+                pill.textContent = 'Chờ ba mẹ duyệt';
+                right.appendChild(pill);
+            } else if (task.status === 'approved') {
+                const pill = document.createElement('span');
+                pill.className = 'pill pill-safe';
+                pill.textContent = 'Đã thưởng +' + (task.granted_minutes || task.reward_minutes || 15) + 'p';
+                right.appendChild(pill);
+            } else {
+                const pill = document.createElement('span');
+                pill.className = 'pill pill-danger';
+                pill.textContent = 'Chưa duyệt';
+                right.appendChild(pill);
+            }
+            li.appendChild(right);
+            listEl.appendChild(li);
+        });
+    }
+
     function updateQuotaProgress(report, policy) {
         const usedMin = Number(report.total_active_minutes || 0);
         const dayOfWeek = window.OGKCommon.policyClock().getUTCDay();
         const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
-        const activeLimit = isWeekend
+        const baseLimit = isWeekend
             ? Number(report.weekend_limit_minutes ?? 180)
             : Number(report.daily_limit_minutes ?? 120);
+        const bonusMin = Number(
+            report.bonus_minutes !== undefined
+                ? report.bonus_minutes
+                : (policy && policy.bonus_minutes_today ? policy.bonus_minutes_today : 0)
+        ) || 0;
+        const activeLimit = Number(
+            report.effective_daily_limit_minutes !== undefined && report.effective_daily_limit_minutes >= baseLimit
+                ? report.effective_daily_limit_minutes
+                : baseLimit + bonusMin
+        );
+        const breakUntilRaw = report.parent_break_until || (policy && policy.parent_break_until) || null;
+        const breakActive = Boolean(breakUntilRaw && new Date(breakUntilRaw.endsWith('Z') ? breakUntilRaw : breakUntilRaw + 'Z').getTime() > Date.now());
 
         const quotaBasis = currentPeriod === 'day'
             ? usedMin
@@ -486,8 +591,11 @@
         const fill = document.getElementById('cv-progress-fill');
         const bar = document.getElementById('cv-progress-bar');
 
+        const bonusText = bonusMin > 0
+            ? ' (gốc ' + formatMinutes(baseLimit) + ' + thưởng ' + formatMinutes(bonusMin) + ')'
+            : '';
         document.getElementById('cv-quota-summary').textContent = currentPeriod === 'day'
-            ? 'Hôm nay em đã dùng: ' + formatMinutes(usedMin) + ' / Hạn mức ' + formatMinutes(activeLimit)
+            ? 'Hôm nay em đã dùng: ' + formatMinutes(usedMin) + ' / Hạn mức ' + formatMinutes(activeLimit) + bonusText
             : '7 ngày qua em đã dùng: ' + formatMinutes(usedMin) + ' (Trung bình ' + formatMinutes(report.avg_daily_active_minutes) + '/ngày)';
 
         const remaining = Math.max(0, activeLimit - usedMin);
@@ -495,6 +603,7 @@
         const matrixDay = (pClock.getUTCDay() + 6) % 7;
         const slotIdx = pClock.getUTCHours() * 2 + (pClock.getUTCMinutes() >= 30 ? 1 : 0);
         const isCurfew = Boolean(
+            !breakActive &&
             currentPeriod === 'day' &&
             policy &&
             typeof policy.schedule_matrix === 'string' &&
@@ -503,11 +612,13 @@
         );
         quotaMood = currentPeriod !== 'day'
             ? 'hello'
-            : (remaining === 0 || isCurfew)
-                ? 'rest'
-                : remaining < 15
-                    ? 'soon'
-                    : (usedMin === 0 ? 'hello' : 'happy');
+            : breakActive
+                ? 'happy'
+                : (remaining === 0 || isCurfew)
+                    ? 'rest'
+                    : remaining < 15
+                        ? 'soon'
+                        : (usedMin === 0 ? 'hello' : 'happy');
         showMood(quotaMood);
         if (window.OGKMay) {
             window.OGKMay.updateContext({
@@ -517,6 +628,7 @@
             });
         }
         document.getElementById('remaining').textContent = currentPeriod !== 'day' ? ''
+            : breakActive ? 'Đang tạm nghỉ (ba mẹ tạm dừng kiểm soát)'
             : remaining === 0 ? 'Đã đến giờ nghỉ rồi!'
             : isCurfew ? 'Đang trong khung giờ nghỉ theo lịch tuần'
             : 'Em còn ' + formatMinutes(remaining) + (remaining < 15 ? ' · Nhớ lưu bài nhé!' : '');
@@ -551,7 +663,7 @@
             // Keep the last known quota until the next refresh.
         }
     }
-    setInterval(refreshQuota, 60000);
+    setInterval(refreshQuota, 15000);
     document.addEventListener('visibilitychange', refreshQuota);
 
     async function loadChildViewData() {
@@ -560,13 +672,14 @@
             return;
         }
         const tzOffset = encodeURIComponent(String(window.OGKCommon.policyOffset));
-        const [repRes, polRes, evRes, reqRes, audRes, catRes] = await Promise.all([
+        const [repRes, polRes, evRes, reqRes, audRes, catRes, taskRes] = await Promise.all([
             apiFetch('/api/v1/reports/children/' + encodeURIComponent(currentChildId) + '?period=' + currentPeriod + '&tz_offset_minutes=' + tzOffset),
             apiFetch('/api/v1/policy/' + encodeURIComponent(currentChildId)),
             apiFetch('/api/v1/events/children/' + encodeURIComponent(currentChildId) + '?limit=15&activity_only=true'),
             apiFetch('/api/v1/requests?child_id=' + encodeURIComponent(currentChildId) + '&limit=10'),
             apiFetch('/api/v1/audit?child_id=' + encodeURIComponent(currentChildId) + '&limit=10'),
-            apiFetch('/api/v1/domains/categories?child_id=' + encodeURIComponent(currentChildId))
+            apiFetch('/api/v1/domains/categories?child_id=' + encodeURIComponent(currentChildId)),
+            apiFetch('/api/v1/tasks?child_id=' + encodeURIComponent(currentChildId) + '&limit=20')
         ]);
 
         if (!repRes.ok) {
@@ -579,6 +692,7 @@
         const reqData = reqRes.ok ? await reqRes.json() : { items: [] };
         const audData = audRes.ok ? await audRes.json() : { items: [] };
         const catData = catRes.ok ? await catRes.json() : { permanent_nt6_whitelist: [] };
+        const taskList = taskRes.ok ? await taskRes.json() : [];
 
         document.getElementById('cv-greeting-title').textContent =
             'Chào ' + (report.child_name || 'em') + '! Hôm nay em đã dùng gì?';
@@ -618,6 +732,7 @@
             true
         );
         renderMyRequests(reqData.items);
+        renderKidTasks(taskList);
         if (window.OGKMay) {
             window.OGKMay.updateContext({
                 dataReady: true,

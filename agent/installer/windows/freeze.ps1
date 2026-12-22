@@ -19,7 +19,7 @@ try {
         --hidden-import=win32serviceutil --hidden-import=servicemanager --hidden-import=win32service `
         --hidden-import=websockets.asyncio.client --hidden-import=win32ts --hidden-import=win32security --hidden-import=win32pipe `
         --hidden-import=pywintypes --hidden-import=pystray._win32 --hidden-import=tkinter.messagebox `
-        --hidden-import=tkinter.simpledialog --hidden-import=agent.network.dns_proxy `
+        --hidden-import=tkinter.simpledialog --hidden-import=PIL.ImageTk --hidden-import=agent.network.dns_proxy `
         --exclude-module pytest --exclude-module numpy --exclude-module matplotlib --exclude-module sqlalchemy `
         --exclude-module IPython --exclude-module pandas agent/installer/windows/frozen_agent.py
     if ($LASTEXITCODE) { throw 'Cannot freeze agent' }

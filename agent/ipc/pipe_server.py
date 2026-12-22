@@ -187,6 +187,10 @@ class NamedPipeServer:
         on_foreground_app: Callable[[str], None] | None = None,
         on_lock_ack: Callable[[str, bool], None] | None = None,
         on_child_request: Callable[[dict[str, Any]], None] | None = None,
+        on_complete_task: Callable[[int, str], None] | None = None,
+        transparency_data_provider: (
+            Callable[[bool], Mapping[str, Any]] | None
+        ) = None,
         win32_backend: tuple[Any, Any, Any, Any] | None = None,
         max_queue_size: int = DEFAULT_MAX_IPC_QUEUE_SIZE,
         retry_initial_sec: float = DEFAULT_PIPE_RETRY_INITIAL_SEC,
@@ -203,6 +207,8 @@ class NamedPipeServer:
         self._on_foreground_app = on_foreground_app
         self._on_lock_ack = on_lock_ack
         self._on_child_request = on_child_request
+        self._on_complete_task = on_complete_task
+        self._transparency_data_provider = transparency_data_provider
         self._win32_backend = win32_backend
         self._max_queue_size = int(max_queue_size)
         self._retry_initial_sec = max(0.0, float(retry_initial_sec))
@@ -493,9 +499,70 @@ class NamedPipeServer:
             return self._handle_more_time_request(payload)
         if action == "REPORT_FALSE_BLOCK":
             return self._handle_false_block_request(payload)
+        if action == "COMPLETE_TASK":
+            return self._handle_complete_task(payload)
+        if action == "GET_TRANSPARENCY_DATA":
+            return self._handle_get_transparency_data(payload)
         return {
             "ok": False,
             "error": f"Unsupported IPC action: {action!r}",
+        }
+
+    def _handle_get_transparency_data(
+        self, payload: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Trả danh sách yêu cầu & nhật ký minh bạch (NT3/NT5) cho UI."""
+        refresh = payload.get("refresh") is True
+        if self._transparency_data_provider is not None:
+            data = dict(self._transparency_data_provider(refresh))
+            requests_list = list(data.get("requests") or [])[:25]
+            audit_list = list(data.get("audit_logs") or [])[:30]
+            source = str(data.get("source") or "cache")
+        else:
+            requests_list = (
+                self._cache.list_recent_requests(limit=25)
+                if self._cache is not None
+                else []
+            )
+            audit_list = []
+            source = "local"
+        result: dict[str, Any] = {
+            "ok": True,
+            "action": "TRANSPARENCY_DATA",
+            "requests": requests_list,
+            "audit_logs": audit_list,
+            "source": source,
+        }
+        while len(json.dumps(result, ensure_ascii=False).encode("utf-8")) > (
+            MAX_IPC_MESSAGE_BYTES - 1024
+        ) and (audit_list or requests_list):
+            if audit_list:
+                audit_list.pop()
+            else:
+                requests_list.pop()
+        return result
+
+    def _handle_complete_task(
+        self, payload: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Xử lý khi trẻ bấm 'Đã hoàn thành' nhiệm vụ ba mẹ giao."""
+        raw_id = payload.get("task_id")
+        if isinstance(raw_id, bool):
+            return {"ok": False, "error": "Invalid task_id."}
+        try:
+            task_id = int(raw_id)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "Invalid task_id."}
+        if task_id <= 0:
+            return {"ok": False, "error": "task_id must be positive."}
+        child_note = str(payload.get("child_note") or "").strip()[:255]
+        if self._on_complete_task is not None:
+            self._on_complete_task(task_id, child_note)
+        return {
+            "ok": True,
+            "action": "COMPLETE_TASK",
+            "task_id": task_id,
+            "status": "completed_pending",
         }
 
     def handle_request(self, payload: Mapping[str, Any]) -> dict[str, Any]:

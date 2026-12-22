@@ -27,6 +27,9 @@ class Child(Base):
     last_purged_at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=True
     )
+    parent_break_until: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True
+    )
 
     parent = relationship("User", back_populates="children")
     devices = relationship(
@@ -43,4 +46,10 @@ class Child(Base):
     )
     domain_rules = relationship(
         "DomainRule", back_populates="child", cascade="all, delete-orphan"
+    )
+    bonus_grants = relationship(
+        "BonusGrant", back_populates="child", cascade="all, delete-orphan"
+    )
+    reward_tasks = relationship(
+        "RewardTask", back_populates="child", cascade="all, delete-orphan"
     )

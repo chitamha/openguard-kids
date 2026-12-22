@@ -142,6 +142,7 @@ class AppBlocker:
         self._mode: str = mode
         self._blocked_hashes: set[str] = set()
         self._blocked_names: set[str] = set()
+        self._dynamic_blocked_names: set[str] = set()
         self._allowed_hashes: set[str] = set()
         self._allowed_names: set[str] = set()
         self._allowed_pairs: set[tuple[str, str]] = set()
@@ -241,6 +242,16 @@ class AppBlocker:
                 return True
         return False
 
+    def set_dynamic_blocked_names(self, names: Iterable[str]) -> None:
+        """Cập nhật tập ứng dụng tạm chặn do vượt ngân sách nhóm (độc lập)."""
+        normalized = {
+            os.path.basename(str(n).strip()).lower()
+            for n in names
+            if str(n).strip()
+        }
+        with self._lock:
+            self._dynamic_blocked_names = normalized
+
     def update_blocked_hashes(self, blocked_hashes: Iterable[str]) -> None:
         """Thay thế toàn bộ tập SHA-256 cấm bằng các mã đã chuẩn hóa."""
         normalized = {
@@ -300,6 +311,7 @@ class AppBlocker:
             mode = self._mode
             blocked_snapshot = frozenset(self._blocked_hashes)
             blocked_names = frozenset(self._blocked_names)
+            dynamic_names = frozenset(self._dynamic_blocked_names)
             allowed_hashes = frozenset(self._allowed_hashes)
             allowed_names = frozenset(self._allowed_names)
             allowed_pairs = frozenset(self._allowed_pairs)
@@ -308,11 +320,18 @@ class AppBlocker:
             mode == "blocklist"
             and not blocked_snapshot
             and not blocked_names
+            and not dynamic_names
         ):
             return []
 
         current_pid = os.getpid()
         found: list[ViolationRecord] = []
+        need_eager_hash = (
+            mode == "allowlist"
+            or bool(blocked_snapshot)
+            or bool(allowed_hashes)
+            or bool(allowed_pairs)
+        )
 
         for proc in psutil.process_iter(["pid", "name", "exe"]):
             extracted = _extract_process_info(proc)
@@ -324,37 +343,53 @@ class AppBlocker:
             if self._skip_self and pid == current_pid:
                 continue
 
-            file_hash = self.get_file_sha256(exe_path)
             names = {
                 os.path.basename(exe_path).strip().lower(),
                 proc_name.strip().lower(),
             } - {""}
-            pair_ok = bool(
-                file_hash
-                and any((n, file_hash) in allowed_pairs for n in names)
-            )
-            hash_ok = bool(file_hash and file_hash in allowed_hashes)
-            name_ok = bool(names & allowed_names)
-
-            if mode == "blocklist":
-                if pair_ok or hash_ok:
+            if not need_eager_hash:
+                dyn_hit = bool(names & dynamic_names)
+                name_hit = bool(
+                    (names & blocked_names) and not (names & allowed_names)
+                )
+                if not name_hit and not dyn_hit:
                     continue
-                hash_hit = bool(file_hash and file_hash in blocked_snapshot)
-                name_hit = bool((names & blocked_names) and not name_ok)
-                if not hash_hit and not name_hit:
-                    continue
+                file_hash = self.get_file_sha256(exe_path)
                 if file_hash is None:
                     continue
             else:
-                hash_hit = bool(file_hash and file_hash in blocked_snapshot)
-                name_hit = bool(names & blocked_names)
-                if not hash_hit and not name_hit:
-                    if pair_ok or hash_ok or name_ok:
+                file_hash = self.get_file_sha256(exe_path)
+                pair_ok = bool(
+                    file_hash
+                    and any((n, file_hash) in allowed_pairs for n in names)
+                )
+                hash_ok = bool(file_hash and file_hash in allowed_hashes)
+                name_ok = bool(names & allowed_names)
+
+                if mode == "blocklist":
+                    dyn_hit = bool(names & dynamic_names)
+                    if (pair_ok or hash_ok) and not dyn_hit:
                         continue
-                    if self._is_system_exempt(exe_path):
+                    hash_hit = bool(
+                        file_hash and file_hash in blocked_snapshot
+                    )
+                    name_hit = bool((names & blocked_names) and not name_ok)
+                    if not hash_hit and not name_hit and not dyn_hit:
                         continue
-                if file_hash is None:
-                    continue
+                    if file_hash is None:
+                        continue
+                else:
+                    hash_hit = bool(
+                        file_hash and file_hash in blocked_snapshot
+                    )
+                    name_hit = bool(names & (blocked_names | dynamic_names))
+                    if not hash_hit and not name_hit:
+                        if pair_ok or hash_ok or name_ok:
+                            continue
+                        if self._is_system_exempt(exe_path):
+                            continue
+                    if file_hash is None:
+                        continue
 
             record = self._enforce_process(
                 proc=proc,

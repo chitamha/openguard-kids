@@ -169,6 +169,21 @@
         </form>
         <ul id="app-hash-list" class="item-list mt-1"></ul>
     </section>
+
+    <section id="url-filter-section" class="card">
+        <div class="card-header">
+            <h3>Lọc đường dẫn (Local HTTP/HTTPS Proxy)</h3>
+            <span id="url-filter-count-pill" class="pill pill-neutral tabular-nums">0 luật</span>
+        </div>
+        <p class="small-text muted" style="margin-bottom: 0.75rem;">Chặn đường dẫn cụ thể (ví dụ <code>youtube.com</code> + <code>/shorts/</code>) mà vẫn giữ nguyên phần còn lại của trang web. Tuân thủ NT2: hệ thống chỉ ghi nhận tên miền chính, không lưu URL chi tiết.</p>
+        <form id="url-filter-form" class="inline-form" style="margin-top: 0;">
+            <input id="url-filter-host" type="text" required maxlength="253" placeholder="Tên miền (vd: youtube.com)">
+            <input id="url-filter-prefix" type="text" required maxlength="255" placeholder="Tiền tố đường dẫn (vd: /shorts/)">
+            <input id="url-filter-notes" type="text" maxlength="255" placeholder="Lý do hiển thị NT4 (tùy chọn)">
+            <button type="submit" id="btn-add-url-filter" class="btn btn-primary btn-sm">+ Thêm luật đường dẫn</button>
+        </form>
+        <ul id="url-filter-list" class="item-list mt-1"></ul>
+    </section>
 </div>
 {% endblock %}
 
@@ -213,6 +228,7 @@
     let currentAppHashes = [];
     let currentAppRules = [];
     let currentAppControlMode = 'blocklist';
+    let currentUrlFilterRules = [];
     let searchTimer = null;
     let childSwitchSeq = 0;
     let categoriesReqSeq = 0;
@@ -390,7 +406,9 @@
         isLoadingPolicy = true;
         setPolicyControlsLocked(true);
         currentAppHashes = [];
+        currentUrlFilterRules = [];
         renderAppHashes();
+        renderUrlFilterRules();
 
         if (!childId) {
             isLoadingPolicy = false;
@@ -454,7 +472,9 @@
         currentAppHashes = Array.isArray(policy.blocked_app_hashes) ? policy.blocked_app_hashes : [];
         currentAppRules = Array.isArray(policy.app_rules) ? policy.app_rules : [];
         currentAppControlMode = policy.app_control_mode || 'blocklist';
+        currentUrlFilterRules = Array.isArray(policy.url_filter_rules) ? policy.url_filter_rules.slice() : [];
         renderAppHashes();
+        renderUrlFilterRules();
         if (window.OGKMay) {
             window.OGKMay.updateContext({ policyVersion: Number(policy.policy_version || 1) });
         }
@@ -1015,6 +1035,87 @@
         });
     });
 
+    function renderUrlFilterRules() {
+        const listEl = document.getElementById('url-filter-list');
+        const countPill = document.getElementById('url-filter-count-pill');
+        if (countPill) {
+            countPill.textContent = currentUrlFilterRules.length + ' luật';
+        }
+        if (!listEl) return;
+        listEl.textContent = '';
+        if (!currentUrlFilterRules.length) {
+            const li = document.createElement('li');
+            li.className = 'item-empty muted';
+            li.textContent = 'Chưa có quy tắc lọc đường dẫn nào cho hồ sơ này.';
+            listEl.appendChild(li);
+            return;
+        }
+        currentUrlFilterRules.forEach((rule, idx) => {
+            const li = document.createElement('li');
+            li.className = 'item-row';
+            const left = document.createElement('div');
+            const code = document.createElement('code');
+            code.textContent = (rule.host || '') + (rule.path_prefix || '/');
+            left.appendChild(code);
+            const noteLine = document.createElement('div');
+            noteLine.className = 'small-text muted';
+            noteLine.textContent = rule.notes || 'Lọc theo tiền tố đường dẫn (chỉ ghi nhận tên miền chính NT2)';
+            left.appendChild(noteLine);
+            li.appendChild(left);
+            if (!isChildViewRole()) {
+                const delBtn = document.createElement('button');
+                delBtn.type = 'button';
+                delBtn.className = 'btn btn-danger-soft btn-xs';
+                delBtn.textContent = 'Gỡ luật';
+                delBtn.addEventListener('click', async () => {
+                    const next = currentUrlFilterRules.slice();
+                    next.splice(idx, 1);
+                    await saveUrlFilterRules(next, 'Đã gỡ luật lọc đường dẫn.');
+                });
+                li.appendChild(delBtn);
+            }
+            listEl.appendChild(li);
+        });
+    }
+
+    async function saveUrlFilterRules(nextRules, successMsg) {
+        const childId = String(ssChildSelect.value || '');
+        if (!childId || isChildViewRole()) return;
+        const res = await apiFetch('/api/v1/policy/' + encodeURIComponent(childId), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url_filter_rules: nextRules })
+        });
+        if (!res.ok) {
+            showToast(await extractErrorMessage(res, 'Không thể lưu luật đường dẫn.'), 'error');
+            return;
+        }
+        const updated = await res.json();
+        currentUrlFilterRules = Array.isArray(updated.url_filter_rules) ? updated.url_filter_rules.slice() : [];
+        renderUrlFilterRules();
+        showToast(successMsg, 'success');
+    }
+
+    const urlFilterForm = document.getElementById('url-filter-form');
+    if (urlFilterForm) {
+        urlFilterForm.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            if (isChildViewRole()) return;
+            const host = document.getElementById('url-filter-host').value.trim().toLowerCase();
+            let prefix = document.getElementById('url-filter-prefix').value.trim();
+            if (prefix && !prefix.startsWith('/')) {
+                prefix = '/' + prefix;
+            }
+            const notes = document.getElementById('url-filter-notes').value.trim();
+            if (!host || !prefix) return;
+            const next = [...currentUrlFilterRules, { host, path_prefix: prefix, notes }];
+            await saveUrlFilterRules(next, 'Đã thêm luật lọc đường dẫn.');
+            document.getElementById('url-filter-host').value = '';
+            document.getElementById('url-filter-prefix').value = '';
+            document.getElementById('url-filter-notes').value = '';
+        });
+    }
+
     document.getElementById('btn-seed-domains').addEventListener('click', async () => {
         const qs = ssChildSelect.value
             ? '?child_id=' + encodeURIComponent(ssChildSelect.value)
@@ -1066,7 +1167,9 @@
         isLoadingPolicy = true;
         setPolicyControlsLocked(true);
         currentAppHashes = [];
+        currentUrlFilterRules = [];
         renderAppHashes();
+        renderUrlFilterRules();
         persistSelectedChildId(nextChildId);
         selectedCategory = '';
         await Promise.all([
@@ -1094,6 +1197,8 @@
             document.getElementById('btn-toggle-add-domain').classList.add('hidden');
             document.getElementById('app-hash-form').classList.add('hidden');
             document.getElementById('recent-apps-quick-pick').classList.add('hidden');
+            const urlFormEl = document.getElementById('url-filter-form');
+            if (urlFormEl) urlFormEl.classList.add('hidden');
             ssSaveBtn.classList.add('hidden');
         }
 

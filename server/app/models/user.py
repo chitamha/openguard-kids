@@ -4,7 +4,7 @@ User entity model.
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Integer, String
+from sqlalchemy import Boolean, DateTime, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from server.app.db.base import Base, utc_now
@@ -26,6 +26,15 @@ class User(Base):
     )
     linked_child_id: Mapped[int | None] = mapped_column(
         Integer, index=True, nullable=True
+    )
+    totp_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
+    totp_secret_encrypted: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    totp_pending_secret_encrypted: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime, default=utc_now, nullable=False
