@@ -114,6 +114,27 @@ _SECONDS_PER_DAY: float = 86_400.0
 _INVALID_SESSION_ID: int = 0xFFFFFFFF
 
 
+def _is_child_request_validation_error(response: Any) -> bool:
+    """Treat only FastAPI request-body validation errors as permanent."""
+    try:
+        payload = response.json()
+    except (AttributeError, ValueError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    errors = payload.get("detail")
+    return isinstance(errors, list) and bool(errors) and all(
+        isinstance(error, dict)
+        and isinstance(error.get("loc"), list)
+        and error["loc"][:1] == ["body"]
+        # A missing body can be a broken route binding. Keep it for retry.
+        and not (
+            error.get("type") == "missing" and error["loc"] == ["body"]
+        )
+        for error in errors
+    )
+
+
 def _get_windll() -> Any:
     """Trả về ctypes.windll trên Windows hoặc None ở hệ điều hành khác."""
     return getattr(ctypes, "windll", None)
@@ -1351,7 +1372,11 @@ class AgentServiceCoordinator:
                 if code in (200, 201):
                     self._cache.mark_request_synced(row_id)
                     synced += 1
-                elif code == 422 and drop_invalid:
+                elif (
+                    code == 422
+                    and drop_invalid
+                    and _is_child_request_validation_error(resp)
+                ):
                     logger.error(
                         "Dropped invalid child request (HTTP 422, id=%s)",
                         row_id,
@@ -2111,7 +2136,6 @@ class AgentServiceCoordinator:
                 clean_subject,
                 duration_sec=0,
                 timestamp=self._effective_utc_iso(),
-                sha256=str(ev_payload["sha256"]),
             )
             if self._should_push_block_notice("Ứng dụng", clean_subject):
                 reason_text = group_reasons.get(

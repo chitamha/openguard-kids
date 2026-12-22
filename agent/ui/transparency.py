@@ -19,6 +19,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
+from ogk_nt6 import PROTECTED_DOMAINS
+
 from agent.ipc.pipe_client import NamedPipeClient
 from agent.ui import theme as th
 from agent.ui.dialogs import (
@@ -55,15 +57,7 @@ WHAT_WE_NEVER_RECORD: tuple[str, ...] = (
     "KHÔNG gửi dữ liệu của em cho bên quảng cáo thứ ba.",
 )
 
-EMERGENCY_SAFE_SITES: tuple[str, ...] = (
-    "111.vn",
-    "tongdai111.vn",
-    "hoctructuyen.tongdai111.vn",
-    "bocongan.gov.vn",
-    "moh.gov.vn",
-    "khonggianmang.vn",
-    "unicef.org",
-)
+EMERGENCY_SAFE_SITES: tuple[str, ...] = tuple(sorted(PROTECTED_DOMAINS))
 
 CHILD_RIGHTS: tuple[str, ...] = (
     "Em luôn biết khi nào ứng dụng đang chạy nhờ biểu tượng trên thanh khay.",
@@ -434,10 +428,10 @@ class TransparencyWindow:
             if resp.get("ok"):
                 self._dialogs.show_content(
                     DialogContent(
-                        title="Đã gửi yêu cầu xin thêm giờ",
+                        title="Đã lưu yêu cầu xin thêm giờ",
                         message=(
                             f"Em đã xin thêm {clean_minutes} phút. "
-                            "Ba mẹ sẽ nhận được yêu cầu sớm nhé!"
+                            "Yêu cầu sẽ được gửi khi máy kết nối với máy chủ."
                         ),
                         actor="Hệ thống OpenGuard Kids",
                         severity="info",
@@ -479,9 +473,9 @@ class TransparencyWindow:
             if resp.get("ok"):
                 self._dialogs.show_content(
                     DialogContent(
-                        title="Đã gửi báo chặn nhầm",
+                        title="Đã lưu báo chặn nhầm",
                         message=(
-                            f"Đã báo '{clean_subject}' cho ba mẹ xem xét."
+                            f"Máy sẽ gửi báo cáo về '{clean_subject}' khi kết nối."
                         ),
                         actor="Hệ thống OpenGuard Kids",
                         severity="info",
@@ -2586,7 +2580,7 @@ class TransparencyWindow:
                             self._sent_mood_until = True
                             self._req_feedback = (
                                 "ok",
-                                "Đã gửi lời nhắn tới ba mẹ thành công!",
+                                "Đã lưu lời nhắn. Máy sẽ gửi khi kết nối với máy chủ.",
                             )
                             self._fetch_transparency_data_async(
                                 root, win, render_current_view, refresh=True

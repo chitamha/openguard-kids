@@ -24,6 +24,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from ogk_nt6 import is_protected_host
+
 from server.app.api.v1.auth import (
     authorize_child_read_or_403,
     get_current_parent,
@@ -74,6 +76,7 @@ router = APIRouter(prefix="/domains", tags=["Domain Categories & NT6"])
 
 
 def _to_response(rule: DomainRule) -> DomainRuleResponse:
+    protected_host = is_protected_host(rule.domain.removeprefix("*."))
     mode = rule.access_mode or (
         "whitelist"
         if rule.is_whitelist
@@ -84,9 +87,9 @@ def _to_response(rule: DomainRule) -> DomainRuleResponse:
         child_id=rule.child_id,
         domain=rule.domain,
         category=rule.category,
-        access_mode=mode,
-        is_blocked=rule.is_blocked,
-        is_whitelist=rule.is_whitelist,
+        access_mode="whitelist" if protected_host else mode,
+        is_blocked=rule.is_blocked and not protected_host,
+        is_whitelist=rule.is_whitelist or protected_host,
         is_nt6_protected=is_protected_nt6_domain(rule.domain),
         notes=rule.notes,
         created_at=rule.created_at,
@@ -290,7 +293,7 @@ def list_domain_categories(
     db: Annotated[Session, Depends(get_db)],
     child_id: Annotated[int | None, Query(gt=0)] = None,
 ) -> DomainCategoriesResponse:
-    """Liệt kê 6 nhóm danh mục tên miền chuẩn & 7 miền NT6 theo trẻ."""
+    """Liệt kê 6 nhóm danh mục tên miền chuẩn và miền NT6 theo trẻ."""
     child = _resolve_target_child(
         db, current_user, child_id, read_only=True
     )
@@ -507,7 +510,7 @@ async def update_domain_rule(
     current_user: Annotated[User, Depends(get_current_parent)],
     db: Annotated[Session, Depends(get_db)],
 ) -> DomainRuleResponse:
-    """Cập nhật luật tên miền; bảo vệ bất biến 7 miền NT6."""
+    """Cập nhật luật tên miền và bảo vệ danh mục NT6."""
     rule = _get_rule_or_404(db, rule_id, current_user, for_write=True)
     new_domain = rule.domain if payload.domain is None else payload.domain
     new_category = (
@@ -559,7 +562,7 @@ async def update_domain_rule(
     if is_protected_nt6_domain(rule.domain) and new_domain != rule.domain:
         _raise_nt6_protected(
             rule.domain,
-            "Vi phạm NT6: Không được đổi tên miền cứu nạn khẩn cấp 111.",
+            "Vi phạm NT6: Không được đổi tên miền được bảo vệ.",
         )
     if is_protected_nt6_domain(new_domain) and (
         new_blocked or not new_whitelist
@@ -649,12 +652,12 @@ async def delete_domain_rule(
     current_user: Annotated[User, Depends(get_current_parent)],
     db: Annotated[Session, Depends(get_db)],
 ) -> dict[str, Any]:
-    """Xóa một luật tên miền; cấm xóa 7 miền Whitelist tối thượng NT6."""
+    """Xóa luật tên miền ngoài danh mục NT6."""
     rule = _get_rule_or_404(db, rule_id, current_user, for_write=True)
     if is_protected_nt6_domain(rule.domain):
         _raise_nt6_protected(
             rule.domain,
-            "Vi phạm NT6: Không thể xóa tên miền cứu nạn khẩn cấp 111.",
+            "Vi phạm NT6: Không thể xóa tên miền được bảo vệ.",
         )
 
     deleted_domain = rule.domain

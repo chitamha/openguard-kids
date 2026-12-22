@@ -265,7 +265,9 @@ class TrayAppController:
 
             self._dialogs.show_task_prompt(meta, _on_task_done)
             return
-        if content.kind == "block_reason" and block_type == "trang web":
+        if content.kind == "child_request_response" or (
+            content.kind == "block_reason" and block_type == "trang web"
+        ):
             if not self._tray.notify(content.title, content.format_body()):
                 self._dialogs.show_content(content, wait=False)
             return

@@ -81,7 +81,7 @@
     </div>
 
     <div id="workspace-grid" class="dashboard-shell hidden">
-        <div id="overview-section" class="dashboard-shell">
+        <div id="overview-panel" class="dashboard-shell">
         <!-- 2. Bộ lọc thời gian + Dải cột ngày mini -->
         <section class="card time-filter-card" aria-label="Bộ lọc thời gian">
             <div class="time-filter-row">
@@ -279,7 +279,7 @@
         </details>
         </div>
 
-            <section id="schedule-section" class="card">
+            <section id="schedule-panel" class="card">
                 <div class="card-header">
                     <div>
                         <h3>Giới hạn và khung giờ</h3>
@@ -363,7 +363,7 @@
                 </details>
             </section>
 
-            <div id="settings-section" class="stack-col">
+            <div id="settings-panel" class="stack-col">
                 <section class="card">
                     <div class="card-header">
                         <h3>Kết nối máy của con</h3>
@@ -428,12 +428,15 @@
 
                 <details class="card compact-disclosure">
                     <summary>Quản lý dữ liệu của con</summary>
-                    <p>Xóa vĩnh viễn nhật ký hoạt động và yêu cầu của bé trên Server lẫn bộ đệm Agent (kể cả khi máy ngoại tuyến). Chính sách hiện hành và bộ đếm hạn mức trong ngày vẫn được giữ để đảm bảo thực thi giới hạn giờ.</p>
+                    <p>Máy đang ngoại tuyến sẽ xóa dữ liệu khi kết nối lại.</p>
+                    <button type="button" id="btn-erase-activity" class="btn btn-outline btn-sm">
+                        Xóa lịch sử hoạt động
+                    </button>
                     <button type="button" id="btn-erase-data" class="btn btn-danger btn-sm">
                         Xóa toàn bộ dữ liệu của con tôi
                     </button>
                     <div id="erase-confirm-box" class="alert alert-error hidden mt-1">
-                        <div>Xác nhận xóa vĩnh viễn toàn bộ nhật ký hoạt động và yêu cầu của bé (giữ nguyên hạn mức &amp; chính sách đang áp dụng)?</div>
+                        <div id="erase-confirm-detail"></div>
                         <div class="confirm-actions">
                             <button type="button" id="btn-confirm-erase" class="btn btn-danger btn-xs">Xóa vĩnh viễn</button>
                             <button type="button" id="btn-cancel-erase" class="btn btn-outline btn-xs">Hủy</button>
@@ -2517,27 +2520,54 @@
             });
         }
 
+        const eraseBox = document.getElementById('erase-confirm-box');
+        const confirmErase = document.getElementById('btn-confirm-erase');
+        function askToErase(deleteProfile) {
+            eraseBox.dataset.deleteProfile = String(deleteProfile);
+            document.getElementById('erase-confirm-detail').textContent = deleteProfile
+                ? 'Xóa vĩnh viễn hồ sơ, lịch sử, yêu cầu và chính sách của trẻ, đồng thời hủy ghép các thiết bị?'
+                : 'Xóa vĩnh viễn lịch sử hoạt động và yêu cầu của trẻ? Hạn mức và chính sách vẫn có hiệu lực.';
+            eraseBox.classList.remove('hidden');
+            confirmErase.focus();
+        }
         document.getElementById('btn-erase-data').addEventListener('click', () => {
-            document.getElementById('erase-confirm-box').classList.remove('hidden');
+            askToErase(true);
+        });
+        document.getElementById('btn-erase-activity').addEventListener('click', () => {
+            askToErase(false);
         });
         document.getElementById('btn-cancel-erase').addEventListener('click', () => {
             document.getElementById('erase-confirm-box').classList.add('hidden');
         });
-        document.getElementById('btn-confirm-erase').addEventListener('click', async () => {
+        confirmErase.addEventListener('click', async () => {
             if (!currentChildId) {
                 return;
             }
-            const res = await apiFetch('/api/v1/events/children/' + currentChildId, {
-                method: 'DELETE'
-            });
-            const data = await res.json();
-            document.getElementById('erase-confirm-box').classList.add('hidden');
-            if (!res.ok) {
-                showToast('Không thể xóa dữ liệu.', 'error');
-                return;
+            const deleteProfile = eraseBox.dataset.deleteProfile === 'true';
+            const childId = currentChildId;
+            confirmErase.disabled = true;
+            try {
+                const res = await apiFetch(
+                    '/api/v1/events/children/' + childId + '?delete_profile=' + deleteProfile,
+                    { method: 'DELETE' }
+                );
+                if (!res.ok) {
+                    showToast('Không thể xóa dữ liệu.', 'error');
+                    return;
+                }
+                eraseBox.classList.add('hidden');
+                if (deleteProfile) {
+                    showToast('Đã xóa hồ sơ trên máy chủ.', 'success');
+                    await loadChildrenList();
+                } else if (childId === currentChildId) {
+                    showToast('Đã xóa lịch sử hoạt động trên máy chủ.', 'success');
+                    await loadChildWorkspace(childId);
+                }
+            } catch {
+                showToast('Không thể xác nhận kết quả xóa dữ liệu. Hãy tải lại để kiểm tra.', 'error');
+            } finally {
+                confirmErase.disabled = false;
             }
-            showToast('Đã xóa ' + data.deleted_events + ' sự kiện và ' + data.deleted_requests + ' yêu cầu.', 'success');
-            await loadChildWorkspace(currentChildId);
         });
     }
 

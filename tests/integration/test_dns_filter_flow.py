@@ -30,7 +30,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from agent.comm.heartbeat import HeartbeatClient
 from agent.core.config import AgentConfig, AgentConfigManager
-from agent.network.dns_proxy import EMERGENCY_WHITELIST, LocalDNSProxy
+from agent.network.dns_proxy import LocalDNSProxy
+from ogk_nt6 import PROTECTED_DOMAINS
 from agent.storage.local_cache import LocalCache
 from server.app.api.v1.auth import login_rate_limiter
 from server.app.db.base import Base
@@ -234,7 +235,7 @@ def test_integration_dns_filter_50_blocked_20_edu_nt6_and_server_events(
                 assert false_positives == 0
 
                 # 2c. 7 miền Whitelist tối thượng NT6 miễn nhiễm tuyệt đối
-                for nt6_dom in sorted(EMERGENCY_WHITELIST):
+                for nt6_dom in sorted(PROTECTED_DOMAINS | {"lms.hcmus.edu.vn"}):
                     proxy.add_blocked_domain(nt6_dom)
                     resp = _udp_query(proxy_port, nt6_dom, "A")
                     assert str(resp.rr[0].rdata) == UPSTREAM_IP
@@ -301,7 +302,7 @@ def test_integration_dns_filter_50_blocked_20_edu_nt6_and_server_events(
                 )
                 assert len(stored) == len(captured)
                 for row in stored:
-                    assert row.event_type == "web_blocked"
+                    assert row.event_type == "blocked_domain"
                     assert "://" not in row.subject and "/" not in row.subject
 
             # 5. Kiểm chứng idempotency khi gửi lại cùng idempotency_key

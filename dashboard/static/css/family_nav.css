@@ -41,7 +41,6 @@ body .nav-cluster-center { justify-content: start; }
 .family-nav :is(a,button):hover { background: #f5f6fd; }
 .family-nav :is([aria-current],[aria-expanded="true"]) { background: #eeeaff; color: #5335bc; }
 .family-nav svg { flex-shrink: 0; }
-#schedule-section, #settings-section { scroll-margin-top: 84px; }
 @media (min-width: 1141px) {
     body { padding-left: 208px; }
     body .topbar { margin-left: -208px; }

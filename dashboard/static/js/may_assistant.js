@@ -500,7 +500,7 @@
                     if (box && !box.classList.contains('hidden')) {
                         return box;
                     }
-                    return document.querySelector('#settings-section .card') || document.getElementById('settings-section');
+                    return document.querySelector('#settings-panel .card') || document.getElementById('settings-panel');
                 }
             },
             {
@@ -514,8 +514,8 @@
                 },
                 getTarget: () => (
                     document.querySelector('#schedule-tour-target .preset-group') ||
-                    document.querySelector('#schedule-section .matrix-toolbar') ||
-                    document.getElementById('schedule-section')
+                    document.querySelector('#schedule-panel .matrix-toolbar') ||
+                    document.getElementById('schedule-panel')
                 )
             },
             {
@@ -527,7 +527,7 @@
                 prepare: () => {
                     switchParentDashboardView('schedule');
                 },
-                getTarget: () => document.getElementById('btn-save-policy') || document.getElementById('schedule-section')
+                getTarget: () => document.getElementById('btn-save-policy') || document.getElementById('schedule-panel')
             }
         ];
     }

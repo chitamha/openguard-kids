@@ -37,6 +37,7 @@ from server.app.api.v1.auth import login_rate_limiter
 from server.app.db.base import Base
 from server.app.db.session import get_db, set_sqlite_pragma
 from server.app.main import app
+from server.app.models.audit_log import AuditLog
 from server.app.models.event import Event
 from server.app.models.event_batch import EventBatch
 
@@ -309,7 +310,12 @@ def test_integration_offline_resilience_tamper_recovery_and_batch_sync(
             assert attempts[0]["accepted_count"] == len(events)
             assert cache.peek_pending_batch() == pending
             with session_factory() as db:
-                assert db.query(Event).count() == len(events)
+                assert db.query(Event).filter_by(event_type="locked").count() == 1
+                alerts = db.query(AuditLog).filter_by(target_child_id=child_id)
+                assert {
+                    row.action
+                    for row in alerts.filter(AuditLog.action.like("TECHNICAL_ALERT_%"))
+                } == {"TECHNICAL_ALERT_CLOCK_TAMPERED", "TECHNICAL_ALERT_DNS_TAMPERED"}
             retry = hb.flush_events(cfg_mgr.load())
             assert retry.deduplicated_batches == 1
             assert attempts[1]["accepted_count"] == 0
@@ -320,7 +326,11 @@ def test_integration_offline_resilience_tamper_recovery_and_batch_sync(
                     db.query(EventBatch).filter_by(idempotency_key=key).count()
                     == 1
                 )
-                assert db.query(Event).count() == queued
+                assert db.query(Event).count() == queued - 2
+                assert db.query(AuditLog).filter(
+                    AuditLog.target_child_id == child_id,
+                    AuditLog.action.like("TECHNICAL_ALERT_%"),
+                ).count() == 2
 
             rep = client.get(
                 f"/api/v1/reports/children/{child_id}?period=week",

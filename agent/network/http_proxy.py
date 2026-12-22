@@ -3,7 +3,7 @@ Local HTTP/HTTPS Filtering Proxy for path-based filtering (Item 5).
 Complies with:
 - NT2: Logs pure FQDN only in BlockedDomainEvent (never path/query strings).
 - NT4: Returns transparent Vietnamese HTTP 403 explanation HTML page.
-- NT6: Never blocks the 7 emergency domains or Cloud VPS server host/IP.
+- NT6: Never blocks protected school and emergency domains or Cloud VPS server host/IP.
 - Supports Parent Break Mode via set_paused(True).
 - Supports HTTPS CONNECT host filtering by default, and optional local CA
   leaf-cert TLS inspection for HTTPS path filtering when configured.
@@ -33,8 +33,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
+from ogk_nt6 import PROTECTED_DOMAINS
+
 from agent.network.dns_proxy import (
-    EMERGENCY_WHITELIST,
     BlockedDomainEvent,
     _parse_server_exempt,
     _utc_now_iso,
@@ -281,7 +282,7 @@ class LocalHTTPProxy:
         self._cert_cache: dict[str, tuple[bytes, bytes]] = {}
 
         self._whitelist_matcher.add_many(
-            EMERGENCY_WHITELIST, True, include_subdomains=True
+            PROTECTED_DOMAINS, True, include_subdomains=True
         )
         if server_url:
             self.set_server_url(server_url)
@@ -329,13 +330,13 @@ class LocalHTTPProxy:
         exempt_dom, exempt_ip = _parse_server_exempt(server_url)
         with self._lock:
             for old_dom in self._server_exempt_domains:
-                if old_dom not in EMERGENCY_WHITELIST:
+                if old_dom not in PROTECTED_DOMAINS:
                     self._whitelist_matcher.remove(old_dom)
             self._server_exempt_domains.clear()
             self._server_exempt_ips.clear()
             if exempt_dom:
                 self._server_exempt_domains.add(exempt_dom)
-                if exempt_dom not in EMERGENCY_WHITELIST:
+                if exempt_dom not in PROTECTED_DOMAINS:
                     self._whitelist_matcher.add(
                         exempt_dom, True, include_subdomains=False
                     )
@@ -362,10 +363,10 @@ class LocalHTTPProxy:
         with self._lock:
             self._whitelist_matcher.clear()
             self._whitelist_matcher.add_many(
-                EMERGENCY_WHITELIST, True, include_subdomains=True
+                PROTECTED_DOMAINS, True, include_subdomains=True
             )
             self._whitelist_matcher.add_many(
-                self._server_exempt_domains - EMERGENCY_WHITELIST,
+                self._server_exempt_domains - PROTECTED_DOMAINS,
                 True,
                 include_subdomains=False,
             )

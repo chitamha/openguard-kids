@@ -11,6 +11,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from ogk_nt6 import PROTECTED_DOMAINS, is_protected_host
+
 # 6 nhóm danh mục tên miền chuẩn F2 khớp server/app/seeds/sample_domains.json
 DOMAIN_CATEGORIES: tuple[str, ...] = (
     "education",
@@ -20,7 +22,7 @@ DOMAIN_CATEGORIES: tuple[str, ...] = (
     "harmful_content",
     "uncategorized",
 )
-# Nhóm hệ thống dành riêng cho 7 tên miền Whitelist tối thượng NT6
+# Nhóm hệ thống dành riêng cho các tên miền bảo vệ theo NT6
 EMERGENCY_CATEGORY: str = "emergency_nt6"
 VALID_DOMAIN_CATEGORIES: frozenset[str] = frozenset(
     (*DOMAIN_CATEGORIES, EMERGENCY_CATEGORY)
@@ -32,18 +34,7 @@ AccessModeType = Literal[
     "allow", "block", "whitelist", "quota_limited", "schedule_limited"
 ]
 
-# Đúng 7 tên miền cứu nạn khẩn cấp bất biến (Nguyên tắc NT6)
-PERMANENT_NT6_WHITELIST: frozenset[str] = frozenset(
-    {
-        "111.vn",
-        "tongdai111.vn",
-        "hoctructuyen.tongdai111.vn",
-        "bocongan.gov.vn",
-        "moh.gov.vn",
-        "khonggianmang.vn",
-        "unicef.org",
-    }
-)
+PERMANENT_NT6_WHITELIST = PROTECTED_DOMAINS
 
 CATEGORY_LABELS: dict[str, str] = {
     "education": "Giáo dục & Học tập (ALLOW)",
@@ -52,7 +43,7 @@ CATEGORY_LABELS: dict[str, str] = {
     "online_games": "Trò chơi trực tuyến (QUOTA_LIMITED)",
     "harmful_content": "Nội dung độc hại / lừa đảo / DoH (BLOCK_BY_DEFAULT)",
     "uncategorized": "Chưa phân loại (Chặn mặc định với trẻ 6-11 tuổi)",
-    EMERGENCY_CATEGORY: "Whitelist cứu nạn khẩn cấp NT6 (Bất biến)",
+    EMERGENCY_CATEGORY: "Cổng trường học và dịch vụ khẩn cấp (NT6)",
 }
 
 _FQDN_RE = re.compile(
@@ -84,15 +75,16 @@ def normalize_domain_pattern(raw_domain: str) -> str:
 
 
 def is_protected_nt6_domain(domain_pattern: str) -> bool:
-    """Kiểm tra tên miền/wildcard có đụng 7 miền Whitelist tối thượng NT6."""
+    """Kiểm tra tên miền/wildcard có đụng danh sách miễn chặn NT6."""
     cleaned = domain_pattern.strip().lower().removesuffix(".")
     base = cleaned.removeprefix("*.")
-    for protected in PERMANENT_NT6_WHITELIST:
-        if base == protected or base.endswith(f".{protected}"):
-            return True
-        if cleaned.startswith("*.") and protected.endswith(f".{base}"):
-            return True
-    return False
+    return is_protected_host(base) or (
+        cleaned.startswith("*.")
+        and any(
+            protected.endswith(f".{base}")
+            for protected in PERMANENT_NT6_WHITELIST
+        )
+    )
 
 
 def resolve_access_mode_and_flags(
@@ -219,7 +211,7 @@ class DomainCategoryInfo(BaseModel):
 
 
 class DomainCategoriesResponse(BaseModel):
-    """Danh sách 6 nhóm danh mục chuẩn & 7 miền Whitelist tối thượng NT6."""
+    """Danh sách 6 nhóm danh mục chuẩn & danh sách miễn chặn NT6."""
 
     categories: list[DomainCategoryInfo]
     permanent_nt6_whitelist: list[str]

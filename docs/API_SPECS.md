@@ -138,9 +138,9 @@ Tuân thủ Điều 19 Nghị định 13/2023/NĐ-CP.
 
 ### 3.5. Quản lý 6 nhóm Tên miền & Bảo vệ NT6 (`/domains`)
 
-* `GET /api/v1/domains/categories` (`?child_id=`): Trả về thống kê 6 nhóm chuẩn (`education`, `kids_entertainment`, `social_media`, `online_games`, `harmful_content`, `uncategorized`) + nhóm `emergency_nt6` và danh sách `permanent_nt6_whitelist` (7 miền NT6).
+* `GET /api/v1/domains/categories` (`?child_id=`): Trả về thống kê 6 nhóm chuẩn (`education`, `kids_entertainment`, `social_media`, `online_games`, `harmful_content`, `uncategorized`) + nhóm `emergency_nt6` và danh sách `permanent_nt6_whitelist` (miền khẩn cấp và cổng trường học).
 * `GET /api/v1/domains` (`?child_id=&category=&access_mode=&is_blocked=&is_whitelist=&search=&limit=&offset=`): Liệt kê luật tên miền theo trẻ.
-* `GET /api/v1/domains/{rule_id}`, `POST /api/v1/domains`, `PUT /api/v1/domains/{rule_id}`, `DELETE /api/v1/domains/{rule_id}`: CRUD luật tên miền FQDN thuần hoặc wildcard `*.domain.com`. Hỗ trợ 5 `access_mode`: `allow`, `block`, `whitelist`, `quota_limited`, `schedule_limited`. Mọi thay đổi ghi `audit_logs`, tăng `Policy.version` và đẩy `SYNC_POLICY` qua WebSocket. Chặn hoặc xóa 7 miền NT6 bị từ chối `403 NT6_WHITELIST_PROTECTED`.
+* `GET /api/v1/domains/{rule_id}`, `POST /api/v1/domains`, `PUT /api/v1/domains/{rule_id}`, `DELETE /api/v1/domains/{rule_id}`: CRUD luật tên miền FQDN thuần hoặc wildcard `*.domain.com`. Hỗ trợ 5 `access_mode`: `allow`, `block`, `whitelist`, `quota_limited`, `schedule_limited`. Mọi thay đổi ghi `audit_logs`, tăng `Policy.version` và đẩy `SYNC_POLICY` qua WebSocket. Chặn hoặc xóa miền NT6 bị từ chối `403 NT6_WHITELIST_PROTECTED`.
 * `POST /api/v1/domains/seed` (`?child_id=`): Nạp bộ dữ liệu mẫu 210+ tên miền theo độ tuổi từ `server/app/seeds/sample_domains.json` (idempotent).
 
 ---
@@ -148,25 +148,8 @@ Tuân thủ Điều 19 Nghị định 13/2023/NĐ-CP.
 ### 3.6. Thu thập sự kiện Idempotent & Xóa dữ liệu F3 (`/events`)
 
 * `POST /api/v1/events/batch` (Device JWT + `X-Device-Fingerprint`):
-  * Body `EventBatchRequest`: `idempotency_key`, `device_id` (tùy chọn, phải khớp JWT), `events` (`1..1000` phần tử gồm `event_type`, `subject`, `duration_sec`, `timestamp`, `sha256`).
-  * **17 giá trị `event_type` hợp lệ (`ALLOWED_EVENT_TYPES`):**
-    1. `app_usage`
-    2. `app_active`
-    3. `app_start`
-    4. `app_stop`
-    5. `app_blocked`
-    6. `blocked_app`
-    7. `web_blocked`
-    8. `blocked_domain`
-    9. `web_usage`
-    10. `domain_query`
-    11. `quota_warning`
-    12. `screen_locked`
-    13. `locked`
-    14. `unlock_request`
-    15. `override_granted`
-    16. `clock_tampered`
-    17. `dns_tampered`
+  * Body `EventBatchRequest`: `idempotency_key`, `device_id` (tùy chọn, phải khớp JWT) và `events` (1–1000 mục). Mỗi mục có `type`, `subject`, `duration_sec`, `ts` và `policy_id`. Server lấy `child_id` và `device_id` từ thiết bị đã xác thực. Alias `event_type` và `timestamp` vẫn được hỗ trợ.
+  * Bản ghi hoạt động mới dùng `app_start`, `app_stop`, `domain_query`, `blocked_app`, `blocked_domain`, `quota_warning`, `locked`, `unlock_request` hoặc `override_granted`. Tên loại cũ được chuẩn hóa khi nhận. Trường SHA-256 từ Agent cũ không được lưu trong sự kiện. `clock_tampered` và `dns_tampered` được ghi dưới dạng cảnh báo kiểm toán với thời điểm phát sinh.
   * Nếu `idempotency_key` đã tồn tại cho `device_id`, trả `200 OK` với `status: "DUPLICATE_BATCH_IGNORED"`, `deduplicated: true`, `accepted_count: 0`.
 * `GET /api/v1/events/children/{child_id}` (`?limit=50&event_type=`): Thống kê & nhật ký sự kiện gần đây cho phụ huynh hoặc thiết bị của trẻ.
 * `DELETE /api/v1/events/children/{child_id}` (`?delete_profile=false|true`) & `DELETE /api/v1/events/my-data`: Xóa vĩnh viễn sự kiện, batch idempotency và yêu cầu của trẻ trên Server, ghi `audit_logs` (`ERASE_CHILD_DATA` / `ERASE_ALL_CHILDREN_DATA`), đồng thời đẩy lệnh WebSocket `PURGE_LOCAL_DATA` (`scope: "all"` nếu `delete_profile=true`, ngược lại `"queues_only"`) xuống các Agent đang kết nối. Tác vụ nền `run_periodic_cleanup` cũng tự động xóa sự kiện quá 90 ngày (NĐ 13/2023/NĐ-CP).

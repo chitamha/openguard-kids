@@ -29,6 +29,7 @@ from server.app.core.bonus_time import (
 from server.app.core.config import settings
 from server.app.db.base import utc_now
 from server.app.db.session import get_db
+from server.app.models.audit_log import AuditLog
 from server.app.models.child import Child
 from server.app.models.device import Device
 from server.app.models.event import Event
@@ -39,6 +40,7 @@ from server.app.schemas.event import (
     APP_BLOCKED_EVENT_TYPES,
     APP_EVENT_TYPES,
     SECURITY_ALERT_EVENT_TYPES,
+    TECHNICAL_AUDIT_ACTIONS,
     WEB_BLOCKED_EVENT_TYPES,
     WEB_EVENT_TYPES,
 )
@@ -228,7 +230,13 @@ def build_child_report(
     total_active_seconds = 0
     web_blocked_total = 0
     app_blocked_total = 0
-    tamper_alert_total = 0
+    tamper_alert_total = db.query(AuditLog).filter(
+        AuditLog.target_child_id == child.id,
+        AuditLog.action.in_(TECHNICAL_AUDIT_ACTIONS),
+        AuditLog.ip_address != "device-telemetry",
+        AuditLog.timestamp >= start_dt,
+        AuditLog.timestamp < end_dt_exclusive,
+    ).count()
 
     for ev in events:
         day_key = (ev.timestamp + tz_delta).date().isoformat()
@@ -249,7 +257,7 @@ def build_child_report(
             tamper_alert_total += 1
 
         # App transitions without elapsed time belong only in the timeline.
-        if etype in APP_USAGE_EVENT_TYPES and dur > 0:
+        if etype in APP_USAGE_EVENT_TYPES and dur > 0 and ev.subject != "device":
             bucket = app_buckets.setdefault(ev.subject, [0, 0, 0])
             bucket[0] += dur
             bucket[1] += 1

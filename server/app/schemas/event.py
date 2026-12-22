@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import (
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -32,6 +33,15 @@ F3_CANONICAL_EVENT_TYPES: frozenset[str] = frozenset(
         "override_granted",
     }
 )
+LEGACY_EVENT_TYPES = {
+    "app_usage": "app_stop",
+    "app_active": "app_stop",
+    "device_usage": "app_stop",
+    "app_blocked": "blocked_app",
+    "web_blocked": "blocked_domain",
+    "web_usage": "domain_query",
+    "screen_locked": "locked",
+}
 ALLOWED_EVENT_TYPES: frozenset[str] = frozenset(
     {
         "app_usage",
@@ -85,6 +95,9 @@ WEB_BLOCKED_EVENT_TYPES: frozenset[str] = frozenset(
 )
 SECURITY_ALERT_EVENT_TYPES: frozenset[str] = frozenset(
     {"clock_tampered", "dns_tampered"}
+)
+TECHNICAL_AUDIT_ACTIONS = frozenset(
+    f"TECHNICAL_ALERT_{kind.upper()}" for kind in SECURITY_ALERT_EVENT_TYPES
 )
 ACTIVITY_EVENT_TYPES: frozenset[str] = (
     ALLOWED_EVENT_TYPES - SECURITY_ALERT_EVENT_TYPES
@@ -177,10 +190,15 @@ class EventItemRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    event_type: str = Field(..., min_length=1, max_length=50)
+    event_type: str = Field(
+        min_length=1, max_length=50,
+        validation_alias=AliasChoices("type", "event_type"),
+    )
     subject: str = Field(..., min_length=1, max_length=255)
     duration_sec: int = Field(default=0, ge=0, le=86400)
-    timestamp: datetime | None = Field(default=None)
+    timestamp: datetime | None = Field(
+        default=None, validation_alias=AliasChoices("ts", "timestamp"),
+    )
     sha256: str | None = Field(default=None)
     policy_id: int | None = Field(default=None, ge=0)
 

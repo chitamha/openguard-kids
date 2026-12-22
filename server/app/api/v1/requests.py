@@ -7,8 +7,6 @@ API Quản lý & Phê duyệt Yêu cầu 'Xin thêm giờ' / 'Báo chặn nhầm
   GRANT_TIME, SYNC_POLICY).
 """
 
-from __future__ import annotations
-
 import json
 import uuid
 from datetime import datetime
@@ -132,7 +130,7 @@ class ChildRequestCreateRequest(BaseModel):
         return value.strip()
 
     @model_validator(mode="after")
-    def check_contract(self) -> ChildRequestCreateRequest:
+    def check_contract(self) -> "ChildRequestCreateRequest":
         if self.request_type == "more_time":
             if not 1 <= self.requested_minutes <= 180:
                 raise ValueError("requested_minutes phải từ 1 đến 180.")

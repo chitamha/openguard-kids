@@ -1430,7 +1430,7 @@ def test_b3_per_minute_merge_interleaved_dns_and_server_pagination(
     combined = p1["events"] + p2["events"] + p3["events"]
     assert len(combined) == 1210
     app_sec_sum = sum(
-        e["duration_sec"] for e in combined if e["event_type"] == "app_usage"
+        e["duration_sec"] for e in combined if e["event_type"] == "app_stop"
     )
     assert app_sec_sum == 600
 

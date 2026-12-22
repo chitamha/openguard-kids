@@ -14,6 +14,7 @@ RUN pip install --no-cache-dir --upgrade pip \
 
 COPY server /app/server
 COPY dashboard /app/dashboard
+COPY ogk_nt6.py /app/ogk_nt6.py
 
 RUN mkdir -p /app/server/data
 

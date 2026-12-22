@@ -8,8 +8,8 @@ Tuân thủ:
   đối chiếu Transaction ID & địa chỉ upstream, hỗ trợ TCP fallback (TC=1).
 - NT2: Data Minimization (chỉ phân giải FQDN thuần, sự kiện web_blocked không
   chứa URL/Path/Query).
-- NT6: Quyền miễn trừ tối thượng cho Cứu nạn khẩn cấp & Bảo vệ trẻ em
-  (Whitelist 111 - đúng 7 miền bất biến) và miễn chặn tên miền/IP Cloud VPS.
+- NT6: Miễn chặn các miền khẩn cấp và cổng trường học trong danh mục
+  bảo vệ, cùng tên miền/IP của Server.
 - F2 / M1:
   * Chặn Canary Domain DoH (use-application-dns.net, _dns.resolver.arpa) và
     DoH resolvers qua agent/enforcers/doh_blocker.py.
@@ -42,6 +42,8 @@ from typing import Any
 
 from dnslib import AAAA, QTYPE, RCODE, RR, A, DNSBuffer, DNSHeader, DNSRecord
 
+from ogk_nt6 import EMERGENCY_DOMAINS, PROTECTED_DOMAINS
+
 from agent.enforcers.doh_blocker import DoHBlocker
 from agent.network.domain_matcher import DomainMatcher, normalize_domain
 from agent.network.safesearch import SafeSearchEnforcer
@@ -60,18 +62,7 @@ DEFAULT_MAX_TARGET_CACHE: int = 256
 DEFAULT_IPV6_HOST: str = "::1"
 DEFAULT_FALLBACK_PORT: int = 5354
 
-# 1. Danh sách Miễn chặn Vĩnh viễn (Nguyên tắc NT6 - đúng 7 miền bất biến)
-EMERGENCY_WHITELIST: frozenset[str] = frozenset(
-    {
-        "111.vn",
-        "tongdai111.vn",
-        "hoctructuyen.tongdai111.vn",
-        "bocongan.gov.vn",
-        "moh.gov.vn",
-        "khonggianmang.vn",
-        "unicef.org",
-    }
-)
+EMERGENCY_WHITELIST = EMERGENCY_DOMAINS
 
 # 2. Danh sách Tên miền Chặn mẫu cho PoC (Nguyên tắc F2)
 # Lưu ý: use-application-dns.net được xử lý riêng bởi DoHBlocker -> NXDOMAIN.
@@ -295,9 +286,9 @@ class LocalDNSProxy:
         self._server_exempt_domains: set[str] = set()
         self._server_exempt_ips: set[str] = set()
 
-        # NT6: Luôn nạp sẵn EMERGENCY_WHITELIST bất biến làm nền tối thượng
+        # NT6: Luôn nạp sẵn PROTECTED_DOMAINS bất biến làm nền tối thượng
         self._whitelist_matcher.add_many(
-            EMERGENCY_WHITELIST, True, include_subdomains=True
+            PROTECTED_DOMAINS, True, include_subdomains=True
         )
         effective_server_url = (
             server_url
@@ -440,13 +431,13 @@ class LocalDNSProxy:
         exempt_dom, exempt_ip = _parse_server_exempt(server_url)
         with self._lock:
             for old_dom in self._server_exempt_domains:
-                if old_dom not in EMERGENCY_WHITELIST:
+                if old_dom not in PROTECTED_DOMAINS:
                     self._whitelist_matcher.remove(old_dom)
             self._server_exempt_domains.clear()
             self._server_exempt_ips.clear()
             if exempt_dom is not None:
                 self._server_exempt_domains.add(exempt_dom)
-                if exempt_dom not in EMERGENCY_WHITELIST:
+                if exempt_dom not in PROTECTED_DOMAINS:
                     self._whitelist_matcher.add(
                         exempt_dom, True, include_subdomains=False
                     )
@@ -484,10 +475,10 @@ class LocalDNSProxy:
         with self._lock:
             self._whitelist_matcher.clear()
             self._whitelist_matcher.add_many(
-                EMERGENCY_WHITELIST, True, include_subdomains=True
+                PROTECTED_DOMAINS, True, include_subdomains=True
             )
             self._whitelist_matcher.add_many(
-                self._server_exempt_domains - EMERGENCY_WHITELIST,
+                self._server_exempt_domains - PROTECTED_DOMAINS,
                 True,
                 include_subdomains=False,
             )
@@ -1021,7 +1012,7 @@ class LocalDNSProxy:
         with open(seed_path, encoding="utf-8") as seed_file:
             data: dict[str, Any] = json.load(seed_file)
 
-        whitelist = set(EMERGENCY_WHITELIST)
+        whitelist = set(PROTECTED_DOMAINS)
         for entry in data.get("permanent_whitelist", []):
             whitelist.add(str(entry["domain"]))
 

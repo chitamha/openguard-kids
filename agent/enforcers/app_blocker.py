@@ -342,6 +342,15 @@ class AppBlocker:
             # Bỏ qua PID của chính tiến trình Agent để không tự kết thúc
             if self._skip_self and pid == current_pid:
                 continue
+            binary = os.path.basename(exe_path).casefold()
+            # Leave Windows sign-in and its native lock screen available.
+            if binary in {
+                "winlogon.exe",
+                "logonui.exe",
+                "lockapp.exe",
+                "credentialuibroker.exe",
+            } and self._is_system_exempt(exe_path):
+                continue
 
             names = {
                 os.path.basename(exe_path).strip().lower(),

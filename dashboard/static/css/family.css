@@ -67,11 +67,11 @@
 
 /* Shared selectors stay mounted when moving between the three parent views. */
 #parent-dashboard:not([data-view="overview"]) :is(
-    #overview-section, #overview-usage-pill, #hero-emergency-cluster,
+    #overview-panel, #overview-usage-pill, #hero-emergency-cluster,
     #reason-inline-row, #priority-requests-banner, #device-select
 ),
-#parent-dashboard:not([data-view="schedule"]) #schedule-section,
-#parent-dashboard:not([data-view="settings"]) #settings-section,
+#parent-dashboard:not([data-view="schedule"]) #schedule-panel,
+#parent-dashboard:not([data-view="settings"]) #settings-panel,
 #parent-dashboard:not([data-view="settings"]):has(#empty-child-state.hidden) :is(
     #toggle-add-child-btn, #add-child-form
 ) { display: none; }
@@ -89,15 +89,15 @@
     font-weight: 600;
     padding: 6px 0;
 }
-#overview-section .card.compact-disclosure > summary {
+#overview-panel .card.compact-disclosure > summary {
     list-style-position: outside;
     margin-inline-start: 1em;
 }
 #parent-dashboard .compact-disclosure[open] > summary { margin-bottom: 12px; }
 #parent-dashboard[data-view="settings"] { width: 100%; max-width: 960px; margin-inline: auto; }
-#parent-dashboard #schedule-section { min-width: 0; }
+#parent-dashboard #schedule-panel { min-width: 0; }
 #parent-dashboard .subtab-bar { flex-wrap: wrap; }
-#parent-dashboard #overview-section { min-width: 0; }
+#parent-dashboard #overview-panel { min-width: 0; }
 @media (max-width: 600px) {
     #parent-dashboard :is(.overview-meta-row,.overview-title-block,.selector-inline) { width: 100%; min-width: 0; }
     #parent-dashboard :is(.card-header,.time-filter-left,.time-filter-right,.inline-form) { flex-wrap: wrap; }

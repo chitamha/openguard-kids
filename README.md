@@ -99,4 +99,5 @@ Bộ cài Windows chuẩn (`OpenGuardKids-Setup.exe`) được phát hành sẵn
 ## Tài liệu đồ án
 
 - [Triển khai](deploy/README.md) · [Đặc tả API](docs/API_SPECS.md) · [Sơ đồ dữ liệu](docs/ERD.md)
+- [Checklist nghiệm thu trên Windows](docs/WINDOWS_ACCEPTANCE.md)
 - [Quyền riêng tư](docs/PRIVACY.md) · [Mô hình đe dọa](docs/THREATMODEL.md) · [Báo cáo kỹ thuật mạng](docs/BaoCaoKyThuatMang.pdf)

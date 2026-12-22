@@ -11,6 +11,8 @@ from typing import Any
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
+from ogk_nt6 import PROTECTED_DOMAINS, is_protected_host
+
 from server.app.models.child import Child
 from server.app.models.domain_rule import DomainRule
 from server.app.schemas.domain import (
@@ -198,18 +200,20 @@ def collect_child_domain_lists(
             effective[key] = row
 
     blocked: list[str] = []
-    whitelist: list[str] = []
+    whitelist: set[str] = set(PROTECTED_DOMAINS)
     quota_limited: list[str] = []
     schedule_limited: list[str] = []
     for dom in sorted(effective):
         rule = effective[dom]
         mode = (rule.access_mode or "").strip().lower()
+        if is_protected_host(dom.removeprefix("*.")):
+            continue
         if rule.is_whitelist or mode == "whitelist":
-            whitelist.append(rule.domain)
+            whitelist.add(rule.domain)
         elif rule.is_blocked or mode == "block":
             blocked.append(rule.domain)
         elif mode == "quota_limited":
             quota_limited.append(rule.domain)
         elif mode == "schedule_limited":
             schedule_limited.append(rule.domain)
-    return blocked, whitelist, quota_limited, schedule_limited
+    return blocked, sorted(whitelist), quota_limited, schedule_limited

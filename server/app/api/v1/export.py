@@ -11,8 +11,6 @@ Tuân thủ:
   phụ huynh xuất báo cáo.
 """
 
-from __future__ import annotations
-
 import csv
 import io
 import json

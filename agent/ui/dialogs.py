@@ -131,6 +131,8 @@ def format_notification_dialog(
     }:
         title = raw_title or "Phản hồi từ Phụ huynh"
         body = raw_message or "Phụ huynh vừa cập nhật trạng thái cho em."
+        if kind == "child_request_response" and meta.get("status") == "invalid":
+            return DialogContent(title, body, actor, "error", kind)
         return DialogContent(title, body, actor, "info", kind)
 
     if kind in {"dns_tampered", "offline_expired"}:

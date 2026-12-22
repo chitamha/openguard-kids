@@ -108,7 +108,7 @@ def test_domain_schema_normalization_and_nt6_matching() -> None:
         with pytest.raises(ValueError, match="INVALID_DOMAIN"):
             normalize_domain_pattern(bad)
 
-    assert len(PERMANENT_NT6_WHITELIST) == 7
+    assert {"111.vn", "hcmus.edu.vn", "moet.gov.vn"} <= PERMANENT_NT6_WHITELIST
     assert is_protected_nt6_domain("111.vn") is True
     assert is_protected_nt6_domain("help.111.vn") is True
     assert is_protected_nt6_domain("*.tongdai111.vn") is True
@@ -136,7 +136,10 @@ def test_domains_crud_filters_nt6_protection_and_seed(
     assert cat_body["total_rules"] == 0
 
     # 2. Cấm chặn / tắt whitelist 7 miền NT6, subdomain và wildcard bao trùm
-    for bad_nt6 in ("111.vn", "sub.tongdai111.vn", "*.gov.vn", "unicef.org"):
+    for bad_nt6 in (
+        "111.vn", "sub.tongdai111.vn", "*.gov.vn", "unicef.org",
+        "hcmus.edu.vn", "lms.hcmus.edu.vn", "*.edu.vn",
+    ):
         r_block = client.post(
             "/api/v1/domains",
             headers=headers,
@@ -335,7 +338,7 @@ def test_domains_crud_filters_nt6_protection_and_seed(
     s1 = seed1.json()
     assert s1["inserted"] >= 200
     assert s1["skipped"] == 1  # 111.vn đã tạo sẵn ở bước 2
-    assert s1["nt6_protected_count"] == 7
+    assert s1["nt6_protected_count"] == len(PERMANENT_NT6_WHITELIST)
     assert s1["total_rules"] >= 217
 
     seed2 = client.post("/api/v1/domains/seed", headers=headers)

@@ -7,8 +7,6 @@ API Nhiệm vụ thưởng giờ giữa phụ huynh và trẻ em (Item 4):
 - DELETE /api/v1/tasks/{task_id}: phụ huynh xóa nhiệm vụ
 """
 
-from __future__ import annotations
-
 import json
 from datetime import datetime
 from typing import Annotated, Any, Literal

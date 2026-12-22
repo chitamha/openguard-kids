@@ -33,6 +33,7 @@ from server.app.core.rate_limit import limiter
 from server.app.core.security import extract_client_ip
 from server.app.db.base import utc_now
 from server.app.db.session import get_db
+from server.app.models.audit_log import AuditLog
 from server.app.models.child import Child
 from server.app.models.device import Device
 from server.app.models.event import Event
@@ -45,11 +46,14 @@ from server.app.models.pending_command import (
 from server.app.models.policy import Policy
 from server.app.models.request import ChildRequest
 from server.app.models.user import User
+from server.app.schemas.auth import USER_ROLE_CHILD_VIEW
 from server.app.schemas.event import (
     ACTIVE_EVENT_TYPES,
     ACTIVITY_EVENT_TYPES,
     APP_BLOCKED_EVENT_TYPES,
+    LEGACY_EVENT_TYPES,
     SECURITY_ALERT_EVENT_TYPES,
+    TECHNICAL_AUDIT_ACTIONS,
     WEB_BLOCKED_EVENT_TYPES,
     ChildEventsSummaryResponse,
     EraseChildDataResponse,
@@ -95,12 +99,17 @@ def _delete_data_for_child_ids(
         .filter(ChildRequest.child_id.in_(child_ids))
         .delete(synchronize_session=False)
     )
+    db.query(AuditLog).filter(
+        AuditLog.target_child_id.in_(child_ids),
+        AuditLog.action.in_(TECHNICAL_AUDIT_ACTIONS),
+    ).delete(synchronize_session=False)
     return deleted_events, deleted_batches, deleted_requests
 
 
 @router.post("/batch", response_model=EventBatchResponse)
 def ingest_event_batch(
     payload: EventBatchRequest,
+    request: Request,
     device: Annotated[Device, Depends(get_current_device)],
     db: Annotated[Session, Depends(get_db)],
 ) -> EventBatchResponse:
@@ -175,19 +184,8 @@ def ingest_event_batch(
             if item.policy_id is not None
             else active_policy_id
         )
-        db.add(
-            Event(
-                device_id=device.device_id,
-                child_id=device.child_id,
-                event_type=item.event_type,
-                subject=item.subject,
-                duration_sec=item.duration_sec,
-                policy_id=resolved_pid,
-                timestamp=event_ts,
-            )
-        )
         if item.event_type in SECURITY_ALERT_EVENT_TYPES and child_row:
-            record_audit_log(
+            alert = record_audit_log(
                 db,
                 actor_id=child_row.parent_id,
                 actor_email=f"device:{device.device_id}",
@@ -197,7 +195,22 @@ def ingest_event_batch(
                     {"subject": item.subject, "policy_id": resolved_pid},
                     ensure_ascii=False,
                 ),
-                ip_address="device-telemetry",
+                ip_address=extract_client_ip(request),
+            )
+            alert.timestamp = ts_naive
+        else:
+            db.add(
+                Event(
+                    device_id=device.device_id,
+                    child_id=device.child_id,
+                    event_type=LEGACY_EVENT_TYPES.get(
+                        item.event_type, item.event_type
+                    ),
+                    subject=item.subject,
+                    duration_sec=item.duration_sec,
+                    policy_id=resolved_pid,
+                    timestamp=event_ts,
+                )
             )
         accepted += 1
     batch.event_count = accepted
@@ -263,7 +276,11 @@ def get_child_events_summary(
         )
     if event_type is not None:
         cleaned_type = event_type.strip().lower()
-        base_query = base_query.filter(Event.event_type == cleaned_type)
+        canonical = LEGACY_EVENT_TYPES.get(cleaned_type, cleaned_type)
+        compatible_types = {canonical} | {
+            old for old, new in LEGACY_EVENT_TYPES.items() if new == canonical
+        }
+        base_query = base_query.filter(Event.event_type.in_(compatible_types))
     total_events = base_query.count()
     total_active_seconds = int(
         period_query.with_entities(
@@ -287,6 +304,17 @@ def get_child_events_summary(
         )
         .count()
     )
+    audit_query = db.query(AuditLog).filter(
+        AuditLog.target_child_id == child_id,
+        AuditLog.action.in_(TECHNICAL_AUDIT_ACTIONS),
+        # Legacy alerts were stored both as events and as audit rows.
+        AuditLog.ip_address != "device-telemetry",
+    )
+    if start_date is not None:
+        audit_query = audit_query.filter(AuditLog.timestamp >= start_utc)
+    if end_date is not None:
+        audit_query = audit_query.filter(AuditLog.timestamp < end_utc)
+    technical_alerts += audit_query.count()
     recent_events = (
         base_query.order_by(Event.timestamp.desc(), Event.id.desc())
         .offset(offset)
@@ -354,6 +382,12 @@ async def erase_child_data(
     )
     if delete_profile:
         mark_removed(db, active_dev_ids)
+        db.query(AuditLog).filter(
+            AuditLog.target_child_id == child.id
+        ).delete(synchronize_session=False)
+        db.query(User).filter(
+            User.linked_child_id == child.id, User.role == USER_ROLE_CHILD_VIEW
+        ).delete(synchronize_session=False)
         db.delete(child)
     else:
         child.last_purged_at = utc_now()
@@ -363,7 +397,7 @@ async def erase_child_data(
         actor_id=current_user.id,
         actor_email=current_user.email,
         action="ERASE_CHILD_DATA",
-        target_child_id=child.id,
+        target_child_id=None if delete_profile else child.id,
         old_value=json.dumps(
             {
                 "deleted_events": deleted_events,

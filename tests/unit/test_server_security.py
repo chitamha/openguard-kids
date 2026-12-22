@@ -774,7 +774,7 @@ def test_policy_crud_versioning_audit_logs_and_ws_sync_policy(
     assert parent_pol.status_code == 200
     assert parent_pol.json()["policy_version"] == 1
     assert parent_pol.json()["blocked_domains"] == ["tiktok.com"]
-    assert parent_pol.json()["whitelist_domains"] == ["111.vn"]
+    assert {"111.vn", "hcmus.edu.vn"} <= set(parent_pol.json()["whitelist_domains"])
 
     bad_hdr_dev = {**dev_headers, "X-Device-Fingerprint": FP_B}
     assert (

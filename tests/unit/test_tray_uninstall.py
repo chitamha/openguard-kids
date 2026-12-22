@@ -1373,10 +1373,21 @@ def test_local_cache_unblock_and_service_request_sync(
     assert _mk_coord(empty_cache).flush_child_requests().requests_synced == 0
 
     # 201 OK, 422 drop (+ thông báo NT3), 401 -> refresh -> 201, 500/net stop
-    responses = iter([_mk_resp(201), _mk_resp(422)])
+    responses = iter([
+        _mk_resp(201),
+        _mk_resp(422, {"detail": [{"loc": ["query", "payload"], "type": "missing"}]}),
+        _mk_resp(422, {"detail": [{"loc": ["body", "target_subject"], "type": "value_error"}]}),
+    ])
     coord_422 = _mk_coord(cache, http_post=lambda *_a, **_kw: next(responses))
+    res_retry = coord_422.flush_child_requests()
+    assert res_retry.requests_synced == 1
+    assert res_retry.stopped_on_error
+    assert res_retry.requests_dropped == 0
+    assert [row["id"] for row in cache.list_pending_requests()] == [r_ub]
+    assert not coord_422.pipe_server._notifications
+
     res_ok = coord_422.flush_child_requests()
-    assert res_ok.requests_synced == 1
+    assert res_ok.requests_synced == 0
     assert res_ok.requests_dropped == 1
     assert "422" in res_ok.error
     assert any(
