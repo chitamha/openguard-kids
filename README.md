@@ -1,12 +1,8 @@
-<div align="center">
-
 # OpenGuard Kids
 
 **Quản lý thời gian sử dụng máy tính Windows an toàn và minh bạch cho gia đình**
 
 [Đăng nhập Dashboard](https://openguard-kids.duckdns.org/dashboard/login) · [Tải bộ cài Windows](https://github.com/chitamha/openguard-kids/releases/latest/download/OpenGuardKids-Setup.exe) · [Ghép máy bằng PIN](#pair) · [Cấu trúc thư mục](#structure) · [Hướng dẫn triển khai](deploy/README.md)
-
-</div>
 
 ---
 
