@@ -2,7 +2,7 @@
 
 OpenGuard Kids là đồ án môn **Mạng máy tính** giúp phụ huynh và trẻ cùng quản lý việc sử dụng máy tính Windows. Phụ huynh đặt lịch học và giải trí, giới hạn ứng dụng và lọc trang web. Trẻ có thể xem thời gian còn lại, biết dữ liệu nào được ghi nhận và gửi yêu cầu khi cần thêm giờ hoặc gặp trang bị chặn nhầm.
 
-[Đăng nhập Dashboard](https://openguard-kids.duckdns.org/dashboard/login) · [Ghép máy bằng PIN](#pair) · [Cấu trúc thư mục](#structure) · [Hướng dẫn triển khai](deploy/README.md)
+[Đăng nhập Dashboard](https://openguard-kids.duckdns.org/dashboard/login) · [Tải bộ cài Windows](https://github.com/chitamha/openguard-kids/releases/latest/download/OpenGuardKids-Setup.exe) · [Ghép máy bằng PIN](#pair) · [Cấu trúc thư mục](#structure) · [Hướng dẫn triển khai](deploy/README.md)
 
 ## Hệ thống hoạt động như thế nào?
 
@@ -23,7 +23,7 @@ Về mạng máy tính, đồ án tập trung vào giao tiếp qua **HTTP/HTTPS*
 | **VPS** · Dùng trên các máy khác nhau | [Dashboard trên VPS](https://openguard-kids.duckdns.org/dashboard/login) | `https://openguard-kids.duckdns.org` |
 | **Local** · Chạy thử trên cùng máy Windows | [Dashboard local](http://127.0.0.1:8000/dashboard/login) | `https://127.0.0.1:8443` |
 
-- **VPS** — Mở Dashboard và dùng bộ cài chuẩn `dist\OpenGuardKids-Setup.exe`. Địa chỉ VPS đã được điền sẵn.
+- **VPS** — Mở Dashboard và tải bộ cài [OpenGuardKids-Setup.exe](https://github.com/chitamha/openguard-kids/releases/latest/download/OpenGuardKids-Setup.exe) trên [GitHub Releases](https://github.com/chitamha/openguard-kids/releases/latest). Địa chỉ VPS đã được điền sẵn.
 - **Local** — [Khởi động Server, bật HTTPS và tạo bộ cài local](deploy/README.md#https-local) trước khi tạo PIN. Dùng `dist\local\OpenGuardKids-Setup.exe`.
 
 <a id="pair"></a>
@@ -33,7 +33,7 @@ Máy của trẻ cần Windows 10/11 x64, .NET Framework 4.8 và quyền quản 
 
 1. **Trên Dashboard**, đăng nhập tài khoản phụ huynh. Nếu dùng lần đầu, chọn **Đăng ký mới** rồi tạo hồ sơ cho con.
 2. Vào **Cài đặt**, chọn hồ sơ trẻ, nhập tên thiết bị và chọn **Tạo mã PIN**. Mã gồm 8 chữ số, mặc định có hiệu lực 10 phút.
-3. **Trên máy của trẻ**, mở bộ cài tương ứng. Kiểm tra **Địa chỉ máy chủ** theo bảng trên, nhập PIN, xác nhận quyền quản lý rồi chọn **Cài đặt và ghép nối**.
+3. **Trên máy của trẻ**, mở `OpenGuardKids-Setup.exe` vừa tải (hoặc bộ cài local tương ứng). Kiểm tra **Địa chỉ máy chủ** theo bảng trên, nhập PIN, xác nhận quyền quản lý rồi chọn **Cài đặt và ghép nối**.
 4. Chọn **Mở OpenGuard Kids**. Kiểm tra biểu tượng khiên ở khay hệ thống và tên máy trong **Cài đặt → Thiết bị đã ghép** trên Dashboard.
 
 > **Nếu ghép nối thất bại**, kiểm tra địa chỉ Agent không có phần `/dashboard/login`. PIN chỉ dùng được trên Server đã tạo mã. Nếu đổi giữa VPS và local, khởi động lại Server hoặc để mã hết hạn, hãy tạo PIN mới.
@@ -68,7 +68,7 @@ openguard-kids/
 └── docker-compose.yml  Khởi chạy Server và Caddy trên VPS
 ```
 
-Thư mục `dist/` được tạo khi đóng gói Agent. Nếu vừa tải mã nguồn và chưa thấy thư mục này, hãy làm theo [hướng dẫn tạo bộ cài Windows](deploy/README.md#build).
+Bộ cài Windows chuẩn (`OpenGuardKids-Setup.exe`) được phát hành sẵn trên [GitHub Releases](https://github.com/chitamha/openguard-kids/releases/latest) thay vì lưu thư mục `dist/` trong mã nguồn. Nếu sửa mã nguồn Agent và cần đóng gói bản phát hành mới, xem [hướng dẫn đóng gói](deploy/README.md#build).
 
 ## Tài liệu đồ án
 
