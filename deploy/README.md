@@ -1,19 +1,8 @@
 # Triển khai OpenGuard Kids
 
-**VPS đã chạy?** Mở [Dashboard trên VPS](https://openguard-kids.duckdns.org/dashboard/login) rồi [tạo PIN và ghép Agent](../README.md#pair). Trong bộ cài chuẩn, giữ địa chỉ `https://openguard-kids.duckdns.org`.
+**VPS đã chạy?** Mở [Dashboard trên VPS](https://openguard-kids.duckdns.org/dashboard/login), tải bộ cài [OpenGuardKids-Setup.exe](https://github.com/chitamha/openguard-kids/releases/latest/download/OpenGuardKids-Setup.exe) từ [GitHub Releases](https://github.com/chitamha/openguard-kids/releases/latest) rồi [tạo PIN và ghép Agent](../README.md#pair). Trong bộ cài chuẩn, giữ nguyên địa chỉ `https://openguard-kids.duckdns.org`.
 
-Nếu tự triển khai, chọn [VPS với Docker Compose](#vps) hoặc [local trên Windows](#https-local). Chạy các lệnh từ thư mục gốc dự án.
-
-<a id="build"></a>
-## Tạo bộ cài Windows
-
-Dùng PowerShell tại thư mục gốc trên Windows với Python 3.13 x64 và .NET Framework 4.8. Nếu chưa có `.venv`, chạy `python -m venv .venv`. Cài thư viện một lần.
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r agent/requirements.txt PyInstaller==6.22.3
-```
-
-Với VPS, chạy `.\agent\installer\windows\build.ps1` để tạo `dist\OpenGuardKids-Setup.exe`. Với local, dùng lệnh có `-LocalCaPath` ở phần tiếp theo.
+Nếu tự triển khai máy chủ, chọn [VPS với Docker Compose](#vps) hoặc [local trên Windows](#https-local). Chạy các lệnh từ thư mục gốc dự án.
 
 <a id="https-local"></a>
 ## Chạy local trên cùng máy Windows
@@ -61,9 +50,10 @@ Dùng `parent.demo@example.com` để xem báo cáo 7 ngày hoặc `child.demo@e
 ### Bật HTTPS cho Agent
 
 1. Giữ Dashboard ở cổng 8000. Chuẩn bị `caddy.exe` trong `PATH` hoặc `.cache\local-caddy\`. Mở PowerShell thứ hai và chạy `.\scripts\start_local_https.cmd`. Giữ cửa sổ này mở để Caddy chuyển tiếp yêu cầu từ cổng 8443 đến Server đã tạo PIN.
-2. Sau khi script tạo chứng chỉ, mở PowerShell thứ ba, [cài thư viện Agent](#build) rồi tạo bản local. Chỉ đóng gói chứng chỉ CA công khai, giữ `server.key` trên máy chủ.
+2. Bản phát hành trên GitHub Releases dùng cho HTTPS công khai trên VPS. Khi chạy local (cần Python 3.13 x64 và .NET Framework 4.8), sau khi script trên tạo chứng chỉ riêng, mở PowerShell thứ ba để tạo bản local kèm chứng chỉ CA công khai (giữ `server.key` trên máy chủ):
 
    ```powershell
+   .\.venv\Scripts\python.exe -m pip install -r agent/requirements.txt PyInstaller==6.22.3
    $ca = Join-Path $env:LOCALAPPDATA 'OpenGuardKids\local-https\openguard-local-ca.pem'
    .\agent\installer\windows\build.ps1 -LocalCaPath $ca -OutputDirectory 'dist\local'
    ```
@@ -100,12 +90,25 @@ docker compose ps
 curl -fsS https://openguard-kids.duckdns.org/health
 ```
 
-Khi `status` là `healthy`, mở [Dashboard trên VPS](https://openguard-kids.duckdns.org/dashboard/login) rồi [tạo PIN và ghép Agent](../README.md#pair). Nếu có lỗi, chạy `docker compose logs --tail=100 openguard-server caddy`. Dữ liệu SQLite nằm trong `server/data/`.
+Khi `status` là `healthy`, mở [Dashboard trên VPS](https://openguard-kids.duckdns.org/dashboard/login), tải [OpenGuardKids-Setup.exe](https://github.com/chitamha/openguard-kids/releases/latest/download/OpenGuardKids-Setup.exe) từ [GitHub Releases](https://github.com/chitamha/openguard-kids/releases/latest) rồi [tạo PIN và ghép Agent](../README.md#pair) (nếu dùng tên miền HTTPS riêng, nhập địa chỉ đó vào ô **Địa chỉ máy chủ** khi cài). Nếu có lỗi, chạy `docker compose logs --tail=100 openguard-server caddy`. Dữ liệu SQLite nằm trong `server/data/`.
+
+<a id="build"></a>
+<details>
+<summary>Tự đóng gói bộ cài Windows khi phát hành phiên bản mới</summary>
+
+Chỉ cần thực hiện khi bạn chỉnh sửa mã nguồn `agent/` và muốn xuất lại `dist\OpenGuardKids-Setup.exe` để đăng lên GitHub Releases. Dùng PowerShell tại thư mục gốc trên Windows với Python 3.13 x64 và .NET Framework 4.8 (nếu chưa có `.venv`, chạy `python -m venv .venv`):
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r agent/requirements.txt PyInstaller==6.22.3
+.\agent\installer\windows\build.ps1
+```
+
+</details>
 
 <details>
 <summary>Cài Agent từ mã nguồn trên Windows</summary>
 
-Cài thư viện Agent như trên, lưu cấu hình DNS tĩnh nếu có rồi mở PowerShell với quyền quản trị. Tạo PIN trên Dashboard của VPS.
+Cài thư viện bằng `.\.venv\Scripts\python.exe -m pip install -r agent/requirements.txt`, lưu cấu hình DNS tĩnh nếu có rồi mở PowerShell với quyền quản trị. Tạo PIN trên Dashboard của VPS.
 
 ```powershell
 $serverUrl = "https://openguard-kids.duckdns.org"
