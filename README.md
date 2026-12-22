@@ -1,103 +1,122 @@
 # OpenGuard Kids
 
-**Quản lý thời gian sử dụng máy tính Windows an toàn và minh bạch cho gia đình**
+Ứng dụng quản lý thời gian sử dụng máy tính Windows dành cho gia đình. Phụ huynh đặt quy tắc trên Dashboard, còn trẻ có thể xem thời gian đã dùng, lý do bị chặn và phản hồi ngay trên máy của mình.
 
-[Đăng nhập Dashboard](https://openguard-kids.duckdns.org/dashboard/login) · [Tải bộ cài Windows](https://github.com/chitamha/openguard-kids/releases/latest/download/OpenGuardKids-Setup.exe) · [Ghép máy bằng PIN](#pair) · [Cấu trúc thư mục](#structure) · [Hướng dẫn triển khai](deploy/README.md)
+[Web Dashboard](https://openguard-kids.duckdns.org/dashboard/login) · [Tải bộ cài Windows](https://github.com/chitamha/openguard-kids/releases/latest/download/OpenGuardKids-Setup.exe) · [Hướng dẫn triển khai](deploy/README.md)
 
----
+## Tính năng
 
-**OpenGuard Kids** là nền tảng đồng hành cùng gia đình trong việc sử dụng máy tính Windows an toàn và lành mạnh. Thay vì kiểm soát một chiều, hệ thống hướng đến sự **minh bạch hai chiều**: phụ huynh chủ động thiết lập lịch học – giải trí, giới hạn ứng dụng và lọc trang web; còn trẻ luôn theo dõi được thời gian còn lại, hiểu rõ dữ liệu nào được ghi nhận và có thể gửi yêu cầu xin thêm giờ hoặc báo chặn nhầm ngay trên thiết bị.
+- **Quản lý thời gian.** Phụ huynh đặt hạn mức riêng cho ngày thường và cuối tuần, lập lịch theo từng khung 30 phút. Agent cảnh báo trước khi khóa máy.
+- **Lọc ứng dụng và trang web.** Phụ huynh thiết lập luật ứng dụng, chặn tên miền qua DNS proxy cục bộ và bật SafeSearch.
+- **Điều khiển từ xa.** Phụ huynh có thể khóa máy, cho phép dùng tiếp hoặc cộng giờ từ Dashboard. Khi mất mạng, Agent tiếp tục áp dụng chính sách đã lưu.
+- **Báo cáo và phản hồi.** Phụ huynh xem thời lượng sử dụng và duyệt yêu cầu. Trẻ dùng **Góc của bé** để xem hoạt động, xin thêm giờ hoặc báo chặn nhầm.
 
-## Thông tin đồ án
+## Demo
 
-| Thông tin | Chi tiết |
-| --- | --- |
-| **Trường** | Trường Đại học Khoa học Tự nhiên, ĐHQG-HCM |
-| **Môn học** | Mạng máy tính (`CSC10008`) |
-| **Lớp** | `25TNT1` |
-| **Nhóm** | Nhóm 5 |
-| **Giảng viên hướng dẫn** | Đỗ Hoàng Cường · Huỳnh Thụy Bảo Trân |
+Dashboard phụ huynh với dữ liệu mẫu.
 
-**Thành viên thực hiện**
+[![Dashboard phụ huynh với biểu đồ thời lượng và yêu cầu chờ duyệt](docs/screenshots/dashboard-overview.png)](docs/screenshots/dashboard-overview.png)
 
-| STT | MSSV | Họ và tên | Vai trò chính |
-| :---: | :---: | --- | --- |
-| 1 | `25122039` | Hà Chí Tâm | Backend Server, Bảo mật & WebSocket |
-| 2 | `25122044` | Ngô Phạm Hồng Thức | Windows Client Agent & Hệ điều hành |
-| 3 | `25122036` | Huỳnh Văn Phú | Mạng, Local DNS Proxy & TLS |
+<details>
+<summary>Xem ảnh Lịch tuần và Góc của bé</summary>
 
----
+### Lịch tuần
 
-## Hệ thống hoạt động như thế nào?
+![Giới hạn ngày thường, cuối tuần và lịch theo từng khung 30 phút](docs/screenshots/dashboard-schedule.png)
 
-| Thành phần | Vai trò |
-| --- | --- |
-| [Dashboard](dashboard/) | Giao diện web để phụ huynh quản lý thiết bị, xem báo cáo và duyệt yêu cầu. Trẻ có giao diện riêng trong **Góc của bé**. |
-| [Server](server/app/) | Dùng FastAPI để xử lý yêu cầu, lưu dữ liệu trong SQLite và chuyển lệnh đến Agent qua WebSocket. |
-| [Agent](agent/) | Chạy trên máy Windows của trẻ, áp dụng lịch sử dụng, kiểm soát ứng dụng và lọc tên miền qua DNS. |
+### Góc của bé
 
-Ví dụ, khi trẻ chọn **Xin thêm giờ** để hoàn thành bài tập, Agent gửi yêu cầu đến Server. Phụ huynh xem lý do và duyệt trên Dashboard. Server chuyển lệnh cộng giờ đến máy đã ghép để Agent cập nhật thời gian còn lại.
+![Thời gian còn lại, ứng dụng đã dùng và lượt chặn trong Góc của bé](docs/screenshots/dashboard-child.png)
 
-Về mạng máy tính, đồ án tập trung vào giao tiếp qua **HTTP/HTTPS**, truyền lệnh thời gian thực qua **WebSocket** và xử lý truy vấn **DNS**. Thư mục [demo/](demo/) có bản bắt gói Wireshark và kết quả đo độ trễ DNS, WebSocket cùng mức sử dụng CPU và RAM của Agent.
+</details>
 
-## 1. Chọn nơi chạy OpenGuard Kids
+## Cài đặt
 
-| Cách dùng | Đăng nhập trên trình duyệt | Địa chỉ máy chủ nhập vào Agent |
-| --- | --- | --- |
-| **VPS** · Dùng trên các máy khác nhau | [Dashboard trên VPS](https://openguard-kids.duckdns.org/dashboard/login) | `https://openguard-kids.duckdns.org` |
-| **Local** · Chạy thử trên cùng máy Windows | [Dashboard local](http://127.0.0.1:8000/dashboard/login) | `https://127.0.0.1:8443` |
+Máy cài Agent cần **Windows 10/11 x64**, **.NET Framework 4.8** và quyền quản trị để cài đặt.
 
-- **VPS** — Mở Dashboard và tải bộ cài [OpenGuardKids-Setup.exe](https://github.com/chitamha/openguard-kids/releases/latest/download/OpenGuardKids-Setup.exe) trên [GitHub Releases](https://github.com/chitamha/openguard-kids/releases/latest). Địa chỉ VPS đã được điền sẵn.
-- **Local** — [Khởi động Server, bật HTTPS và tạo bộ cài local](deploy/README.md#https-local) trước khi tạo PIN. Dùng `dist\local\OpenGuardKids-Setup.exe`.
+### Dùng VPS có sẵn
+
+1. Mở [Dashboard trên VPS](https://openguard-kids.duckdns.org/dashboard/login) và đăng ký tài khoản phụ huynh.
+2. Tải [OpenGuardKids-Setup.exe](https://github.com/chitamha/openguard-kids/releases/latest/download/OpenGuardKids-Setup.exe) về máy Windows cần quản lý. Bộ cài điền sẵn địa chỉ `https://openguard-kids.duckdns.org`.
+3. [Tạo PIN và ghép thiết bị](#pair).
+
+### Chạy local từ mã nguồn
+
+1. Khởi động Server và mở Dashboard tại `http://127.0.0.1:8000/dashboard/login`. Có thể nạp dữ liệu mẫu để xem Dashboard trước khi cài Agent.
+2. Để ghép Agent trên cùng máy, bật HTTPS local và tạo bộ cài kèm CA của môi trường thử theo [hướng dẫn chạy local](deploy/README.md#https-local).
+3. Chạy `dist\local\OpenGuardKids-Setup.exe` và nhập `https://127.0.0.1:8443` làm địa chỉ máy chủ khi ghép.
+
+Nếu muốn dùng Server riêng cho nhiều máy, xem [triển khai VPS bằng Docker Compose và Caddy](deploy/README.md#vps).
 
 <a id="pair"></a>
 
-## 2. Tạo PIN và ghép Agent
+## Sử dụng
 
-Máy của trẻ cần Windows 10/11 x64, .NET Framework 4.8 và quyền quản trị. Agent tự chạy cùng Windows, có thể đổi DNS và khóa màn hình theo lịch.
+### Ghép thiết bị bằng PIN
 
-1. **Trên Dashboard**, đăng nhập tài khoản phụ huynh. Nếu dùng lần đầu, chọn **Đăng ký mới** rồi tạo hồ sơ cho con.
-2. Vào **Cài đặt**, chọn hồ sơ trẻ, nhập tên thiết bị và chọn **Tạo mã PIN**. Mã gồm 8 chữ số, mặc định có hiệu lực 10 phút.
-3. **Trên máy của trẻ**, mở `OpenGuardKids-Setup.exe` vừa tải (hoặc bộ cài local tương ứng). Kiểm tra **Địa chỉ máy chủ** theo bảng trên, nhập PIN, xác nhận quyền quản lý rồi chọn **Cài đặt và ghép nối**.
-4. Chọn **Mở OpenGuard Kids**. Kiểm tra biểu tượng khiên ở khay hệ thống và tên máy trong **Cài đặt → Thiết bị đã ghép** trên Dashboard.
+1. Tạo hồ sơ cho con trên Dashboard. Vào **Cài đặt**, chọn hồ sơ, nhập tên máy và bấm **Tạo mã PIN**.
+2. Mở bộ cài trên máy Windows cần quản lý. Điền địa chỉ Server, nhập PIN, xác nhận quyền quản lý và chọn **Cài đặt và ghép nối**.
+3. Mở OpenGuard Kids. Thiết bị đã ghép sẽ hiện trong **Cài đặt → Thiết bị đã ghép** và Agent có biểu tượng khiên ở khay hệ thống.
 
-> **Nếu ghép nối thất bại**, kiểm tra địa chỉ Agent không có phần `/dashboard/login`. PIN chỉ dùng được trên Server đã tạo mã. Nếu đổi giữa VPS và local, khởi động lại Server hoặc để mã hết hạn, hãy tạo PIN mới.
+PIN có 8 chữ số, dùng một lần và mặc định hết hạn sau 10 phút. Nếu ghép thất bại, kiểm tra địa chỉ máy chủ trong bộ cài và tạo PIN mới trên chính Server đó.
 
-## 3. Sử dụng sau khi ghép
+### Luồng sử dụng mẫu
 
-- **Phụ huynh** đặt giới hạn trong **Lịch tuần**, xem báo cáo và duyệt yêu cầu trên Dashboard.
-- **Trẻ** mở biểu tượng khiên, chọn **Ứng dụng này ghi nhận gì về em?** để xem thời gian còn lại hoặc **Xem báo cáo nhật ký của em** để mở Góc của bé.
+Phụ huynh vào **Lịch tuần** để đặt hạn mức. Khi cần thêm thời gian làm bài, trẻ mở **Góc của bé** và gửi lời nhắn. Phụ huynh duyệt tại **Yêu cầu**, sau đó Server chuyển lệnh cộng giờ tới Agent và thời gian còn lại được cập nhật trên máy của trẻ.
 
-**Gỡ bản EXE** qua **Settings → Apps → Installed apps → OpenGuard Kids Agent → Uninstall**. Xác thực phụ huynh rồi đóng trình gỡ. Có thể cài lại ngay nếu chỉ còn trình gỡ chờ Windows xóa. Nếu tệp bị khóa, khởi động lại máy.
+### Cập nhật hoặc gỡ Agent
+
+Trên Windows, mở **Settings → Apps → Installed apps → OpenGuard Kids Agent → Uninstall** và xác thực bằng tài khoản phụ huynh. Để cập nhật, chạy bộ cài mới sau khi gỡ và ghép lại bằng PIN mới. [Đóng gói bộ cài từ mã nguồn](deploy/README.md#build)
+
+## Công nghệ và kiến trúc
+
+| Thành phần | Công nghệ                         | Trách nhiệm                                                                                            |
+| ------------ | ----------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Dashboard    | Jinja2, HTML, CSS, JavaScript       | Cấu hình chính sách, xem báo cáo và xử lý yêu cầu của trẻ.                                  |
+| Server       | Python, FastAPI, SQLAlchemy, SQLite | Xác thực, lưu chính sách và sự kiện, chuyển lệnh đến Agent.                                  |
+| Agent        | Python, pywin32, psutil             | Chạy dưới dạng Windows Service, áp dụng giới hạn tại máy và hiển thị trạng thái qua Tray. |
+| Triển khai  | Docker Compose, Caddy               | Chạy Server trên VPS và cung cấp HTTPS.                                                              |
+
+Dashboard và Agent dùng HTTPS để trao đổi dữ liệu với Server. WebSocket chuyển lệnh cần thực thi ngay. DNS proxy trên máy Windows áp dụng luật tên miền tại thời điểm phân giải.
 
 <a id="structure"></a>
 
-## Cấu trúc thư mục
+## Cấu trúc dự án
 
 ```text
 openguard-kids/
-├── agent/              Dịch vụ Windows và giao diện trên máy của trẻ
-│   ├── comm/           Kết nối và đồng bộ với Server
-│   ├── enforcers/      Áp dụng giới hạn sử dụng
-│   ├── network/        Xử lý truy vấn và lọc DNS
-│   ├── ui/             Menu khay hệ thống và hộp thoại
-│   └── installer/      Tạo bộ cài, cài đặt và gỡ Agent
-├── server/app/         API, cấu hình, mô hình dữ liệu và dữ liệu mẫu
-├── dashboard/
-│   ├── templates/      Các trang HTML
-│   └── static/         CSS, JavaScript và phông chữ
-├── deploy/             Cấu hình Caddy, Nginx và systemd
-├── scripts/            Chạy HTTPS cục bộ, đo hiệu năng và tạo báo cáo
-├── tests/              Kiểm thử đơn vị và tích hợp
-├── demo/               Bản bắt gói mạng và kết quả đo
-├── docs/               Tài liệu kỹ thuật và báo cáo đồ án
-└── docker-compose.yml  Khởi chạy Server và Caddy trên VPS
+├── agent/        Windows Service, Tray, DNS proxy và bộ cài
+├── dashboard/    Giao diện web phụ huynh và Góc của bé
+├── server/app/   API, mô hình dữ liệu và dữ liệu mẫu
+├── deploy/       Cấu hình triển khai và hướng dẫn chạy
+├── scripts/      Script hỗ trợ chạy local và đo hiệu năng
+├── tests/        Kiểm thử đơn vị và tích hợp
+├── demo/         Bản bắt gói Wireshark và dữ liệu đo
+└── docs/         Tài liệu kỹ thuật, báo cáo và ảnh giao diện
 ```
 
-Bộ cài Windows chuẩn (`OpenGuardKids-Setup.exe`) được phát hành sẵn trên [GitHub Releases](https://github.com/chitamha/openguard-kids/releases/latest) thay vì lưu thư mục `dist/` trong mã nguồn. Nếu sửa mã nguồn Agent và cần đóng gói bản phát hành mới, xem [hướng dẫn đóng gói](deploy/README.md#build).
+## Kiểm thử
 
-## Tài liệu đồ án
+Từ thư mục gốc trên Windows, dùng các lệnh sau khi đã cài thư viện của Server và Agent trong `.venv`. Bộ kiểm thử JavaScript dùng Node.js. [Hướng dẫn chuẩn bị môi trường](deploy/README.md#https-local)
 
-- [Triển khai](deploy/README.md) · [Đặc tả API](docs/API_SPECS.md) · [Sơ đồ dữ liệu](docs/ERD.md)
-- [Checklist nghiệm thu trên Windows](docs/WINDOWS_ACCEPTANCE.md)
-- [Quyền riêng tư](docs/PRIVACY.md) · [Mô hình đe dọa](docs/THREATMODEL.md) · [Báo cáo kỹ thuật mạng](docs/BaoCaoKyThuatMang.pdf)
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+node --test tests/unit/dashboard_session.test.cjs tests/unit/dashboard_assistance.test.cjs
+```
+
+## Tài liệu
+
+- [Triển khai và đóng gói Agent](deploy/README.md) · [Checklist nghiệm thu trên Windows](docs/WINDOWS_ACCEPTANCE.md)
+- [Đặc tả API](docs/API_SPECS.md) · [Sơ đồ dữ liệu](docs/ERD.md)
+- [Quyền riêng tư](docs/PRIVACY.md) · [Mô hình đe dọa](docs/THREATMODEL.md)
+- [Báo cáo kỹ thuật mạng](docs/BaoCaoKyThuatMang.pdf) · [Bản bắt gói và kết quả đo hiệu năng](demo/)
+
+## Nhóm phát triển
+
+Đồ án môn **Mạng máy tính (CSC10008)**, lớp **25TNT1**, Nhóm 5, Trường Đại học Khoa học Tự nhiên, ĐHQG-HCM. Giảng viên hướng dẫn **Đỗ Hoàng Cường** và **Huỳnh Thụy Bảo Trân**.
+
+| Thành viên           | MSSV         | Phụ trách                        |
+| ---------------------- | ------------ | ---------------------------------- |
+| Hà Chí Tâm          | `25122039` | Server, bảo mật và WebSocket    |
+| Ngô Phạm Hồng Thức | `25122044` | Windows Agent và hệ điều hành |
+| Huỳnh Văn Phú       | `25122036` | Mạng, DNS proxy cục bộ và TLS  |
