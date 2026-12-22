@@ -1,36 +1,44 @@
 <div align="center">
 
+# OpenGuard Kids
+
+**Quản lý thời gian sử dụng máy tính Windows an toàn và minh bạch cho gia đình**
+
+[Đăng nhập Dashboard](https://openguard-kids.duckdns.org/dashboard/login) · [Tải bộ cài Windows](https://github.com/chitamha/openguard-kids/releases/latest/download/OpenGuardKids-Setup.exe) · [Ghép máy bằng PIN](#pair) · [Cấu trúc thư mục](#structure) · [Hướng dẫn triển khai](deploy/README.md)
+
+</div>
+
 ---
 
 **OpenGuard Kids** là nền tảng đồng hành cùng gia đình trong việc sử dụng máy tính Windows an toàn và lành mạnh. Thay vì kiểm soát một chiều, hệ thống hướng đến sự **minh bạch hai chiều**: phụ huynh chủ động thiết lập lịch học – giải trí, giới hạn ứng dụng và lọc trang web; còn trẻ luôn theo dõi được thời gian còn lại, hiểu rõ dữ liệu nào được ghi nhận và có thể gửi yêu cầu xin thêm giờ hoặc báo chặn nhầm ngay trên thiết bị.
 
 ## Thông tin đồ án
 
-| Thông tin                          | Chi tiết                                           |
-| ----------------------------------- | --------------------------------------------------- |
-| **Trường**                  | Trường Đại học Khoa học Tự nhiên, ĐHQG-HCM |
-| **Môn học**                 | Mạng máy tính (`CSC10008`)                     |
-| **Lớp**                      | `25TNT1`                                          |
-| **Nhóm**                     | Nhóm 5                                             |
-| **Giảng viên hướng dẫn** | Đỗ Hoàng Cường · Huỳnh Thụy Bảo Trân      |
+| Thông tin | Chi tiết |
+| --- | --- |
+| **Trường** | Trường Đại học Khoa học Tự nhiên, ĐHQG-HCM |
+| **Môn học** | Mạng máy tính (`CSC10008`) |
+| **Lớp** | `25TNT1` |
+| **Nhóm** | Nhóm 5 |
+| **Giảng viên hướng dẫn** | Đỗ Hoàng Cường · Huỳnh Thụy Bảo Trân |
 
 **Thành viên thực hiện**
 
-| STT |     MSSV     | Họ và tên           | Vai trò chính                         |
-| :-: | :----------: | ---------------------- | --------------------------------------- |
-|  1  | `25122039` | Hà Chí Tâm          | Backend Server, Bảo mật & WebSocket   |
-|  2  | `25122044` | Ngô Phạm Hồng Thức | Windows Client Agent & Hệ điều hành |
-|  3  | `25122036` | Huỳnh Văn Phú       | Mạng, Local DNS Proxy & TLS            |
+| STT | MSSV | Họ và tên | Vai trò chính |
+| :---: | :---: | --- | --- |
+| 1 | `25122039` | Hà Chí Tâm | Backend Server, Bảo mật & WebSocket |
+| 2 | `25122044` | Ngô Phạm Hồng Thức | Windows Client Agent & Hệ điều hành |
+| 3 | `25122036` | Huỳnh Văn Phú | Mạng, Local DNS Proxy & TLS |
 
 ---
 
 ## Hệ thống hoạt động như thế nào?
 
-| Thành phần           | Vai trò                                                                                                                                           |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Thành phần | Vai trò |
+| --- | --- |
 | [Dashboard](dashboard/) | Giao diện web để phụ huynh quản lý thiết bị, xem báo cáo và duyệt yêu cầu. Trẻ có giao diện riêng trong **Góc của bé**. |
-| [Server](server/app/)   | Dùng FastAPI để xử lý yêu cầu, lưu dữ liệu trong SQLite và chuyển lệnh đến Agent qua WebSocket.                                     |
-| [Agent](agent/)         | Chạy trên máy Windows của trẻ, áp dụng lịch sử dụng, kiểm soát ứng dụng và lọc tên miền qua DNS.                                 |
+| [Server](server/app/) | Dùng FastAPI để xử lý yêu cầu, lưu dữ liệu trong SQLite và chuyển lệnh đến Agent qua WebSocket. |
+| [Agent](agent/) | Chạy trên máy Windows của trẻ, áp dụng lịch sử dụng, kiểm soát ứng dụng và lọc tên miền qua DNS. |
 
 Ví dụ, khi trẻ chọn **Xin thêm giờ** để hoàn thành bài tập, Agent gửi yêu cầu đến Server. Phụ huynh xem lý do và duyệt trên Dashboard. Server chuyển lệnh cộng giờ đến máy đã ghép để Agent cập nhật thời gian còn lại.
 
@@ -38,10 +46,10 @@ Về mạng máy tính, đồ án tập trung vào giao tiếp qua **HTTP/HTTPS*
 
 ## 1. Chọn nơi chạy OpenGuard Kids
 
-| Cách dùng                                            | Đăng nhập trên trình duyệt                                         | Địa chỉ máy chủ nhập vào Agent  |
-| ------------------------------------------------------ | ------------------------------------------------------------------------ | -------------------------------------- |
-| **VPS** · Dùng trên các máy khác nhau      | [Dashboard trên VPS](https://openguard-kids.duckdns.org/dashboard/login) | `https://openguard-kids.duckdns.org` |
-| **Local** · Chạy thử trên cùng máy Windows | [Dashboard local](http://127.0.0.1:8000/dashboard/login)                  | `https://127.0.0.1:8443`             |
+| Cách dùng | Đăng nhập trên trình duyệt | Địa chỉ máy chủ nhập vào Agent |
+| --- | --- | --- |
+| **VPS** · Dùng trên các máy khác nhau | [Dashboard trên VPS](https://openguard-kids.duckdns.org/dashboard/login) | `https://openguard-kids.duckdns.org` |
+| **Local** · Chạy thử trên cùng máy Windows | [Dashboard local](http://127.0.0.1:8000/dashboard/login) | `https://127.0.0.1:8443` |
 
 - **VPS** — Mở Dashboard và tải bộ cài [OpenGuardKids-Setup.exe](https://github.com/chitamha/openguard-kids/releases/latest/download/OpenGuardKids-Setup.exe) trên [GitHub Releases](https://github.com/chitamha/openguard-kids/releases/latest). Địa chỉ VPS đã được điền sẵn.
 - **Local** — [Khởi động Server, bật HTTPS và tạo bộ cài local](deploy/README.md#https-local) trước khi tạo PIN. Dùng `dist\local\OpenGuardKids-Setup.exe`.
