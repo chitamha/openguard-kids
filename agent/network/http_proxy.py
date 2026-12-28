@@ -3,7 +3,8 @@ Local HTTP/HTTPS Filtering Proxy for path-based filtering (Item 5).
 Complies with:
 - NT2: Logs pure FQDN only in BlockedDomainEvent (never path/query strings).
 - NT4: Returns transparent Vietnamese HTTP 403 explanation HTML page.
-- NT6: Never blocks protected school and emergency domains or Cloud VPS server host/IP.
+- NT6: Never blocks protected school and emergency domains or the Cloud VPS
+  server host/IP.
 - Supports Parent Break Mode via set_paused(True).
 - Supports HTTPS CONNECT host filtering by default, and optional local CA
   leaf-cert TLS inspection for HTTPS path filtering when configured.
@@ -33,7 +34,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from ogk_nt6 import PROTECTED_DOMAINS
+from shared.nt6 import PROTECTED_DOMAINS
 
 from agent.network.dns_proxy import (
     BlockedDomainEvent,

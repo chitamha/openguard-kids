@@ -721,9 +721,10 @@ def test_requests_nt3_and_audit_nt5() -> None:
     assert schema.status_code == 200
     request_schema = schema.json()["paths"]["/api/v1/requests"]["post"]
     assert request_schema["requestBody"]["required"] is True
-    assert request_schema["requestBody"]["content"]["application/json"]["schema"][
-        "$ref"
-    ].endswith("/ChildRequestCreateRequest")
+    assert (
+        request_schema["requestBody"]["content"]["application/json"]
+        ["schema"]["$ref"].endswith("/ChildRequestCreateRequest")
+    )
 
     no_cid = _post(
         "/api/v1/requests",

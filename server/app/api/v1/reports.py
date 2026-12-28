@@ -257,7 +257,11 @@ def build_child_report(
             tamper_alert_total += 1
 
         # App transitions without elapsed time belong only in the timeline.
-        if etype in APP_USAGE_EVENT_TYPES and dur > 0 and ev.subject != "device":
+        if (
+            etype in APP_USAGE_EVENT_TYPES
+            and dur > 0
+            and ev.subject != "device"
+        ):
             bucket = app_buckets.setdefault(ev.subject, [0, 0, 0])
             bucket[0] += dur
             bucket[1] += 1

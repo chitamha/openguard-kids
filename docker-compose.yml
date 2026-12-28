@@ -2,7 +2,7 @@ services:
   openguard-server:
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: deploy/docker/Dockerfile
     container_name: openguard-server
     restart: unless-stopped
     env_file:

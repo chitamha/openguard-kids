@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from ogk_nt6 import is_protected_host
+from shared.nt6 import is_protected_host
 
 from server.app.api.v1.auth import (
     authorize_child_read_or_403,

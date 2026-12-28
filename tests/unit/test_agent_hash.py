@@ -171,6 +171,10 @@ def test_detects_and_kills_renamed_blocked_app_100_percent(
 
     legit_app = tmp_path / "chrome.exe"
     legit_app.write_bytes(b"MZ-LEGIT-CHROME-BROWSER-BINARY-DATA")
+    system_dir = tmp_path / "System32"
+    system_dir.mkdir()
+    lock_app = system_dir / "LockApp.exe"
+    shutil.copyfile(original_game, lock_app)
 
     log_file = tmp_path / "logs" / "violations.jsonl"
     callback_records: list[ViolationRecord] = []
@@ -178,6 +182,7 @@ def test_detects_and_kills_renamed_blocked_app_100_percent(
     blocker = AppBlocker(
         log_file=log_file,
         on_violation=callback_records.append,
+        system_roots=[system_dir],
     )
     game_hash = blocker.add_blocked_executable(original_game)
     assert game_hash in blocker.blocked_hashes
@@ -186,6 +191,7 @@ def test_detects_and_kills_renamed_blocked_app_100_percent(
         _FakeProcess(1001, "notepad.exe", str(renamed_notepad)),
         _FakeProcess(1002, "baitap_word.exe", str(renamed_word)),
         _FakeProcess(1003, "chrome.exe", str(legit_app)),
+        _FakeProcess(1004, "LockApp.exe", str(lock_app)),
     ]
     monkeypatch.setattr(psutil, "process_iter", lambda _attrs: fake_procs)
 
@@ -196,6 +202,7 @@ def test_detects_and_kills_renamed_blocked_app_100_percent(
     assert fake_procs[0].killed is True
     assert fake_procs[1].killed is True
     assert fake_procs[2].killed is False
+    assert fake_procs[3].killed is False
 
     # Kiểm tra tuân thủ NT2: subject chỉ chứa tên tệp, không lộ đường dẫn
     subjects = [rec.subject for rec in violations]

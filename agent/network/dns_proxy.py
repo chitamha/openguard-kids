@@ -42,7 +42,7 @@ from typing import Any
 
 from dnslib import AAAA, QTYPE, RCODE, RR, A, DNSBuffer, DNSHeader, DNSRecord
 
-from ogk_nt6 import EMERGENCY_DOMAINS, PROTECTED_DOMAINS
+from shared.nt6 import EMERGENCY_DOMAINS, PROTECTED_DOMAINS
 
 from agent.enforcers.doh_blocker import DoHBlocker
 from agent.network.domain_matcher import DomainMatcher, normalize_domain

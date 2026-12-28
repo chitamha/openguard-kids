@@ -816,5 +816,10 @@ def test_dashboard_routes_static_assets_and_cloud_deploy_files(
     env_example = (ROOT_DIR / ".env.example").read_text(encoding="utf-8")
     assert "OGK_SECRET_KEY" in env_example
     assert "OGK_EVENT_RETENTION_DAYS=90" in env_example
-    assert (ROOT_DIR / "Dockerfile").exists()
+    compose = (ROOT_DIR / "docker-compose.yml").read_text(encoding="utf-8")
+    dockerfile = ROOT_DIR / "deploy/docker/Dockerfile"
+    assert "dockerfile: deploy/docker/Dockerfile" in compose
+    assert "COPY shared /app/shared" in dockerfile.read_text(encoding="utf-8")
+    ignore = dockerfile.with_suffix(".dockerignore")
+    assert ".env" in ignore.read_text(encoding="utf-8").splitlines()
     assert (ROOT_DIR / "deploy/systemd/openguard-server.service").exists()

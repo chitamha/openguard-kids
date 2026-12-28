@@ -88,7 +88,9 @@ openguard-kids/
 ├── agent/        Windows Service, Tray, DNS proxy và bộ cài
 ├── dashboard/    Giao diện web phụ huynh và Góc của bé
 ├── server/app/   API, mô hình dữ liệu và dữ liệu mẫu
+├── shared/       Quy tắc NT6 dùng chung cho Agent và Server
 ├── deploy/       Cấu hình triển khai và hướng dẫn chạy
+│   └── docker/   Dockerfile và quy tắc loại trừ khi build
 ├── scripts/      Script hỗ trợ chạy local và đo hiệu năng
 ├── tests/        Kiểm thử đơn vị và tích hợp
 ├── demo/         Bản bắt gói Wireshark và dữ liệu đo

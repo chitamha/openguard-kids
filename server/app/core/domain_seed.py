@@ -11,7 +11,7 @@ from typing import Any
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from ogk_nt6 import PROTECTED_DOMAINS, is_protected_host
+from shared.nt6 import PROTECTED_DOMAINS, is_protected_host
 
 from server.app.models.child import Child
 from server.app.models.domain_rule import DomainRule

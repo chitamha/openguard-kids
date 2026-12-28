@@ -19,7 +19,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-from ogk_nt6 import PROTECTED_DOMAINS
+from shared.nt6 import PROTECTED_DOMAINS
 
 from agent.ipc.pipe_client import NamedPipeClient
 from agent.ui import theme as th
@@ -475,7 +475,8 @@ class TransparencyWindow:
                     DialogContent(
                         title="Đã lưu báo chặn nhầm",
                         message=(
-                            f"Máy sẽ gửi báo cáo về '{clean_subject}' khi kết nối."
+                            f"Máy sẽ gửi báo cáo về '{clean_subject}' "
+                            "khi kết nối."
                         ),
                         actor="Hệ thống OpenGuard Kids",
                         severity="info",
@@ -2580,7 +2581,8 @@ class TransparencyWindow:
                             self._sent_mood_until = True
                             self._req_feedback = (
                                 "ok",
-                                "Đã lưu lời nhắn. Máy sẽ gửi khi kết nối với máy chủ.",
+                                "Đã lưu lời nhắn. Máy sẽ gửi khi kết nối "
+                                "với máy chủ.",
                             )
                             self._fetch_transparency_data_async(
                                 root, win, render_current_view, refresh=True

@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from ogk_nt6 import PROTECTED_DOMAINS, is_protected_host
+from shared.nt6 import PROTECTED_DOMAINS, is_protected_host
 
 # 6 nhóm danh mục tên miền chuẩn F2 khớp server/app/seeds/sample_domains.json
 DOMAIN_CATEGORIES: tuple[str, ...] = (

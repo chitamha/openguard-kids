@@ -1,4 +1,4 @@
-"""Built-in NT6 exemptions shared by Windows Agent and Server."""
+"""Built-in NT6 exemptions shared by the Windows agent and server."""
 
 EMERGENCY_DOMAINS = frozenset(
     {

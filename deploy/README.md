@@ -84,6 +84,8 @@ OGK_COOKIE_SECURE=true
 
 **2. Khởi động và kiểm tra.**
 
+Chạy các lệnh từ thư mục gốc của dự án. Compose dùng `deploy/docker/Dockerfile` và BuildKit đọc `deploy/docker/Dockerfile.dockerignore`. Nếu chỉ cần build image, chạy `docker build -f deploy/docker/Dockerfile .` từ cùng thư mục.
+
 ```bash
 docker compose up -d --build
 docker compose ps

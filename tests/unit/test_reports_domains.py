@@ -234,7 +234,16 @@ def test_reports_daily_weekly_top10_idor_and_device_access(
                     timestamp=anchor - timedelta(days=idx % 4),
                 )
             )
-        # 2 sự kiện app_blocked
+        db.add(
+            Event(
+                device_id=dev1_id,
+                child_id=child1_id,
+                event_type="dns_tampered",
+                subject="device",
+                duration_sec=0,
+                timestamp=anchor,
+            )
+        )
         db.add(
             Event(
                 device_id=dev1_id,
@@ -323,6 +332,7 @@ def test_reports_daily_weekly_top10_idor_and_device_access(
     assert weekly["top_domains"][0]["subject"] == "site12.edu.vn"
     assert weekly["web_blocked_count"] == 9
     assert weekly["app_blocked_count"] == 1
+    assert weekly["tamper_alert_count"] == 1
     assert weekly["total_blocked"] == 10
     assert weekly["top_blocked_domains"][0]["subject"] == "tiktok.com"
     assert weekly["top_blocked_domains"][0]["blocked_count"] == 5

@@ -310,12 +310,20 @@ def test_integration_offline_resilience_tamper_recovery_and_batch_sync(
             assert attempts[0]["accepted_count"] == len(events)
             assert cache.peek_pending_batch() == pending
             with session_factory() as db:
-                assert db.query(Event).filter_by(event_type="locked").count() == 1
+                assert (
+                    db.query(Event).filter_by(event_type="locked").count()
+                    == 1
+                )
                 alerts = db.query(AuditLog).filter_by(target_child_id=child_id)
                 assert {
                     row.action
-                    for row in alerts.filter(AuditLog.action.like("TECHNICAL_ALERT_%"))
-                } == {"TECHNICAL_ALERT_CLOCK_TAMPERED", "TECHNICAL_ALERT_DNS_TAMPERED"}
+                    for row in alerts.filter(
+                        AuditLog.action.like("TECHNICAL_ALERT_%")
+                    )
+                } == {
+                    "TECHNICAL_ALERT_CLOCK_TAMPERED",
+                    "TECHNICAL_ALERT_DNS_TAMPERED",
+                }
             retry = hb.flush_events(cfg_mgr.load())
             assert retry.deduplicated_batches == 1
             assert attempts[1]["accepted_count"] == 0

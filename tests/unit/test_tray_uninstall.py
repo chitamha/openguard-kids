@@ -291,6 +291,9 @@ def test_dialogs_transparency_and_validation(tmp_path: Path) -> None:
         {"kind": "child_request_response", "title": "OK"}
     ).severity == "info"
     assert format_notification_dialog(
+        {"kind": "child_request_response", "metadata": {"status": "invalid"}}
+    ).severity == "error"
+    assert format_notification_dialog(
         {"kind": "dns_tampered", "message": "Đã khôi phục"}
     ).severity == "warning"
     assert format_notification_dialog({"kind": "other"}).severity == "info"
@@ -1375,8 +1378,18 @@ def test_local_cache_unblock_and_service_request_sync(
     # 201 OK, 422 drop (+ thông báo NT3), 401 -> refresh -> 201, 500/net stop
     responses = iter([
         _mk_resp(201),
-        _mk_resp(422, {"detail": [{"loc": ["query", "payload"], "type": "missing"}]}),
-        _mk_resp(422, {"detail": [{"loc": ["body", "target_subject"], "type": "value_error"}]}),
+        _mk_resp(
+            422,
+            {"detail": [{"loc": ["query", "payload"], "type": "missing"}]},
+        ),
+        _mk_resp(
+            422,
+            {
+                "detail": [
+                    {"loc": ["body", "target_subject"], "type": "value_error"}
+                ]
+            },
+        ),
     ])
     coord_422 = _mk_coord(cache, http_post=lambda *_a, **_kw: next(responses))
     res_retry = coord_422.flush_child_requests()

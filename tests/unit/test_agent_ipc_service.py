@@ -245,6 +245,14 @@ class _FakeHttpResponse:
         return self._payload
 
 
+@pytest.mark.parametrize("body", [b"not JSON", b"[]"])
+def test_malformed_child_request_response_allows_retry(body: bytes) -> None:
+    response = requests.Response()
+    response.status_code = 422
+    response._content = body
+    assert not service_mod._is_child_request_validation_error(response)
+
+
 def test_missing_windll_never_confirms_a_session_lock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
